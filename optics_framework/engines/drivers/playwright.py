@@ -653,16 +653,20 @@ class Playwright(DriverInterface):
         for request, start in list(self._started.items()):
             if start.scope is page:
                 self._started.pop(request, None)
+        await self._restore_after_page_close(page)
+
+    async def _restore_after_page_close(self, page: Page) -> bool:
         if page is not self.page or self._context is None:
-            return
+            return False
         opener = await page.opener()
         if page is not self.page or self._context is None:
-            return
+            return False
         open_pages = [p for p in self._context.pages if not p.is_closed()]
         if not open_pages:
-            return
+            return False
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
+        return True
 
     def _launch_options(self) -> dict:
         channel = self._setting("channel", None)
@@ -907,7 +911,16 @@ class Playwright(DriverInterface):
             if download_started and previous_page is not None and not previous_page.is_closed():
                 self.page = previous_page
                 await new_page.close()
-                if self.page is previous_page and not previous_page.is_closed():
+                if previous_page.is_closed():
+                    restored = await self._restore_after_page_close(previous_page)
+                    if (
+                        not restored
+                        and self.page is not previous_page
+                        and self.page is not None
+                        and not self.page.is_closed()
+                    ):
+                        await self.page.bring_to_front()
+                elif self.page is previous_page:
                     await previous_page.bring_to_front()
 
             if event_name and self.event_sdk:

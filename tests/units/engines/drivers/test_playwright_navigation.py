@@ -168,3 +168,63 @@ def test_download_launch_rechecks_tabs_after_close_handlers_interleave(monkeypat
 
     assert driver.page is fallback
     assert fallback.fronted is True
+
+
+def test_download_launch_waits_for_a_delayed_previous_tab_fallback(monkeypatch):
+    handler_waiting = asyncio.Event()
+    fallback_requested = asyncio.Event()
+    opener_calls = 0
+
+    class Page:
+        def __init__(self):
+            self.closed = False
+            self.fronted = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def opener(self):
+            nonlocal opener_calls
+            opener_calls += 1
+            if opener_calls == 1:
+                handler_waiting.set()
+                await fallback_requested.wait()
+            else:
+                fallback_requested.set()
+
+        async def bring_to_front(self):
+            if self.closed:
+                raise AssertionError("Cannot bring a closed tab to the front")
+            self.fronted = True
+
+    previous = Page()
+    fallback = Page()
+
+    class NewPage(Page):
+        async def close(self):
+            previous.closed = True
+            asyncio.create_task(driver._on_page_closed(previous))
+            await handler_waiting.wait()
+            self.closed = True
+
+    new_page = NewPage()
+
+    class Context:
+        def __init__(self):
+            self.pages = [previous, fallback, new_page]
+
+        async def new_page(self):
+            return new_page
+
+    async def direct_download(_url):
+        return True
+
+    driver = Playwright({})
+    driver._context = Context()
+    driver.page = previous
+    monkeypatch.setattr(driver, "_navigate_to", direct_download)
+
+    driver.launch_other_app("http://127.0.0.1/report.zip")
+
+    assert driver.page is fallback
+    assert fallback.fronted is True
