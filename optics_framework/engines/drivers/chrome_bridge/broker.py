@@ -77,6 +77,7 @@ _STOP_GRACE_S = 2.0
 _PREDECESSOR_EXIT_S = _STOP_GRACE_S + 2.0
 _HANDSHAKE_TIMEOUT_S = 5.0
 _MIN_TARGET_PREFIX = 6
+_MAX_PID = 2**31 - 1
 _LOCK_TTL_RANGE_MS = (1000, 30 * 60 * 1000)
 
 
@@ -165,6 +166,13 @@ def _int_param(params: dict[str, Any], key: str, default: int | None = None) -> 
     if not _is_int(value):
         raise RequestError("bad_request", f"'{key}' must be an integer.")
     return value
+
+
+def _aimed(msg: dict[str, Any], instance_id: str) -> dict[str, Any]:
+    """``msg`` for the profile it was resolved to, so one that waits does not follow a new default to another profile."""
+    if msg["method"] == "locks.acquire":
+        return {**msg, "params": {**msg.get("params", {}), "target": instance_id}}
+    return {**msg, "target": instance_id}
 
 
 def _locked(tab_id: int, lock: TabLock) -> RequestError:
@@ -366,6 +374,9 @@ class ChromeBridgeBroker:
     def _acquire_lock(self, params: dict[str, Any]) -> dict[str, Any]:
         conn = self.resolve(params.get("target"))
         tab_id, owner_pid = _int_param(params, "tabId"), _int_param(params, "ownerPid")
+        if not 0 < owner_pid <= _MAX_PID:
+            # a pid the system cannot look up would end the watch of every profile
+            raise RequestError("bad_request", "'ownerPid' must be a process id.")
         low, high = _LOCK_TTL_RANGE_MS
         ttl_s = max(low, min(high, _int_param(params, "ttlMs", 60_000))) / 1000.0
         key = (conn.instance_id, tab_id)
@@ -528,7 +539,7 @@ class ChromeBridgeBroker:
         try:
             reply = self._answer(writer, msg)
         except _HandingBack as wait:
-            self._waiting.append((wait.key, writer, msg))
+            self._waiting.append((wait.key, writer, _aimed(msg, wait.key[0])))
             return
         except RequestError as exc:
             reply = _error_reply(msg.get("id"), exc)

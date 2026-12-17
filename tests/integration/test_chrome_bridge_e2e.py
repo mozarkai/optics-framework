@@ -1445,16 +1445,23 @@ def test_a_killed_run_leaves_nothing_on_the_tab_of_the_user(bridge, user_tab):
 
 
 @pytest.mark.parametrize("capture", [False, True], ids=["alone", "while its response capture ends"])
-def test_a_tab_handed_back_while_dialogs_are_being_armed_keeps_no_debugger(bridge, user_tab, capture):
+def test_a_tab_handed_back_while_dialogs_are_being_armed_is_free_for_the_next_run(bridge, user_tab, capture):
     tab = {"tabId": bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]}
+    pinned = f"debuggerSessions.get({tab['tabId']})?.pinned"
     if capture:
         bridge.client.request("network.arm", tab, timeout_s=10)
-    # a busy page holds the arm open
-    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 1000; while (Date.now() < until); })")
-    with ThreadPoolExecutor(1) as pool:
+    # a busy page answers none of the commands that the killed run left behind
+    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 2000; while (Date.now() < until); })")
+    with ThreadPoolExecutor(2) as pool:
         arming = pool.submit(bridge.client.request, "dialog.arm", {**tab, "accept": True}, timeout_s=10)
-        wait_until(lambda: bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"], what="the arm to begin")
+        wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", pinned, "service_worker"), what="the arm to begin")
+        # the broker asks again when the first answer is late
+        asked_first = pool.submit(bridge.client.request, "tabs.disown", tab, timeout_s=10)
         bridge.client.request("tabs.disown", tab, timeout_s=10)
+        bridge.client.request("dialog.arm", {**tab, "accept": True}, timeout_s=10)
+        asked_first.result(timeout=10)
         with pytest.raises(BridgeError, match="handed back"):
             arming.result(timeout=10)
-    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == []
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab["tabId"]]
+    bridge.client.request("tabs.disown", tab, timeout_s=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["attachedTabs"] == []

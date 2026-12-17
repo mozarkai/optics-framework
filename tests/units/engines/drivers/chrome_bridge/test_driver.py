@@ -83,12 +83,13 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
 
 
 @pytest.mark.parametrize("takes", [
-    lambda client: client.acquire_lock(TAB["tab"]["id"], target="inst-work"),
-    lambda client: client.request("cdp.hold", {"tabId": TAB["tab"]["id"]}, target="inst-work", timeout_s=10.0),
-    lambda client: client.request("cdp.hold", {}, target="inst-work", timeout_s=10.0),
+    lambda client: client.acquire_lock(TAB["tab"]["id"], target=None),
+    lambda client: client.request("cdp.hold", {"tabId": TAB["tab"]["id"]}, timeout_s=10.0),
+    lambda client: client.request("cdp.hold", {}, timeout_s=10.0),
 ], ids=["a run", "a call with no lock", "a call on the tab in front"])
 def test_the_tab_of_a_killed_run_is_taken_only_once_it_is_handed_back(broker, client, takes):
-    """The hand-back is cut off by a browser that quits, then not finished in time, then done."""
+    """The hand-back is cut off by a browser that quits, then not finished in time, then done. The default profile
+    changes meanwhile, which must not send the waiting call to another profile."""
     asked, answer = threading.Semaphore(0), threading.Event()
     late = iter([FakeError("timeout", "tabs.disown did not finish within 30000 ms")])
 
@@ -107,20 +108,36 @@ def test_the_tab_of_a_killed_run_is_taken_only_once_it_is_handed_back(broker, cl
         return tab_handler(method, params)
 
     with FakeExtensionHost("inst-work", handler=quits) as away:
+        client.set_default("inst-work")
         holder = REAL_POPEN([sys.executable, "-c", HOLDER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         with holder:
             kill_pid(int(holder.stdout.readline().split()[1]))
             # nothing has reaped the killed run yet, as in a container with no init
             assert asked.acquire(timeout=15.0), "the broker never asked for the tab back"
             holder.kill()
-    with ThreadPoolExecutor(1) as pool, FakeExtensionHost("inst-work", handler=finishes_late, at_once=True):
+    with (
+        ThreadPoolExecutor(1) as pool,
+        FakeExtensionHost("inst-home", handler=tab_handler) as home,
+        FakeExtensionHost("inst-work", handler=finishes_late, at_once=True),
+    ):
         for _ in range(2):
             assert asked.acquire(timeout=15.0), "the broker did not ask again"
         taken = pool.submit(takes, client)
         with pytest.raises(TimeoutError):
             taken.result(timeout=1.0)
+        client.set_default("inst-home")
         answer.set()
         assert taken.result(timeout=10.0) is not None
+        assert home.received == []
+        assert client.acquire_lock(TAB["tab"]["id"], target="inst-home"), "the waiting call took the tab of another profile"
+
+
+@pytest.mark.parametrize("pid", [0, 2**40])
+def test_a_lock_for_what_is_no_process_id_is_refused(broker, client, pid):
+    with FakeExtensionHost("inst-work", handler=tab_handler):
+        with pytest.raises(BridgeError) as refused:
+            client.request("locks.acquire", {"tabId": TAB["tab"]["id"], "ownerPid": pid}, timeout_s=5.0)
+    assert refused.value.code == "bad_request"
 
 
 @pytest.mark.parametrize(("wire_code", "optics_code"), [
