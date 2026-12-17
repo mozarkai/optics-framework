@@ -361,7 +361,7 @@ class Playwright(DriverInterface):
 
     def start_isolated_case(self) -> None:
         budget = self._launch_budget_s() + self._action_timeout_s() + self.TRACE_EXPORT_TIMEOUT_S
-        self.run(self._start_isolated_case(), timeout_s=budget)
+        self.run(self._start_isolated_case(), timeout_s=budget, code=Code.E0102)
 
     async def _start_isolated_case(self) -> None:
         self._dialog_answer = (False, None)
