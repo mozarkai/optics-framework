@@ -75,6 +75,8 @@ from optics_framework.common.logging_config import (
     decouple_console_logs,
     drain_console_logs,
     internal_logger,
+    SENSITIVE_PREFIX,
+    use_secrets,
 )
 from optics_framework.common.server_metrics import METRICS_PATH, request_timer, serve_metrics
 from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, max_sessions, probe_endpoints
@@ -531,7 +533,8 @@ def _save(sid: str, slot: _Slot, why: str = "") -> None:
     if _remote(slot.owner) or path is None:
         return
     try:
-        _write_private(path, {"why": why, **_steps(slot.session)})
+        steps = _ENDED[sid].steps if sid in _ENDED else _steps(slot.session, _slot_secrets(sid, slot))
+        _write_private(path, {"why": why, **steps})
     except OSError as exc:
         internal_logger.warning("Could not save the steps of MCP session %s: %s", sid, exc)
 
@@ -574,12 +577,16 @@ async def _settle(slot: _Slot) -> bool:
     return True
 
 
+def _session_secrets(sid: str) -> set[str]:
+    elements = getattr(expose_api.session_manager.get_session(sid), "elements", None)
+    return elements.secrets if isinstance(elements, ElementData) else set()
+
+
 def _slot_secrets(sid: str, slot: _Slot) -> set[str]:
     """The secret values a session holds: its elements' and those its agent typed into secret fields."""
     recorder = slot.session.recorder
-    typed = {value for name in recorder.secrets for value in recorder.elements.get(name, ())}
-    elements = getattr(expose_api.session_manager.get_session(sid), "elements", None)
-    return typed | (set(elements.secrets) if isinstance(elements, ElementData) else set())
+    typed = {value.removeprefix(SENSITIVE_PREFIX) for name in recorder.secrets for value in recorder.elements.get(name, ())}
+    return typed | _session_secrets(sid)
 
 
 def _caller_secrets() -> set[str]:
@@ -603,7 +610,7 @@ def _keep_steps(sid: str, slot: _Slot, why: str) -> None:
     """Keep the steps of an ended session for its owner: a suite is often written after the app is closed."""
     kept = _ENDED[sid].secrets if sid in _ENDED else frozenset()
     secrets = kept | _slot_secrets(sid, slot)
-    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session), why, secrets, _trajectory(sid, slot, secrets))
+    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session, secrets), why, secrets, _trajectory(sid, slot, secrets))
     if len(_ENDED) > _ENDED_KEPT:
         del _ENDED[next(iter(_ENDED))]
     _save(sid, slot, why)
@@ -739,6 +746,7 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
     async def locked() -> Any:
         async with slot.lock:
             try:
+                use_secrets(_session_secrets(sid))
                 return await work(sid, slot)
             except (Fail, HTTPException, OpticsError) as exc:
                 fail = as_fail(exc)
@@ -1069,15 +1077,16 @@ def _observed(snap: Snapshot, query: str, scale: float | None = None) -> list[st
     return [lines[0], *boxed, *lines[1 + len(boxed):]]
 
 
-def _steps(session: AgentSession) -> dict[str, Any]:
+def _steps(session: AgentSession, secrets: Collection[str]) -> dict[str, Any]:
     steps = []
     for n, s in enumerate(session.steps, 1):
         calls = s.prepared.calls if s.prepared else ()
         keyword = ", ".join(_humanize_keyword(c.keyword) for c in calls) or "Check"
         steps.append({"n": n, "verb": _TOOLS[s.action.verb][0], "keyword": keyword, "ok": s.ok,
                       "verified": s.verdict.verified})
-    modules_csv, elements_csv = session.recorder.csv()
-    return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": session.recorder.notes}
+    modules_csv, elements_csv = session.recorder.csv(secrets)
+    notes = trajectory.masked(session.recorder.notes, secrets)
+    return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": notes}
 
 
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
@@ -1491,7 +1500,7 @@ def _add_resources(mcp: "FastMCP") -> None:
             raise ToolError(_UNIDENTIFIED_HTTP_MSG)
         slot, ended = _owned(session_id), _ended_for_caller(session_id)
         if slot is not None:
-            return _steps(slot.session)
+            return _steps(slot.session, _slot_secrets(session_id, slot))
         if ended is not None:
             return ended.steps
         raise ToolError(str(_unknown_session(session_id)))

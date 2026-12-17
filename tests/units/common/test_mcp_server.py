@@ -506,6 +506,42 @@ def test_a_secret_reaches_the_steps_and_the_saved_file_only_as_a_variable(deskto
     assert not any(reply.is_error for reply in replies)
 
 
+def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatch):
+    from optics_framework.common.logging_config import mask_secrets
+    from optics_framework.common.models import ElementData
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
+    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Search"))
+    token = "session-fixture-2330"
+    written = f"Bearer {token}"
+    logs = []
+    desktop.effect = lambda: logs.append(mask_secrets(written))
+
+    first, = _calls(_answer(written))
+    assert not first.is_error
+    assert written in _steps_of(S1)["modules_csv"]
+
+    elements.secrets.add(token)
+    batch = ("batch", {"steps": [{"tool": "type_text", "target": "Search", "text": written}]})
+    replies = _calls(batch, _answer("ordinary answer"), _answer(token))
+    assert not any(reply.is_error for reply in replies)
+    steps = _steps_of(S1)
+    saved = (pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps" / f"{S1}.json").read_text()
+    ended, = _calls(("terminate_session", {}))
+    assert not ended.is_error
+    assert token not in json.dumps(steps) + saved + _shown(ended)
+    assert steps["modules_csv"].count("${secret_value_2}") == 2
+    assert "${secret_value}" in steps["modules_csv"]
+    assert "ordinary answer" in steps["modules_csv"]
+    assert "secret_value_2,<redacted>" in steps["elements_csv"]
+    assert _steps_of(S1) == steps
+    assert logs == [written, "Bearer ****", "Bearer ****", "Bearer ****"]
+    assert mask_secrets(written) == written
+
+
 def _trajectory_of(sid):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
