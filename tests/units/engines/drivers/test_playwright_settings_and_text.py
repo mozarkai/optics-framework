@@ -102,3 +102,21 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
+
+
+@pytest.mark.parametrize(("written", "expected"), [
+    ("ctrl + a", "Control+a"),
+    ("Cmd + SHIFT + KEYCODE_ENTER", "Meta+Shift+Enter"),
+    ("option + esc", "Alt+Escape"),
+    ("ControlOrMeta+ArrowDown", "ControlOrMeta+ArrowDown"),
+    ("<Control+a>", "Control+a"),
+    ("Control++", "Control++"),
+    ("+", "+"),
+    (" ", " "),
+    ("<enter>", "Enter"),
+])
+def test_press_keycode_normalizes_web_shortcuts(written, expected):
+    driver = on_page()
+    driver.page.keyboard = AsyncMock()
+    driver.press_keycode(written)
+    driver.page.keyboard.press.assert_awaited_once_with(expected)
