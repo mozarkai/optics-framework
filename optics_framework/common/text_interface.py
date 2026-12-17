@@ -252,8 +252,8 @@ class TimedTextInterface(TextInterface):
         with self._read_deadline_scope() as deadline:
             if deadline - time.monotonic() <= 0 or not self._inflight.acquire(blocking=False):
                 raise self._busy_read_error()
-            done, results, errors = threading.Event(), [], []
             try:
+                done, results, errors = threading.Event(), [], []
                 payload = input_data.copy() if isinstance(input_data, (np.ndarray, bytearray)) else input_data
                 self._time_left_or_raise()
                 self._spawn_worker(read_fn, payload, errors, results, done)
@@ -261,7 +261,7 @@ class TimedTextInterface(TextInterface):
                 self._inflight.release()
                 raise
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not done.wait(remaining):
+            if remaining <= 0 or not done.wait(remaining) or time.monotonic() >= deadline:
                 raise OpticsError(
                     Code.E0401,
                     message=(

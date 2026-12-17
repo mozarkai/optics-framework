@@ -278,7 +278,19 @@ _BUILDERS = {
 
 def _make_harness(engine_name: str, monkeypatch, tag: str = "main"):
     state, gate = _make_gate()
-    return _BUILDERS[engine_name](monkeypatch, state, gate, tag)
+    item = _BUILDERS[engine_name](monkeypatch, state, gate, tag)
+    item.monkeypatch = monkeypatch
+    return item
+
+
+def _freeze_until_entered(item):
+    real_monotonic = time.monotonic
+    base_t = real_monotonic()
+    item.monkeypatch.setattr(
+        text_interface_mod,
+        "time",
+        SimpleNamespace(monotonic=lambda: base_t if not item.state.entered.is_set() else real_monotonic()),
+    )
 
 
 def _join_all(state, *callers):
@@ -300,6 +312,7 @@ def harness(request, monkeypatch):
 
 def _start_blocked(item, timeout_s=0.05):
     item.state.block = True
+    _freeze_until_entered(item)
     engine = item.build({"timeout_s": timeout_s})
     done, outcome, caller = _call_in_thread(engine, FRAME)
     assert item.state.entered.wait(2), f"{item.name} worker did not enter SDK call"
@@ -407,6 +420,7 @@ def test_engine_default_timeout_s(harness):
 @pytest.mark.parametrize("harness", LOCAL_NP_ENGINES, indirect=True)
 def test_abandoned_worker_receives_isolated_frame_copy(harness):
     harness.state.block = True
+    _freeze_until_entered(harness)
     frame = np.zeros((32, 48, 3), dtype=np.uint8)
     frame[:, 24:] = 255
     engine = harness.build({"timeout_s": 0.05})
@@ -574,6 +588,7 @@ def test_pytesseract_forwards_timeout_and_maps_subprocess_timeout(monkeypatch):
 def test_strategy_manager_falls_through_after_ocr_timeout_and_busy_refusal(monkeypatch):
     hung = _make_harness("easyocr", monkeypatch, tag="sm_hung")
     hung.state.block = True
+    _freeze_until_entered(hung)
     hung_engine = hung.build({"timeout_s": 0.05})
 
     phone = Phone([Node("Continue", (50, 50), ocr=True), Node("continue.png", (60, 80), image="continue.png")])
@@ -678,10 +693,16 @@ class _ClockAdvancingArray(np.ndarray):
         return np.zeros(self.shape, dtype=self.dtype)
 
 
-def _install_fake_clock(monkeypatch, step_after_worker_start: float = 0.0):
+def _install_fake_clock(
+    monkeypatch,
+    step_after_worker_start: float = 0.0,
+    step_after_wait: float = 0.0,
+    event_factory=None,
+):
     now = [100.0]
     waits: list[float] = []
-    real_event = threading.Event
+    threads: list[threading.Thread] = []
+    real_event = event_factory or threading.Event
     real_thread = threading.Thread
 
     def tracked_event():
@@ -690,7 +711,10 @@ def _install_fake_clock(monkeypatch, step_after_worker_start: float = 0.0):
 
         def wait(timeout=None):
             waits.append(timeout)
-            return orig_wait(timeout)
+            result = orig_wait(timeout)
+            if step_after_wait:
+                now[0] += step_after_wait[0] if isinstance(step_after_wait, list) else step_after_wait
+            return result
 
         evt.wait = wait
         return evt
@@ -700,6 +724,7 @@ def _install_fake_clock(monkeypatch, step_after_worker_start: float = 0.0):
         orig_start = worker.start
 
         def start():
+            threads.append(worker)
             orig_start()
             if step_after_worker_start:
                 now[0] += step_after_worker_start
@@ -719,7 +744,7 @@ def _install_fake_clock(monkeypatch, step_after_worker_start: float = 0.0):
             Thread=tracked_thread,
         ),
     )
-    return now, waits
+    return SimpleNamespace(now=now, waits=waits, threads=threads)
 
 
 @pytest.mark.parametrize("engine_name", ["easyocr", "pytesseract"])
@@ -774,28 +799,28 @@ def test_bytearray_copy_memory_error_releases_inflight_slot(monkeypatch):
 
 
 def test_done_wait_receives_only_remaining_budget_after_frame_prep(monkeypatch):
-    now, waits = _install_fake_clock(monkeypatch)
+    clock = _install_fake_clock(monkeypatch)
     harness = _make_harness("easyocr", monkeypatch, tag="prep_partial")
     engine = harness.build({"timeout_s": 0.10})
-    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: now.__setitem__(0, now[0] + 0.04))
+    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: clock.now.__setitem__(0, clock.now[0] + 0.04))
 
     assert engine.detect_text(timed_frame)[1][0][1] == "Continue"
-    assert waits == [pytest.approx(0.06, abs=1e-6)]
+    assert clock.waits == [pytest.approx(0.06, abs=1e-6)]
 
 
 @pytest.mark.parametrize("engine_name", ["pytesseract", "googlevision", "remote_ocr"])
 def test_prep_exhausting_budget_raises_e0401_without_waiting_or_outbound_call(monkeypatch, engine_name):
-    now, waits = _install_fake_clock(monkeypatch)
+    clock = _install_fake_clock(monkeypatch)
     harness = _make_harness(engine_name, monkeypatch, tag=f"prep_exhaust_{engine_name}")
     engine = harness.build({"timeout_s": 0.10})
     exhaust_step = [0.12]
-    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: now.__setitem__(0, now[0] + exhaust_step[0]))
+    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: clock.now.__setitem__(0, clock.now[0] + exhaust_step[0]))
 
     with pytest.raises(OpticsError, match="timed out") as err:
         engine.detect_text(timed_frame)
 
     assert err.value.code == Code.E0401
-    assert waits == []
+    assert clock.waits == []
     assert harness.state.calls == 0
 
     exhaust_step[0] = 0.0
@@ -804,7 +829,7 @@ def test_prep_exhausting_budget_raises_e0401_without_waiting_or_outbound_call(mo
 
 
 def test_post_start_exhaustion_skips_done_wait_and_worker_releases_inflight(monkeypatch):
-    _, waits = _install_fake_clock(monkeypatch, step_after_worker_start=0.12)
+    clock = _install_fake_clock(monkeypatch, step_after_worker_start=0.12)
     harness = _make_harness("easyocr", monkeypatch, tag="post_start_exhaust")
     harness.state.block = True
     engine = harness.build({"timeout_s": 0.10})
@@ -813,9 +838,10 @@ def test_post_start_exhaustion_skips_done_wait_and_worker_releases_inflight(monk
         with pytest.raises(OpticsError, match="timed out") as err:
             engine.detect_text(FRAME)
         assert err.value.code == Code.E0401
-        assert waits == []
+        assert clock.waits == []
+        assert harness.state.entered.wait(2)
     finally:
-        _join_all(harness.state)
+        _join_all(harness.state, *clock.threads)
 
     harness.state.block = False
     _install_fake_clock(monkeypatch, step_after_worker_start=0.0)
@@ -824,18 +850,18 @@ def test_post_start_exhaustion_skips_done_wait_and_worker_releases_inflight(monk
 
 @pytest.mark.parametrize("engine_name", ["pytesseract", "googlevision", "remote_ocr"])
 def test_outbound_dispatch_uses_recomputed_remaining_deadline(monkeypatch, engine_name):
-    now, _ = _install_fake_clock(monkeypatch)
+    clock = _install_fake_clock(monkeypatch)
     harness = _make_harness(engine_name, monkeypatch, tag=f"worker_deadline_{engine_name}")
     engine = harness.build({"timeout_s": 0.10})
     prep_cost = [0.04]
 
     def advance():
-        now[0] += prep_cost[0]
+        clock.now[0] += prep_cost[0]
         return b"ok"
 
     if engine_name == "pytesseract":
         orig = harness.module.cv2.threshold
-        monkeypatch.setattr(harness.module.cv2, "threshold", lambda *a, **kw: (now.__setitem__(0, now[0] + prep_cost[0]), orig(*a, **kw))[1])
+        monkeypatch.setattr(harness.module.cv2, "threshold", lambda *a, **kw: (clock.now.__setitem__(0, clock.now[0] + prep_cost[0]), orig(*a, **kw))[1])
     elif engine_name == "googlevision":
         monkeypatch.setattr(harness.module.cv2, "imencode", lambda _ext, _frame: (True, np.frombuffer(advance(), dtype=np.uint8)))
     else:
@@ -850,3 +876,41 @@ def test_outbound_dispatch_uses_recomputed_remaining_deadline(monkeypatch, engin
 
     assert err.value.code == Code.E0401
     assert harness.state.calls == 1
+
+
+def test_event_allocation_failure_releases_inflight_slot(monkeypatch):
+    fail_once = [True]
+
+    def flaky_event():
+        if fail_once[0]:
+            fail_once[0] = False
+            raise MemoryError("event alloc oom")
+        return threading.Event()
+
+    _install_fake_clock(monkeypatch, event_factory=flaky_event)
+    harness = _make_harness("easyocr", monkeypatch, tag="event_oom")
+    engine = harness.build({"timeout_s": 0.5})
+
+    with pytest.raises(MemoryError, match="event alloc oom"):
+        engine.detect_text(FRAME)
+
+    assert harness.state.calls == 0
+    assert engine.detect_text(FRAME)[1][0][1] == "Continue"
+    assert harness.state.calls == 1
+
+
+def test_done_set_after_deadline_expired_raises_e0401_without_caching_late_result(monkeypatch):
+    step = [0.10]
+    _install_fake_clock(monkeypatch, step_after_wait=step)
+    harness = _make_harness("easyocr", monkeypatch, tag="late_done")
+    engine = harness.build({"timeout_s": 0.10})
+
+    with pytest.raises(OpticsError, match="timed out") as err:
+        engine.detect_text(FRAME)
+
+    assert err.value.code == Code.E0401
+    assert harness.state.calls == 1
+
+    step[0] = 0.0
+    assert engine.detect_text(FRAME)[1][0][1] == "Continue"
+    assert harness.state.calls == 2
