@@ -1,12 +1,17 @@
 """Each optics keyword on a desktop app through the Python library: it does what it says, or it fails with E0105."""
 
 import base64
+import json
+import urllib.request
 
+import cv2
+import numpy as np
 import pytest
 
 from optics_framework import Optics
 from optics_framework.common.error import Code, OpticsError
 from tests.integration.desktop.support import (
+    PLATFORM,
     centre,
     driver_config,
     eventually,
@@ -153,6 +158,39 @@ def test_opens_switches_and_stops_apps(editor, desktop, host):
     assert not runs(host, desktop.calculator_name)
     editor.close_and_terminate_app()
     assert not runs(host, desktop.editor_name)
+
+
+@pytest.mark.skipif(PLATFORM != "Mac", reason="Only the macOS driver keeps an app behind other windows")
+def test_an_app_that_stays_behind_takes_text_and_shows_only_itself(calculator, desktop, host, tmp_path):
+    with urllib.request.urlopen(f"{host}/xa11y/status", timeout=3) as response:  # nosec
+        if not json.load(response)["value"].get("background", {}).get("screenshots"):
+            pytest.skip("This Host gives no screenshot of an app that stays behind other windows")
+    config = driver_config(host, desktop.editor)
+    config["driver_sources"][0]["appium"]["capabilities"]["background"] = True
+    behind = Optics()
+    behind.setup(config={**config, "execution_output_path": str(tmp_path)})
+    try:
+        behind.launch_app()
+        behind.enter_text(desktop.field, "typed behind")
+        behind.enter_text_direct(" the calculator")
+        assert behind.get_text(desktop.field) == "typed behind the calculator"
+        behind.clear_element_text(desktop.field)
+        assert behind.get_text(desktop.field) == ""
+
+        shot = cv2.imdecode(np.frombuffer(base64.b64decode(behind.capture_screenshot()), np.uint8), cv2.IMREAD_COLOR)
+        for window in (w["bounds"] for w in behind.execute_script("xa11y: listWindows")):
+            inside = shot[window["y"]:window["y"] + window["height"], window["x"]:window["x"] + window["width"]]
+            assert inside.any(), "a window of the app is not in its screenshot"
+            inside[:] = 0
+        assert not shot.any(), "the screenshot shows more than the windows of the app"
+
+        assert [app["name"] for app in calculator.execute_script("xa11y: listApps") if app["foreground"]] == [desktop.calculator_name]
+    finally:
+        try:
+            if runs(host, desktop.editor_name):
+                behind.close_and_terminate_app()
+        finally:
+            behind.quit()
 
 
 def test_finds_switches_to_and_closes_a_window_by_its_title(calculator, desktop, host):

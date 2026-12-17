@@ -32,6 +32,7 @@ from optics_framework.common.agent_core import (
     Focus,
     Value,
     bind,
+    element_params,
     keyword_line,
     mask_typed_secret,
     runner_params,
@@ -48,14 +49,16 @@ from optics_framework.common.logging_config import (
     internal_logger,
     initialize_handlers,
     is_secret_value,
+    use_secrets,
 )
-from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.http_secrets import LEARNED_SECRET_MIN_LENGTH
+from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
-    DataReader,
     csv_rows,
+    read_api_files,
     test_steps,
 )
 from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
@@ -66,6 +69,7 @@ from optics_framework.common.nl_agent import (
     AgentResult,
 )
 from optics_framework.api import ActionKeyword
+from optics_framework.api.flow_control import loop_values
 from optics_framework.api.keywords import build_keywords
 from optics_framework.helper.execute import (
     discover_templates,
@@ -366,12 +370,13 @@ class LiveController:
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
         devices = list(self.config.devices)
+        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
-            ApiData(),
+            read_api_files(api_files, self.folder_path),
             self.templates,
             devices=devices,
         )
@@ -410,6 +415,8 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
+        # Values this session typed as written into a secret field or gave as a secret prompt answer: /save moves them in every step.
+        self._typed_secrets: set[str] = set()
         # A value that store_as kept is read again in each run, so /save does not write it as an element.
         self._stored_names: set[str] = set()
         # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
@@ -509,31 +516,40 @@ class LiveController:
                     yield os.path.join(root, fname), lname
 
     @staticmethod
-    def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
-        """Merge the elements parsed from ``path`` into ``elements`` (dedup per name)."""
-        for name, values in reader.read_elements(path).items():
+    def _merge_elements(read: Dict[str, List[str]], elements: ElementData) -> None:
+        """Merge the elements one file holds into ``elements`` (dedup per name)."""
+        for name, values in read.items():
             for value in values:
                 existing = elements.get_element(name) or []
                 if value not in existing:
                     elements.add_element(name, value)
 
     def ensure_elements_loaded(self) -> None:
-        """Load named elements from the project on first use (not eagerly at startup)."""
+        """Load named elements from the project on first use (not eagerly at startup).
+
+        An elements file the reader refuses raises its ``OpticsError`` before any file is merged, and the
+        next call reads the project again, so the step shows the refusal and a fixed file loads.
+        """
         if self._elements_loaded:
             return
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
-        # Every device reads the store of the session that holds them, so that is where a project's elements go.
-        group = self.session.group
-        elements = group.elements if self.session.elements is not None else ElementData()
+        reads: List[Dict[str, List[str]]] = []
         for path, lname in self._iter_element_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
                 reader = csv_reader if lname.endswith(".csv") else yaml_reader
-                self._merge_elements(reader, path, elements)
+                reads.append(reader.read_elements(path))
+            except OpticsError:
+                raise
             except Exception as exc:  # pragma: no cover - defensive
                 internal_logger.debug("Failed to load elements from %s: %s", path, exc)
+        # Every device reads the store of the session that holds them, so that is where a project's elements go.
+        group = self.session.group
+        elements = group.elements if self.session.elements is not None else ElementData()
+        for read in reads:
+            self._merge_elements(read, elements)
         group.elements = elements
         self._elements_loaded = True
 
@@ -582,6 +598,7 @@ class LiveController:
             )
 
         method = self.keyword_map[func_name]
+        self._use_session_secrets()
 
         try:
             call_params, store_as = split_store_as_params(params)
@@ -603,8 +620,9 @@ class LiveController:
             result = self._attempt_combos(method, param_candidates, raw, func_name, params, start, store_as=store_as)
         self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)
         if result.status is ActionStatus.PASS:
+            self._focus.moved(func_name, typing[1])
             self._keep_stores(result.stored)
-            self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
+            self.recorded.append((func_name, self._typed_params(method, func_name, params, typing, secret, store_as)))
             self.saved = False
             result.recorded = True
         return result
@@ -717,9 +735,17 @@ class LiveController:
             elapsed=time.time() - start,
             strategy=strategy,
             lookup_s=outer.lookup_s,
+            message=self._start_notes(func_name),
             value=value,
             stored={name: held.get(name) for name in kept},
         )
+
+    def _start_notes(self, func_name: str) -> str | None:
+        """What the drivers learned when ``launch_app`` started the session, such as an app that stays behind other windows."""
+        if func_name != "launch_app":
+            return None
+        drivers = self.session.optics.get_driver().instances
+        return " ".join(note for driver in drivers for note in driver.session_notes()) or None
 
     def _failure_message(self, func_name: str, exc: Exception) -> str:
         if isinstance(exc, (TypeError, ValueError)):
@@ -745,14 +771,18 @@ class LiveController:
         return result.value, result.strategy
 
     def _typing_and_secret(self, method: Callable[..., Any], func_name: str, params: list[str]) -> tuple[Typing, str]:
-        """The step's typing, and the raw value it types into a secret field.
+        """The step's typing, and the raw value it types into a secret field or gives as a secret prompt answer.
 
         That value, and each value held by a ``${name}`` it fills into a secret field, is masked in every later log
-        line and everywhere in the trajectory; the step itself keeps the reference.
+        line and everywhere in the trajectory; the step itself keeps the reference. A value typed as written is noted, so
+        /save moves it in every step (``_saved_as_secret``); one a ``${name}`` filled is not.
         """
         typing = self._typing(method, func_name, params)
         secret = self._typed_secret(func_name, typing)
-        for value in filter(None, (secret, *self._referenced_secrets(func_name, typing))):
+        referenced = self._referenced_secrets(func_name, typing)
+        if secret:
+            self._typed_secrets.add(utils.strip_sensitive_prefix(secret))
+        for value in filter(None, (utils.strip_sensitive_prefix(secret), *referenced)):
             mask_typed_secret(value)
             self.trace.typed_secrets.add(value)
         return typing, secret
@@ -782,11 +812,7 @@ class LiveController:
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
         """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
         value_param = _SECRET_PARAMS.get(func_name, "")
-        try:
-            typed = {value_param, "element"} & inspect.signature(method).parameters.keys()
-            bound = bind(method, params, hidden=True) if typed else {}
-        except ValueError:
-            return {}, None, None
+        bound = self._bound(method, params)
         element = str(bound.get("element", ""))
         var = utils.whole_var_name(element) or ""
         locators = (self.session.elements.get_element(var) if var and self.session.elements else None) or [element]
@@ -813,22 +839,98 @@ class LiveController:
         values = (utils.strip_sensitive_prefix(value) for value in self._session_elements().elements.get(name, ()))
         return [value for value in values if typed_secret(into, value)]
 
-    def _redact_typed_secret(
+    @staticmethod
+    def _bound(method: Callable[..., Any], params: list[str]) -> dict[str, Value]:
+        """``params`` bound to ``method`` as the runner binds them, hidden params included; empty when they bind to no
+        name: a call with no params, or a *args keyword (Run Loop, Condition), whose extra values bind refuses."""
+        try:
+            return bind(method, params, hidden=True)
+        except ValueError:
+            return {}
+
+    def _typed_params(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
+        store_as: str | None,
     ) -> list[str]:
-        """``params`` with a raw value typed into a secret field, or a secret prompt answer, moved to a secret element."""
-        bound, named, into = typing
-        self._focus.moved(func_name, named)
-        if not secret:
+        """``params`` with a raw value typed into a secret field moved to a secret element. Only the screen at the step
+        shows the field, so this rule runs as the step is recorded; every other secret is moved at /save."""
+        bound, _, into = typing
+        if not secret or into is None:
             return params
-        elements = self._session_elements().elements
-        hint = secret_hint(into) if into is not None else ""
-        name = secret_element(elements, self._secret_names, hint, secret, self._taken_names())
+        typed = {TYPED_VALUE_PARAMS[func_name]: self._secret_reference(secret, secret_hint(into))}
+        stored = [f"{utils.STORE_AS}={store_as}"] if store_as else []
+        return [*runner_params(method, {**bound, **typed}), *stored]
+
+    def _secret_params(self, func_name: str, params: list[str]) -> list[str]:
+        """``params`` as /save writes them, with each param that is a secret (``_saved_as_secret``) moved to a secret
+        element, except a locator. A whole ``${name}`` stays a reference, so a replay reads the value then.
+
+        Invoke API also learns ordinary cookie values, and a locator that is one finds its element: moved, it would
+        replay as ``<redacted>``."""
+        method = self.keyword_map[func_name]
+        call_params, store_as = split_store_as_params(params)
+        bound = self._bound(method, call_params)
+        if not bound:
+            return self._recorded_tokens(func_name, params)
+        moved = {
+            name: self._secret_reference(str(value), "") for name, value in bound.items()
+            if name not in element_params(func_name) and self._saved_as_secret(str(value))
+        }
+        if not moved:
+            return params
+        stored = [f"{utils.STORE_AS}={store_as}"] if store_as else []
+        return [*runner_params(method, {**bound, **moved}), *stored]
+
+    def _recorded_tokens(self, func_name: str, params: list[str]) -> list[str]:
+        """``params`` with each token that is a secret moved to a secret element; Run Loop's iterables follow its
+        target, one after each variable, wherever store_as stands among them, and are read as the loop reads them."""
+        loop = func_name == "run_loop"
+        recorded: list[str] = []
+        position = 0
+        for token in params:
+            if not utils.STORE_AS_PATTERN.match(token):
+                if self._secret_token(token, loop and position >= 2 and position % 2 == 0):
+                    token = self._secret_reference(token, "")
+                position += 1
+            recorded.append(token)
+        return recorded
+
+    def _secret_token(self, token: str, loop_value: bool) -> bool:
+        """Whether /save moves ``token`` (``_saved_as_secret``), or, as a Run Loop iterable, one of the values the loop
+        reads from it."""
+        values = (token, *(loop_values(token) if loop_value else ()))
+        return any(self._saved_as_secret(str(value)) for value in values)
+
+    def _saved_as_secret(self, text: str) -> bool:
+        """Whether /save moves ``text``: it is marked ``@:``, or it is or holds a secret of this session (a token its
+        API calls learned, a value of a secret element, or one it typed as written into a secret field), a longer one
+        anywhere inside it, as in ``Bearer <token>``.
+
+        Only this session's own secrets count. The process masks more in its logs, such as a value a ``${name}`` filled
+        into a secret field, which is the app's or the project's text that a step written elsewhere, such as an
+        assertion of what the app shows, must replay as written. A whole ``${name}`` is never one."""
+        if utils.whole_var_name(text):
+            return False
+        if text.startswith(SENSITIVE_PREFIX):
+            return True
+        secrets = self._typed_secrets | self._secret_values()
+        return text in secrets or any(len(secret) >= LEARNED_SECRET_MIN_LENGTH and secret in text for secret in secrets)
+
+    def _secret_reference(self, value: str, hint: str) -> str:
+        """``${name}`` of the secret element that holds ``value``, written ``<redacted>`` by /save."""
+        name = secret_element(self._session_elements().elements, self._secret_names, hint, value, self._taken_names())
         self._agent_elements.add(name)
-        return runner_params(method, {**bound, _SECRET_PARAMS[func_name]: "${" + name + "}"})
+        return "${" + name + "}"
 
     def _screen(self) -> Snapshot:
         return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])
+
+    def _use_session_secrets(self) -> None:
+        """Mask the session's secrets on this thread, as the SDK does per call: a command can run on another thread than
+        the one that learned them. Elements not loaded yet hold none, and loading them here would fail the command
+        before its own step reports a refused elements file."""
+        if self.session.elements is not None:
+            use_secrets(self.session.elements.secrets)
 
     def _session_elements(self) -> ElementData:
         self.ensure_elements_loaded()
@@ -881,6 +983,7 @@ class LiveController:
             if conflicts:
                 raise SaveConflictError(conflicts)
 
+        self._redact_learned_secrets()
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, tc, mod)
@@ -908,6 +1011,12 @@ class LiveController:
             appended_module=module_exists,
             appended_test_case=test_case_exists,
         )
+
+    def _redact_learned_secrets(self) -> None:
+        """Move each secret in the recorded steps' params to a secret element. Run at /save rather than per step, so a
+        value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
+        self._use_session_secrets()
+        self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:
@@ -1185,14 +1294,14 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
+        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
             None,
             existing_modules,
             existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
+            existing_apis,
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
@@ -1371,6 +1480,7 @@ class LiveController:
             self._emit_nl_step(step, on_step)
 
         self._run_stores = {}
+        self._use_session_secrets()
         kept = False
         try:
             result: AgentResult = agent.run(instruction, on_step=emit, should_abort=should_abort)
@@ -1494,7 +1604,7 @@ class LiveController:
             if name.strip().lower() not in present and name not in self._stored_names and (only is None or name in only):
                 # A recorded step that stored over an element read it first: the file keeps what that step read.
                 kept = self._unsaved_stores.get(name) or values
-                yield from ((name, REDACTED if name in self._secret_names else value) for value in kept)
+                yield from ((name, REDACTED if name in self._secret_names or self._saved_as_secret(value) else value) for value in kept)
 
     def teardown(self) -> None:
         """Terminate the live session and remove ``_artifacts_dir`` only if empty so captured screenshots survive ``/quit``."""

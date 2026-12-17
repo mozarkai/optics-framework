@@ -41,7 +41,7 @@ from optics_framework.common.caller_policy import refuse_private_driver_url, rem
 from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
-from optics_framework.common.logging_config import internal_logger, redact_secret_values
+from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
 from optics_framework.common import test_context, utils
 from optics_framework.common.utils import (
     DEFAULT_APPIUM_URL,
@@ -100,6 +100,8 @@ _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
 _XA11Y_FOCUS_WINDOW = "xa11y: focusWindow"
 _XA11Y_CLOSE_WINDOW = "xa11y: closeWindow"
+# What appium-xa11y-driver tells, in its session reply, about a session that keeps the app behind other windows.
+_XA11Y_BACKGROUND = "xa11y:background"
 _NUM_PAD_KEYS = {
     **{getattr(SpecialKey, f"NUM_PAD_{n}"): getattr(Keys, f"NUMPAD{n}") for n in range(10)},
     SpecialKey.NUM_PAD_PLUS: Keys.ADD, SpecialKey.NUM_PAD_MINUS: Keys.SUBTRACT,
@@ -542,6 +544,25 @@ class Appium(DriverInterface):
         profile = get_profile(self._active_platform())
         return profile is None or profile.native_screenshot
 
+    def background(self) -> dict[str, Any] | None:
+        """What the desktop driver gives a session whose app stays behind other windows; None for any other session."""
+        told = self._session_capabilities().get(_XA11Y_BACKGROUND)
+        return told if isinstance(told, dict) else None
+
+    def screenshots_off(self) -> str | None:
+        """Why this session gives no screenshot; None when it gives one."""
+        told = self.background()
+        if told is None or told.get("screenshots") is not False:
+            return None
+        return f"The driver gives no screenshot of an app that stays behind other windows: {told.get('reason') or 'it gave no reason'}"
+
+    def session_notes(self) -> list[str]:
+        if self.background() is None:
+            return []
+        off = self.screenshots_off()
+        vision = f"{off}. Text and image search on a screenshot do not run." if off else "Screenshots show only the app."
+        return [f"The app stays behind other windows (background: true); the pointer and the app in front are not used. {vision}"]
+
     def _tv_app(self) -> TvWebApp | None:
         """The element keywords of a TV web app; a new session starts without the focus marker the last app used."""
         if not self.is_web_ui():
@@ -656,6 +677,8 @@ class Appium(DriverInterface):
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
+            for note in self.session_notes():
+                execution_logger.info(note)
             opened = test_context.driver_session_opened.get()
             if opened is not None:
                 opened(new_session_id)

@@ -1,4 +1,5 @@
-"""What a keyword run did: the winning locator strategy, the time each strategy spent looking and an error it logged without raising."""
+"""What a keyword run did: the winning locator strategy, the time each strategy spent looking, the values of its elements
+that passed or missed, and an error it logged without raising."""
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -10,12 +11,34 @@ _LABELS = {"TextElementStrategy": "Text", "TextDetectionStrategy": "OCR", "Image
 _NOT_LOOKUPS = frozenset({"ScreenshotStrategy", "PagesourceStrategy"})
 
 
+@dataclass(frozen=True)
+class Missed:
+    """A value of an element that was not on the screen before a later value of it passed."""
+    locator: str
+    position: int
+    code: str
+    seconds: float
+
+
+@dataclass(frozen=True)
+class LocatorUse:
+    """An element with more than one value, in a keyword that passed."""
+    element: str | None
+    locator: str
+    position: int
+    of: int
+    missed: tuple[Missed, ...] = ()
+
+
 @dataclass
 class Outcome:
     strategy: str | None = None
     acted: bool = False
     errors: list[str] = field(default_factory=list)
     lookup_s: dict[str, float] = field(default_factory=dict)
+    found: bool = False
+    healed: bool = False
+    locators: list[LocatorUse] = field(default_factory=list)
 
     @property
     def silent(self) -> str | None:
@@ -47,7 +70,10 @@ def _label(strategy: object) -> str:
 def looked(strategy: object, ok: bool) -> None:
     """Until the act has run, errors before a lookup do not count and the first strategy that found the element wins."""
     o = _outcome.get()
-    if o is None or o.acted or type(strategy).__name__ in _NOT_LOOKUPS:
+    if o is None or type(strategy).__name__ in _NOT_LOOKUPS:
+        return
+    o.found = o.found or ok
+    if o.acted:
         return
     o.errors.clear()
     if ok and o.strategy is None:
@@ -80,6 +106,47 @@ def acted(strategy: object) -> None:
         o.strategy = _label(strategy)
 
 
+def trying() -> None:
+    """A new try of the keyword starts, so whether a lookup found its element counts from here."""
+    o = _outcome.get()
+    if o is not None:
+        o.found = False
+        o.healed = False
+
+
+def found() -> bool:
+    """Whether a lookup found its element since ``trying``, without AI self-heal stepping in."""
+    o = _outcome.get()
+    return o is not None and o.found and not o.healed
+
+
+def clear_found(*, healed: bool = False) -> None:
+    """The current try did not pass on its own locator; ``healed=True`` also ignores later lookups in the try."""
+    o = _outcome.get()
+    if o is not None:
+        o.found = False
+        o.healed = o.healed or healed
+
+
+def used(use: LocatorUse) -> None:
+    """Record an element of the passing keyword, for the report."""
+    o = _outcome.get()
+    if o is not None:
+        o.locators.append(use)
+
+
+@contextmanager
+def aside() -> Iterator[None]:
+    """Inside, lookups do not change whether the current try found its element: for a nested ladder or absence wait."""
+    o = _outcome.get()
+    kept = (o.found, o.healed) if o is not None else (False, False)
+    try:
+        yield
+    finally:
+        if o is not None:
+            o.found, o.healed = kept
+
+
 def current() -> Outcome | None:
     """The outcome an enclosing ``capture`` collects, or None outside one."""
     return _outcome.get()
@@ -87,7 +154,7 @@ def current() -> Outcome | None:
 
 @contextmanager
 def apart() -> Iterator[None]:
-    """Inside, logged errors and lookups count for no keyword: for work on another thread that can outlive its step."""
+    """Inside, logged errors and lookups count for no keyword: for background work, popup handling or AI self-heal."""
     token = _outcome.set(None)
     try:
         yield

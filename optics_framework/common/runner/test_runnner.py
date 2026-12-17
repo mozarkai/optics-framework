@@ -61,7 +61,7 @@ from optics_framework.common.runner.step_params import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -274,7 +274,8 @@ async def queue_event(event: Event, event_manager) -> None:
     recorder = test_context.repeat_recorder.get()
     if recorder is not None:
         recorder.event(event)
-    internal_logger.debug(f"Queueing event: {event.model_dump()}")
+    if internal_logger.isEnabledFor(logging.DEBUG):
+        internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
 
@@ -379,6 +380,7 @@ class TestRunner(Runner):
         self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
+        self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -545,6 +547,7 @@ class TestRunner(Runner):
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
         warning: Optional[str] = None,
+        rescued: dict[str, str] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -567,6 +570,7 @@ class TestRunner(Runner):
                    else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **(rescued or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
@@ -703,6 +707,7 @@ class TestRunner(Runner):
         keyword_result.stored = stored
         keyword_result.lookup_s = outcome.lookup_s
         keyword_node.state = State.COMPLETED_PASSED
+        self.locator_health.add(outcome.locators, self._device)
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -715,6 +720,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
+            rescued=locator_health.step_extra(outcome.locators),
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -1262,7 +1268,7 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             self._write_failed_steps_elements()
-            self._log_popup_summary()
+            self._log_summaries()
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
@@ -1273,8 +1279,8 @@ class TestRunner(Runner):
         if self.popup_run.stop:
             guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
 
-    def _log_popup_summary(self) -> None:
-        for line in self.popup_run.summary_lines():
+    def _log_summaries(self) -> None:
+        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
             execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:
@@ -1393,21 +1399,21 @@ class PytestRunner(TestRunner):
     async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         if cases is not None:
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
-        result = await self._run_pytest(list(self._cases), dry_run=False)
+        exit_code = await self._run_pytest(list(self._cases), dry_run=False)
         reported_failure = (
             test_context.repeat_recorder.get() is not None
             and any(case.status not in ("PASS", "NOT_RUN") for case in self.result_printer.test_state.values())
         )
-        if not result and not reported_failure:
+        failed_only = exit_code == pytest.ExitCode.TESTS_FAILED and reported_failure
+        if exit_code != pytest.ExitCode.OK and not failed_only:
             raise RuntimeError(_PYTEST_FAILED)
 
     async def dry_run_all(self) -> None:
-        result = await self._run_pytest(list(self._cases), dry_run=True)
-        if not result:
+        if await self._run_pytest(list(self._cases), dry_run=True) != pytest.ExitCode.OK:
             raise RuntimeError(_PYTEST_FAILED)
 
-    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
-        """Run a test suite using pytest, generating test files and handling results; returns True if all tests passed, False otherwise."""
+    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> int:
+        """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
         self._guard = SetupGuard()
         self._stop = None
         use_secrets(self.elements.secrets)
@@ -1474,7 +1480,7 @@ def runner():
                             self._active_future.cancel()
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            self._log_popup_summary()
+            self._log_summaries()
         if self._stop is not None:
             raise self._stop
 
@@ -1495,4 +1501,4 @@ def runner():
             ),
             self.event_manager,
         )
-        return result == 0
+        return int(result)
