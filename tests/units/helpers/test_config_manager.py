@@ -79,3 +79,53 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
+
+
+def _raise_eof(*args, **kwargs):
+    raise EOFError
+
+
+def _mock_prompt_eof(monkeypatch, confirm=None):
+    monkeypatch.setattr(config_manager.Confirm, "ask", confirm if confirm is not None else _raise_eof)
+    monkeypatch.setattr("optics_framework.helper.project_config.prompt_project_config", _raise_eof)
+
+
+def test_configure_at_eof_aborts_without_writing_when_no_config_exists(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    _mock_prompt_eof(monkeypatch)
+
+    config_manager.configure(str(folder))
+
+    out = capsys.readouterr().out
+    assert "Aborted; no config written." in out
+    assert "Unexpected error" not in out
+    assert not (folder / "config.yaml").exists()
+
+
+def test_configure_at_eof_at_the_confirm_leaves_an_existing_config_unchanged(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    config_path = folder / "config.yaml"
+    config_path.write_text("name: keep\n", encoding="utf-8")
+    _mock_prompt_eof(monkeypatch)
+
+    config_manager.configure(str(folder))
+
+    out = capsys.readouterr().out
+    assert "Aborted; existing config left unchanged." in out
+    assert config_path.read_text(encoding="utf-8") == "name: keep\n"
+
+
+def test_configure_at_eof_after_agreeing_to_overwrite_leaves_an_existing_config_unchanged(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    config_path = folder / "config.yaml"
+    config_path.write_text("name: keep\n", encoding="utf-8")
+    _mock_prompt_eof(monkeypatch, confirm=lambda *args, **kwargs: True)
+
+    config_manager.configure(str(folder))
+
+    out = capsys.readouterr().out
+    assert "Aborted; existing config left unchanged." in out
+    assert config_path.read_text(encoding="utf-8") == "name: keep\n"
