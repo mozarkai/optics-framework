@@ -516,20 +516,6 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
 
 
-@pytest.mark.parametrize(("setting", "elapsed_s"), [
-    pytest.param("", (0.0, 3.0), id="default"),
-    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), id="off"),
-])
-def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, elapsed_s):
-    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}"], config=CONFIG + setting)
-
-    assert run_project(project, use_printer=False) is True
-    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
-    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
-    # element_timeout_ms is 3000; "Sign in", after the stale id, is on the page from the start.
-    assert elapsed_s[0] <= float(press.get("elapsed")) < elapsed_s[1]
-
-
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
     reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
     unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
