@@ -40,12 +40,14 @@ class RunTrajectory:
         self._builder = trajectory.Builder()
         self._focus: dict[Optional[str], Focus] = {}
         self._left: dict[Optional[str], Optional[Snapshot]] = {}
+        self._short: set[str] = set()
 
     def case_started(self, name: str) -> None:
+        self._short = set()
         self._builder.user(f"Run the test case: {name}", time.time())
 
     def case_ended(self, name: str, status: str, reason: Optional[str]) -> None:
-        outcome = f"{status}: {reason}" if reason else status
+        outcome = f"{status}: {_hide(reason, self._short)}" if reason else status
         self._builder.agent(f"{name} ended", [], outcome, time.time(), deterministic=True)
 
     def step(self, run: StepRun, rows: Optional[list[dict]]) -> None:
@@ -66,22 +68,25 @@ class RunTrajectory:
         lines += [f"stored {name}: {value}" for name, value in run.stored.items()]
         lines.append(render_rows(after) if after is not None else "screen: unreadable")
         name = "_".join(run.keyword.name.split()).lower()
-        self._note_secrets(name, run, before, after)
+        short = self._note_secrets(name, run, before, after)
+        self._short |= short
         outer = run.calls[0].method
-        nested = [(call.method.__name__, {"params": _as_params(call)}) for call in run.calls if call.method is not outer]
+        ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.method is not outer)]
         self._builder.agent(
-            f"{where}{run.label}", [(name, {"params": run.keyword.params}), *nested], "\n".join(lines), time.time(),
-            deterministic=True, heals=run.heals,
+            f"{where}{_hide(run.label, short)}", [(called, {"params": [_hide(str(p), short) for p in params]}) for called, params in ran],
+            _hide("\n".join(lines), short), time.time(), deterministic=True, heals=run.heals,
         )
 
-    def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> None:
-        """mask in the whole trajectory what ``run`` typed into a secret field, or into one it cannot tell."""
+    def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> set[str]:
+        """mask in the whole trajectory what ``run`` typed into a secret field, or into one it cannot tell; return the
+        values of the second kind too short for that, such as a pin, or a count that any other line can hold."""
         params, _ = utils.split_store_as(run.keyword.params)
         method = run.calls[0].method
         values = chain(params, *([*call.args, *call.kwargs.values()] for call in run.calls))
         marked = (_MARKED.fullmatch(str(value)) for value in values)
         self._builder.typed_secrets.update(found.group(1) for found in marked if found)
 
+        unknown: set[str] = set()
         focus = self._focus.setdefault(run.device, Focus())
         named = None
         written_as = utils.whole_var_name(str(_written(method, params).get("element") or "")) or ""
@@ -91,7 +96,7 @@ class RunTrajectory:
             value = utils.without_prefix(str(typed or ""), SENSITIVE_PREFIX)
             if call.method is not method:
                 # the screen a step of a loop or a module typed into was never read
-                self._note_unknown(value)
+                unknown.add(value)
                 continue
             element = str(bound.get("element") or "")
             # an empty name would stand for every field on the screen
@@ -103,13 +108,11 @@ class RunTrajectory:
             if any(typed_secret((row, screen, raws), value) for screen in (before, after)):
                 self._builder.typed_secrets.add(value)
             elif run.heals or before is None or after is None:
-                self._note_unknown(value)
+                unknown.add(value)
         focus.moved(name, named)
-
-    def _note_unknown(self, value: str) -> None:
-        # a count such as 1 would be masked in every line that holds it
-        if len(value) >= MIN_SECRET_LENGTH:
-            self._builder.typed_secrets.add(value)
+        short = {value for value in unknown if len(value) < MIN_SECRET_LENGTH}
+        self._builder.typed_secrets |= unknown - short
+        return short - {""}
 
     def write(self, folder: Optional[str], session_id: str, secrets: Collection[str]) -> None:
         """write ``trajectory.json`` in ``folder``; a run that cannot write it keeps its own result."""
@@ -121,6 +124,13 @@ class RunTrajectory:
             internal_logger.warning("%s not written: %s", trajectory.FILE_NAME, error)
             return
         internal_logger.info("Trajectory written to %s", path)
+
+
+def _hide(text: str, values: Collection[str]) -> str:
+    """``text`` with each of ``values`` masked where it stands alone, so that a typed 1 leaves the row e12 as it is."""
+    for value in values:
+        text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", trajectory.MASK, text)
+    return text
 
 
 def _as_params(call: Call) -> list[str]:

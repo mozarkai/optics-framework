@@ -97,10 +97,13 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Run Loop", "Login", "${value}", "zq9 in a loop")], [["run_loop", "press_element", "enter_text"]]),
     ([("Enter Text", "#password", "zq9 refused", "text=twice")], [[]]),
     ([("Close And Terminate App",), ("Enter Text", "#email", "zq9 echoed")], [["close_and_terminate_app"], ["enter_text"]]),
+    ([("Close And Terminate App",), ("Enter Text", "#email", "zq9")], [["close_and_terminate_app"], ["enter_text"]]),
+    ([("Run Loop", "Login", "${value}", "zq9")], [["run_loop", "press_element", "enter_text"]]),
     ([("Enter Text", "#email", "zq9 closes")], [["enter_text"]]),
     ([("Press Element", "${fields}"), ("Enter Text Using Keyboard", "zq9 focused")], [["press_element"], ["enter_text_using_keyboard"]]),
     ([("Enter Text", "Obsolete field", "zq9 healed")], [["enter_text"]]),
 ], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
+        "as short as a pin", "as short as a pin in a loop",
         "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field"])
 def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
     model.replies = [{**HEAL, "keyword": "enter_text", "params": ["#password", "<value>"]}]
