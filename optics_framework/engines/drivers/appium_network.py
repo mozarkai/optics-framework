@@ -1,6 +1,7 @@
 """ChromeDriver performance-log capture through an Android Appium session."""
 
 from collections import deque
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -146,9 +147,7 @@ class AppiumNetwork:
 
     def action_started(self) -> None:
         # The backlog belongs to the last action, but a stream it opened outlives it.
-        for record in self._backlog:
-            if (parsed := _parse_event(record)) is not None:
-                self._follow_stream(*parsed)
+        self._follow_streams(self._backlog)
         self._active = None
         self._responses.clear()
         self._backlog.clear()
@@ -204,12 +203,17 @@ class AppiumNetwork:
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
+        # A backlog that a timed-out read left was logged before the batch dropped next: follow its streams first.
+        self._follow_streams(self._backlog)
         self._skip_log(driver)
         _timestamp(driver)
 
     def _skip_log(self, driver: WebDriver) -> None:
         """Drop the logged batch but keep which streams it opened or closed: their later events still count."""
-        for record in _performance_log(driver):
+        self._follow_streams(_performance_log(driver))
+
+    def _follow_streams(self, records: Iterable[dict[str, Any]]) -> None:
+        for record in records:
             if (parsed := _parse_event(record)) is not None:
                 self._follow_stream(*parsed)
 
