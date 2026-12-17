@@ -82,10 +82,12 @@ class TestValidateProject:
         ({"config.yaml": project_config.render_project_config(IOS_ANSWERS) + "test_cases:\n  Login:\n    - Open\n"},
          "project: test cases", "[E0503] Test case 'Login' is defined in config.yaml and test_cases.csv."),
         ({"notes.yaml": "a: [1, 2\n"}, None, None),
+        ({"notes.yaml": "a: " + "[" * 3000 + "0" + "]" * 3000 + "\n"}, None, None),
         ({"more.csv": "module_name,module_step,param_1\nBig,Sleep," + "1" * 200_000 + "\n"},
          "project: modules", "could not read them"),
     ], ids=["runnable", "a test case in two files", "a key written twice in one mapping",
-            "a test case in config.yaml and a CSV", "a YAML file a run skips", "a cell longer than CSV reads"])
+            "a test case in config.yaml and a CSV", "a YAML file a run skips",
+            "a YAML file nested too deep to read", "a cell longer than CSV reads"])
     def test_doctor_refuses_the_project_files_a_run_refuses(self, tmp_path, files, row, detail):
         folder = _write_config(tmp_path)
         project = {"test_cases.csv": "test_case,test_step\nLogin,Open\n",

@@ -1196,7 +1196,7 @@ def _kinds(path: str, folder: str) -> tuple[set[str], Check | None]:
         return identify_file_content(path), None
     except OpticsError as error:
         return set(), Check(shown, "fail", f"[{error.code.value}] {error.message}", error.hint or _FIX_FILE)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
         return set(), Check(shown, "warn", f"a run skips it: {exc}", _FIX_FILE)
 
 
