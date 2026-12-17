@@ -2559,3 +2559,14 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_indexed_input(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Text,css=input,5550123",
+        "Enter Text,css=input,Ava,index=1",
+        "Assert Text,css=#typed,5550123/Ava/,2",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "fields.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
