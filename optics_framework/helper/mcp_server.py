@@ -180,7 +180,8 @@ SERVER_INSTRUCTIONS = (
     "`driver=\"playwright\"`, `app=\"<url>\"`; a remote browser's endpoint goes in `url`. "
     "Device: `driver=\"appium\"` with `url` and `capabilities`. For the mobile site, add "
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
-    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
+    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused, and on a Mac `\"background\": true` in "
+    "`capabilities` keeps the app behind the user's windows. "
     "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
     "2. `driver=\"chrome\"` drives the user's own signed-in Chrome, Brave or Edge. To sign in on the web, ask the "
     "user whether to use it. If yes, read `optics://browser-profiles`, ask which row to use and pass its `selector` "
@@ -1283,9 +1284,18 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
     if slot.sounds:
         head.append(f"sound through {', '.join(slot.sounds)}: run_keyword {', '.join(sorted(sounds - unsupported))}")
     if not device.app:
-        return await _first_look(sid, head)
+        return await _first_look(sid, [*head, *_session_notes(sid)])
     shown = await _act(Action("open", target=device.app, text=device.app), "full", sid)
-    return _reply([*head, shown.content[0].text], is_error=shown.is_error)
+    return _reply([*head, *_session_notes(sid), shown.content[0].text], is_error=shown.is_error)
+
+
+def _session_notes(sid: str) -> list[str]:
+    """What each driver learned when its session started, such as an app that stays behind other windows."""
+    session = expose_api.session_manager.get_session(sid)
+    if session is None or session.driver is None:
+        # The session ended when its app did not open, or it has no device.
+        return []
+    return [note for driver in session.driver.instances for note in driver.session_notes()]
 
 
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
