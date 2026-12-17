@@ -1114,15 +1114,15 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
         _one_device(session)
         heals = HealRecord()
-        keywords = build_keywords(session, popups=PopupRun(), heals=heals)
 
         keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
-
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
         params, store_as = split_store_as_params(request.params)
         async with session.request_lock:  # a request reads the values that the request before it stored
+            # Inside the lock: a cached session's popups/heals records are refreshed per request.
+            keywords = build_keywords(session, popups=PopupRun(), heals=heals)
+            method = keywords.keyword_map.get(keyword_slug)
+            if not method:
+                raise keyword_not_found(request.keyword, keywords.keyword_map)
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
             with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):

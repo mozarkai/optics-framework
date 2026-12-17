@@ -203,6 +203,20 @@ def _candidates_for(
     return _positional_candidates(method, keyword, sig_params, params)
 
 
+async def _drain_worker(worker: asyncio.Task) -> None:
+    """Wait a cancelled attempt's thread out; a further cancellation must not break out early.
+
+    Absorbed cancellations are acknowledged with ``uncancel()``; the caller re-raises the
+    original cancellation once the worker is done.
+    """
+    while not worker.done():
+        try:
+            await asyncio.wait({worker})
+        except asyncio.CancelledError:  # NOSONAR S7497 - repeats absorbed here are acknowledged with uncancel(); the caller re-raises
+            asyncio.current_task().uncancel()
+            continue
+
+
 async def run_keyword_method(
     session: Session,
     keyword: str,
@@ -219,8 +233,15 @@ async def run_keyword_method(
     async def attempt(combo: fallback.Combo) -> Any:
         try:
             async with session.keyword_lock:
+                worker = asyncio.ensure_future(asyncio.to_thread(session.on_device, method, *combo))
                 try:
-                    value = await asyncio.to_thread(session.on_device, method, *combo)
+                    value = await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # The thread cannot be cancelled: hold the lock until it finishes, so its
+                    # heal is popped from this attempt's record instead of landing in the
+                    # next request's after the records are refreshed under request_lock.
+                    await _drain_worker(worker)
+                    raise
                 finally:
                     heal_info = heals.pop()
         except Exception as e:
