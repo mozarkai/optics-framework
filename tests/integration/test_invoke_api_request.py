@@ -1,5 +1,4 @@
 """What Invoke API sends: an API file's values reach the server as the file writes them."""
-import datetime
 import json
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
@@ -131,10 +130,6 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
                           ("clock_time", "12:30"), ("yes", "yes"), ("exponent", "1.0e+3")]),
     pytest.param({"X-Since": _Unquoted("2026-12-24")}, {"body": {"sku": "A1"}}, {"X-Since": "2026-12-24"}, {"sku": "A1"},
                  id="unquoted_date_collection_header"),
-    # Unquoted, YAML reads these as a date and a timestamp.
-    pytest.param({}, {"body": {"checkin": datetime.date(2026, 12, 24), "at": [datetime.datetime(2026, 12, 24, 9, 30)]}},
-                 {"Content-Type": _JSON}, {"checkin": "2026-12-24", "at": ["2026-12-24T09:30:00"]}, id="date_and_timestamp_body"),
-    pytest.param({}, {"body": {datetime.date(2026, 12, 24): "open"}}, {"Content-Type": _JSON}, {"2026-12-24": "open"}, id="date_key_body"),
 ])
 def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_headers, request_fields, sent_headers, sent_body):
     _project(tmp_path, backend.server_port, collection_headers, request_fields)
@@ -149,10 +144,49 @@ def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_he
     assert (entry["request"]["postData"], entry["request"]["bodySize"]) == (recorded, len(raw))
 
 
-# YAML writes these as .nan and !!binary, which JSON cannot hold.
-@pytest.mark.parametrize("value", [pytest.param(float("nan"), id="nan"), pytest.param(b"\x00\x01", id="binary")])
+# Unquoted, YAML 1.1 reads these as 83, 750, false, true, 1000, 0.5, 1, 31, NaN, inf and a date; JSON has no such value.
+_TEXT = ["0123", "12:30", "NO", "yes", "on", "1_000", ".5", "+1", "0x1F", ".nan", ".inf", "NaN", "Infinity", "1e400",
+         "2026-12-24", "2026-12-24 09:30:00"]
+_TYPED = [("2", 2), ("-0", 0), ("1" + "0" * 400, 10**400), ("1.10", 1.1), ("1e2", 100.0), ("1E+2", 100.0), ("1e-400", 0.0),
+          ("true", True), ("True", True), ("FALSE", False), ("null", None), ("~", None), ("", None)]
+
+
+def _mapping(values: list[str]) -> str:
+    return "{" + ", ".join(f"v{i}: {value}" for i, value in enumerate(values)) + "}"
+
+
+# What a body's YAML reads as, plain scalars by JSON's grammar, and so what it sends, always as valid JSON.
+@pytest.mark.parametrize(("body_yaml", "sent"), [
+    pytest.param(_mapping(_TEXT), {f"v{i}": text for i, text in enumerate(_TEXT)}, id="text_where_json_has_no_such_value"),
+    pytest.param(_mapping([text for text, _ in _TYPED]), {f"v{i}": value for i, (_, value) in enumerate(_TYPED)},
+                 id="json_numbers_booleans_and_null"),
+    pytest.param("{q: '0123', d: \"1.10\", i: !!int 0123, s: !!str 12, fl: !!float 1, b: !!bool yes, ts: !!timestamp 2026-12-24 09:30:00}",
+                 {"q": "0123", "d": "1.10", "i": 83, "s": "12", "fl": 1.0, "b": True, "ts": "2026-12-24T09:30:00"},
+                 id="quoted_or_tagged_as_yaml_reads_it"),
+    pytest.param("{1.10: a, yes: b, 0123: c, 2026-12-24: d, &k 12: *k}", {"1.10": "a", "yes": "b", "0123": "c", "2026-12-24": "d", "12": 12},
+                 id="keys_are_text"),
+    pytest.param("{items: [{sku: 0123, qty: 2}, [yes, 1.10]], by: {zip: 0123}}",
+                 {"items": [{"sku": "0123", "qty": 2}, ["yes", 1.1]], "by": {"zip": "0123"}}, id="nested_maps_and_lists"),
+    pytest.param("[&base {zip: 0123, on: on}, {<<: *base, qty: 2}]", [{"zip": "0123", "on": "on"}, {"zip": "0123", "on": "on", "qty": 2}],
+                 id="merge_key"),
+    *(pytest.param(text, text, id=f"whole_body_{text}") for text in ["0123", "yes", "NaN", "-Infinity", ".inf"]),
+])
+def test_a_yaml_body_goes_as_json_reads_it(tmp_path, backend, body_yaml, sent):
+    _write_body_project(tmp_path, backend.server_port, body_yaml)
+
+    assert run_project(str(tmp_path), use_printer=False) is True
+    [(_, raw)] = backend.received
+    assert json.loads(raw, parse_constant=_not_json) == sent
+
+
+def _not_json(constant: str):
+    raise AssertionError(f"{constant} is not JSON")
+
+
+# JSON cannot hold a NaN the file asks for with a tag, nor bytes.
+@pytest.mark.parametrize("value", [pytest.param("!!float .nan", id="tagged_nan"), pytest.param("!!binary AAE=", id="binary")])
 def test_a_mapping_body_json_cannot_hold_stops_the_step(tmp_path, backend, value):
-    _project(tmp_path, backend.server_port, {}, {"body": {"sku": "A1", "value": value}})
+    _write_body_project(tmp_path, backend.server_port, f"{{sku: A1, value: {value}}}")
 
     assert run_project(str(tmp_path), use_printer=False) is False
     failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase/failure")  # nosec B314
@@ -194,6 +228,25 @@ def _project(tmp_path, port: int, collection_headers: dict, request_fields: dict
              "expected_result": {"expected_status": 201}}
     collection = {"name": "Shop", "base_url": f"http://127.0.0.1:{port}", "global_headers": collection_headers, "apis": {"order": order}}
     _write_project(tmp_path, yaml.dump({"api": {"collections": {"shop": collection}}}, Dumper=_Dumper))
+
+
+def _write_body_project(tmp_path, port: int, body_yaml: str) -> None:
+    _write_project(tmp_path, f"""\
+api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{port}
+      apis:
+        order:
+          name: Create order
+          endpoint: /orders
+          request:
+            method: POST
+            body: {body_yaml}
+          expected_result:
+            expected_status: 201
+""")
 
 
 def _write_project(tmp_path, api_yaml: str) -> None:
