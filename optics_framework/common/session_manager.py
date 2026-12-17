@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -7,6 +8,7 @@ import threading
 import uuid
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
@@ -178,6 +180,40 @@ class SessionTemplateResolver:
         if self._session.templates is not None:
             return self._session.templates.get_template_path(name)
         return None
+
+
+class EventFeed:
+    """sends each event to every client that streams; events sent while none does wait for the next one.
+    a slow client and the waiting events hold the newest ``HELD_EVENTS`` each."""
+
+    HELD_EVENTS = 1000
+
+    def __init__(self) -> None:
+        self._readers: list[asyncio.Queue[Dict[str, Any]]] = []
+        self._kept: deque[Dict[str, Any]] = deque(maxlen=self.HELD_EVENTS)
+
+    def publish(self, event: Dict[str, Any]) -> None:
+        if not self._readers:
+            self._kept.append(event)
+        for reader in self._readers:
+            if reader.full():
+                reader.get_nowait()
+            reader.put_nowait(event)
+
+    @contextlib.contextmanager
+    def subscribe(self) -> Iterator["asyncio.Queue[Dict[str, Any]]"]:
+        """a queue that starts with the events no client has read yet."""
+        reader: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(self.HELD_EVENTS)
+        while self._kept:
+            reader.put_nowait(self._kept.popleft())
+        self._readers.append(reader)
+        try:
+            yield reader
+        finally:
+            self._readers.remove(reader)
+            # the last client to leave hands on what it did not read, so a reconnect misses nothing
+            while not self._readers and not reader.empty():
+                self._kept.append(reader.get_nowait())
 
 
 class Session:
@@ -364,7 +400,7 @@ class Session:
         if audio_configs and open_devices:
             self.audio = SessionAudio(
                 AudioSourceFactory.get_sources(audio_configs, self.driver), Recorder(self.config.audio_buffer_s))
-        self.event_queue = asyncio.Queue()
+        self.event_feed = EventFeed()
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()
 
