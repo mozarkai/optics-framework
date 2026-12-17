@@ -172,8 +172,10 @@ def _hide(text: str, values: Collection[str]) -> str:
 
 def _spellings(char: str) -> str:
     """a pattern for ``char`` as it is and as JSON can escape it."""
+    units = char.encode("utf-16-be", "surrogatepass").hex(" ", 2).split()
+    coded = "".join(rf"\\u(?i:{unit})" for unit in units)
     slash = r"\\/|" if char == "/" else ""
-    return rf"(?:{re.escape(json.dumps(char)[1:-1])}|\\u(?i:{ord(char):04x})|{slash}{re.escape(char)})"
+    return rf"(?:{re.escape(json.dumps(char, ensure_ascii=False)[1:-1])}|{coded}|{slash}{re.escape(char)})"
 
 
 def _as_params(call: Call) -> list[str]:

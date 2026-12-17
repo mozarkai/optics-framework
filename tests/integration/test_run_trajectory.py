@@ -111,7 +111,7 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Run Loop", "Outer", "1")], [["run_loop", "run_loop", "press_element", "enter_text"]]),
     ([("Execute Script", HIDE), ("Enter Text", "Obsolete field", "zq9")], [["execute_script"], ["enter_text"]]),
     ([("Run Loop", "Refused", "1")], [["run_loop"]]),
-    ([("Run Loop", "Login", "${value}", r'"[""\u007aq9""]"')], [["run_loop", "press_element", "enter_text"]]),
+    ([("Run Loop", "Login", "${value}", r'"[""\u007aq9 \uD83D\uDE00""]"')], [["run_loop", "press_element", "enter_text"]]),
     ([("Execute Module", "Escaped")], [["execute_module", "run_loop", "press_element", "enter_text"]]),
     ([("Run Loop", "Twice", "${value}", r'"[""\u007aq9""]"')], [["run_loop"]]),
     ([("Run Loop", "Refused half", "${value}", "zq9")], [["run_loop"]]),
