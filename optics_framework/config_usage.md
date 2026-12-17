@@ -22,6 +22,8 @@ driver_sources:
 - deviceName: Your device name
 - udid: Your device's unique identifier (find with adb devices)
 - url: Your Appium server address (usually localhost)
+- appium:skipLogcatCapture (Android) and appium:skipLogCapture (iOS): leave these out to use Get Logs. Set to true, they turn off the device log it reads.
+- capture_responses: Optional boolean (default `false`). Set `capture_responses: true` in Android `capabilities` to enable `Wait For Response` on Chrome and debuggable WebViews. Off by default because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
 
 ### selenium
 **Web application testing**
@@ -36,11 +38,20 @@ driver_sources:
         browserURL: <website name>
         }
 ```
+- Get Logs reads Chrome's browser log. Chromedriver leaves out console.log and other INFO lines unless the capabilities set `goog:loggingPrefs: {browser: ALL}`.
+
+### Selenium network responses
+
+Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For Response`
+in Chrome, Edge or Firefox; it needs selenium 4.50 or later. It is off by default, as on Appium, because capture reads
+responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
+server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
 
 ### Playwright failure traces
 
 Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces
-from failing local `optics execute` runs. Tracing is off by default.
+from failing local `optics execute` runs or local Python SDK sessions. Tracing is
+off by default.
 
 ```yaml
 driver_sources:
@@ -56,6 +67,72 @@ directory. A run that opens multiple browser contexts can leave several ZIPs.
 Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
+
+With the Python SDK (artifacts go under `execution_output_path`, default `execution_output/`), use `with Optics(config) as optics:`.
+An exception leaving the block retains the traces, and `optics.run_artifact_paths`
+lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
+discards the traces.
+
+### Android Appium failure recordings
+
+Set `capabilities.record_on_failure` to `true` on an Android Appium driver to
+save an MP4 when a local `optics execute` run fails. The option is off by default.
+
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities:
+        platformName: Android
+        automationName: UiAutomator2
+        record_on_failure: true
+```
+
+Recording starts when Optics creates a session and captures up to its first
+three minutes. Attached sessions are excluded. A failed run keeps recordings
+in `appium-recordings-*/recording-*.mp4` beneath `execution_output_path`. A
+passing run discards them. Recordings can show sensitive screen content, so
+review them before sharing or publishing them as CI artifacts.
+
+### chrome
+- What it does: Drives your own Chromium browser (Chrome, Chrome Beta, Chrome for Testing, Chromium, Brave, Edge) with your signed-in profiles and tabs through the bundled Optics Chrome Bridge MV3 extension and local Python native messaging host. No Playwright or Node.js install is required. Run `optics chrome setup` once per browser.
+```yaml
+driver_sources:
+  - chrome:
+      enabled: true
+      capabilities:
+        browser: chrome           # chrome | chrome-beta | chrome-for-testing | chromium | brave | msedge (optional)
+        profile: Work             # selector from `optics chrome status`; leave out for the default browser
+        tab: auto                 # auto (default) | new | active
+        auto_launch: true         # launch a closed profile that already has the extension
+        auto_setup: true          # bootstrap extension files and native host manifests on first run
+        trusted_input: false      # dispatch real CDP mouse input for element presses
+        capture_responses: false  # read fetch and XHR responses for Wait For Response
+        allowed_origins:          # optional allowlist of http(s)://host[:port] origins
+          - "https://app.example.com"
+        element_timeout_ms: 10000
+        navigation_timeout_ms: 60000
+        action_timeout_ms: 15000
+        connect_timeout_ms: 20000
+        settle_timeout_ms: 3000
+
+elements_sources:
+  - chrome_screen:
+      enabled: true
+```
+- `capabilities.profile`: A selector shown by `optics chrome status` (Chrome profile name, directory, signed-in email, toolbar popup label, or a unique instance-id prefix of at least 6 characters). When set, Optics connects only to that profile and fails with `E0501` or `E0102` rather than falling back to another profile. Leave it out to use the default connected browser (chosen with `optics chrome default` or the toolbar popup).
+- `capabilities.browser`: Keeps the run to one browser. `optics chrome status` prints for each profile a selector that names only that profile; when two browsers hold a profile of the same name, set `browser` too. On Windows, Chrome Beta connects as `chrome`, so name its profile with `capabilities.profile`.
+- `capabilities.tab`: With `auto` (default), `Launch App <url>` opens a dedicated tab and teardown closes only tabs Optics opened (leaving a blank tab if it is the last tab so the browser stays open); `Launch App` with no URL attaches to the active tab and leaves it open on teardown. `tab: active` with a URL navigates the active tab in place. A `Launch App <url>` whose page does not start to load within `navigation_timeout_ms` fails with `E0401`. Window keywords (`Get Window Titles`, `Switch Window`, `Close Window`) see only tabs owned or attached by the run, and screen reads after `Close And Terminate App` raise `E0106`. Tab locks expire after 60 s of inactivity.
+- `capabilities.auto_setup`: On by default. In non-interactive runs (`CI` or `OPTICS_NON_INTERACTIVE=1`), auto-setup writes manifests only when a detected profile already has the extension installed; otherwise the run fails fast with the setup command.
+- `capabilities.trusted_input`: Off by default. With it on, element presses use real mouse input through Chrome's debugger, so a press can open a popup (`window.open`) and a page that reads `isTrusted` sees a real click. With it off, a press whose popup Chrome blocks fails with `E0405` and names this setting; the page's handler runs one time only.
+- `capabilities.capture_responses`: Off by default. With it on, `Wait For Response` reads the fetch and XHR responses of the run's tab through Chrome's debugger, which stays attached to that tab until the run lets go of it, so Chrome shows its debugging infobar meanwhile. A wait counts only a request that started after the last action, on the tab the run is on once that action is done: after an action moves the run to a popup or another tab, a request counts from then on. `Launch App <url>` opens its tab blank and arms it before the page loads, so the requests the page makes as it loads count. With `allowed_origins`, a request counts only when the page or frame that sent it is on the list, so a tab that leaves the list keeps none of what it sends there. Requests from out-of-process cross-origin iframes (which run in their own debugger target) and server-sent events (`method=EVENT`) are not read. A page Chrome lets no extension debug (such as a `chrome://` page) makes the wait refuse with `E0105` and say why. With it off, `Wait For Response` refuses with `E0105` and MCP does not offer it.
+- Debugger input: `Press Keycode`, presses at a point, `Swipe`, `Long Press Element`, `Drag Element`, `Upload File` and `trusted_input` presses use Chrome's debugger, and Chrome shows its debugging infobar while they run. A screenshot reads the size of the page area through the debugger too, so the infobar shows from the first screenshot of a run. `Swipe` scrolls the page the way `Scroll` does for the same direction. A run that used a clipboard keyword empties the clipboard when it ends. `Upload File` presses the element with the file chooser held back and gives the files to the field that the press opens: a file field, its label, a button that opens one or a button under a transparent file field, also in a shadow root or an iframe. `Drag Element` needs its element and its target in the viewport together.
+- `capabilities.allowed_origins`: Optional list of exact `http://host[:port]` or `https://host[:port]` origins. When set, both the driver and the extension refuse navigations, redirects, and actions on any tab whose origin is not in the list (`E0401`); teardown still closes or hands back the tab.
+- Environment variables: `OPTICS_NON_INTERACTIVE` (disable interactive setup guides, browser launches during setup, and clipboard writes), `OPTICS_CHROME_BRIDGE_HOME` (override state directory, default `$OPTICS_HOME/chrome-bridge`), `OPTICS_CHROME_BRIDGE_SOCKET` (override Unix socket path on macOS/Linux), `OPTICS_CHROME_BRIDGE_ENDPOINT` (force authenticated loopback TCP using a `broker.json` path; default on Windows), and `OPTICS_CHROME_BRIDGE_HOST_DIR` (write native host manifests to one directory and skip Windows HKCU registry writes).
+- Remote sessions and local security: `optics serve` and HTTP `optics mcp` refuse the `chrome` driver (`E0501`). Locally, any process running as the same OS user can reach the Optics Chrome Bridge broker (Unix socket `0600` inside a `0700` directory on macOS/Linux, or loopback TCP authenticated with the `0600` token in `broker.json` on Windows) and drive any browser profile where the extension is enabled. The extension shows a toolbar badge while connected (`ON`), while a command runs (`RUN`), and when paused (`OFF`); the toolbar popup includes an "Allow Optics to control this profile" toggle that blocks all automation RPCs (`control_disabled` -> `E0102`/`E0106`) without uninstalling the extension.
+- `Set Network`, `Mock Response` and `Use Virtual Authenticator` keep Chrome's debugger attached to the run's tabs, so Chrome shows its debugging infobar, until `Set Network online`, `Clear Mocks` or the end of the session. They do not reach a frame from another site, a service worker or a web worker (a web worker's requests are mocked). A run that ends puts its tabs back as they were; after a run that was killed, press Cancel on the infobar of a tab it left offline.
+- Migrating from `playwright` `capabilities.profile`: `playwright` `capabilities.profile` was removed and raises `E0501` when the driver starts. Set `enabled: false` on `playwright` and each `playwright_*` element source, enable `chrome` (moving `channel` to `capabilities.browser`) and `chrome_screen`, run `optics chrome setup`, and set `capabilities.profile` to a selector from `optics chrome status` (old profile values do not carry over automatically). Compared to Playwright, the `chrome` driver runs `Wait For Response` only with `capabilities.capture_responses: true` and does not run `Wait For Download` yet (and `Swipe` scrolls by mouse wheel, so swipe up scrolls down).
 
 ### ble
 - What it does: Drives a phone, tablet, computer or TV through an ESP32 board on USB that pairs with it over Bluetooth as a keyboard, pointer and touch screen. Flash the board once with `airhand setup`.
@@ -156,6 +233,14 @@ elements_sources:
   - selenium_screenshot:
       enabled: false
       capabilities: {}
+```
+
+### chrome_screen
+- What it does: Locates web elements (`css=`, `xpath=`, `id=`, `testid=`, `role=`, `text=`, `label=`, `placeholder=`, `alt=`, `title=`) in the page and in its iframes, captures screenshots, and reads page sources and interactive elements through the `chrome` driver. The page source and the interactive elements list hold the page and its iframes; a row inside an iframe has a `frame=<iframe> >> <element>` locator.
+```yaml
+elements_sources:
+  - chrome_screen:
+      enabled: true
 ```
 ## Text Detection
 Text detection engines extract text from images or screenshots.
@@ -267,16 +352,30 @@ json_path: "./logs/test_logs.json"
 ```
 
 ## Execution Settings
-### halt_duration
-- What it does: Pause duration (in seconds) between actions.
-```bash
-halt_duration: 0.1  # 100ms pause between actions
-```
-
 ### ocr_while_waiting
 - What it does: While a web find-element lookup waits for a text, reads the screen with a local OCR engine and acts on a hit once the text is still in place on a new screenshot. Text only OCR can see (a canvas, an image) is then found in about a second instead of after `element_timeout_ms`. With it on, OCR-visible text wins over a page element that appears after about the first second. On by default; set to `false` to turn off. Cloud OCR engines are never read early.
 ```bash
 ocr_while_waiting: true  # on by default; set to false to turn off
+```
+
+### fallbacks_while_waiting
+- What it does: When an element has more than one value (`Element_ID`, `Element_ID_2`, ...), a lookup that waits in the app (Playwright, Selenium, Chrome) stops waiting for a value once a value after it is on the screen, and the step goes on to that value. A stale first locator then costs about one look instead of `element_timeout_ms`. When the later value cannot take the action either, the step tries every value again with its whole wait. A step with an area of interest waits for each value as before. On by default; set to `false` to wait for each value in turn.
+```bash
+fallbacks_while_waiting: true  # on by default; set to false to turn off
+```
+
+### decision_models
+- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or the session has used `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
+- `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
+```bash
+decision_models:
+  timeout_s: 10            # per decision
+  max_decisions: 50        # per session, shared by every optics live instruction; a repeated situation reuses its answer
+  max_context_chars: 20000 # the recording is cut to this; the question and the steps to choose from are not
+  features:
+    recording_cleanup:
+      engine: gemini
+      model: gemini-2.5-flash
 ```
 
 ### project_path
@@ -315,9 +414,9 @@ devices:
 - Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
 - driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
 - elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
-- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
+- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled driver with the provider's hub `url`, of the drivers that provider serves: `appium` for `browserstack`. A provider written to lease browser sessions from a Selenium Grid or browser cloud can also serve `selenium`; the pool then ends the Selenium session a killed device left open.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
-- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
+- Own hardware: Two devices cannot use the same phone, dongle, camera, or browser profile. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), `camera_index` or `url` (camera_screenshot), or `profile` (chrome; one profile name in two browsers is two profiles when each entry sets its `browser`) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
 - $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name (ignoring case and `-`). The JSON gives each entry as it is: write full paths in it, not `./` paths. `$from` is resolved only when reading `config.yaml` (`optics execute`, `optics dry_run`, `optics live`, `optics doctor`); `optics generate`, the Python/Robot `Optics` SDK, and `optics serve`/MCP refuse `$from`.
 
 ### Pool runs, repeats, and builder

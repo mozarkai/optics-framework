@@ -67,6 +67,23 @@ def refuse_host_clipboard(config: Any, driver: Any) -> None:
         )
 
 
+def refuse_unscoped_logs(config: Any, driver: Any) -> bool:
+    """Refuse a remote caller a log source that holds other apps' or tabs' lines; return whether to read its own lines only.
+
+    A fallback chain is checked whole, since a read the first driver refuses moves on to the next."""
+    if not _is_remote(config):
+        return False
+    drivers = driver.instances if isinstance(driver, InstanceFallback) else [driver]
+    for each in drivers:
+        if each.supports("read_logs") and (reason := each.unscoped_logs()):
+            raise OpticsError(
+                Code.E0501,
+                f"A remote session reads only the logs of its own app or browser; {reason}",
+                hint="Read these logs from a project run (optics execute) or a local stdio MCP server.",
+            )
+    return True
+
+
 def _local_scheme(target: Any) -> str | None:
     """The scheme of a URL that opens a local resource of the browser's machine, else None."""
     if not isinstance(target, str):
@@ -152,11 +169,6 @@ def _parse_allowed_entry(raw: str, env_var: str = ENV_API_ALLOWED_HOSTS) -> tupl
 def _allowed_hosts(env_var: str) -> list[tuple[str, int | None]]:
     raw = os.environ.get(env_var, "")
     return [_parse_allowed_entry(item, env_var) for item in raw.split(",") if item.strip()]
-
-
-def api_allowed_hosts() -> list[tuple[str, int | None]]:
-    """Operator-allowed outbound API hosts from ``OPTICS_API_ALLOWED_HOSTS`` (comma-separated host or host:port)."""
-    return _allowed_hosts(ENV_API_ALLOWED_HOSTS)
 
 
 def _entry_matches(host: str, port: int, pattern: str, allowed_port: int | None) -> bool:
@@ -450,6 +462,13 @@ def post_remote_endpoint(
         return session.post(url, json=payload, timeout=timeout, allow_redirects=False)
 
 
+def refuse_private_websocket(config: Any, name: str, url: str) -> tuple[str, ...]:
+    """Refuse, for a remote caller, a private ws:// or wss:// URL that its driver's server handed back to connect to."""
+    if not _is_remote(config):
+        return ()
+    return _refuse_private_url(url, schemes=_WS_ONLY_SCHEMES, env_var=ENV_DRIVER_ALLOWED_HOSTS, label=f"{name} endpoint")
+
+
 def resolve_remote_cdp_url(
     config: Any, url: str, headers: dict[str, str] | None, timeout_s: float
 ) -> str:
@@ -640,20 +659,16 @@ def _parse_bool(value: Any, default: bool, field: str) -> bool:
     raise OpticsError(Code.E0501, f"tn3270: invalid boolean value for '{field}'.", hint=f"Set {field} to true or false.")
 
 
-def _split_pattern(pattern: str) -> tuple[str, int | None]:
+_Pattern = tuple[str, int | None]
+"""One OPTICS_TN3270_ALLOWED_HOSTS entry: a host, wildcard or network, and the port it allows (None for any)."""
+
+
+def _split_pattern(pattern: str) -> _Pattern:
     pat = pattern.strip()
     if not pat:
         return "", None
-    if pat.startswith("[") and "]" in pat:
-        end = pat.index("]")
-        host_part, rest = pat[1:end], pat[end + 1 :]
-        if rest.startswith(":") and rest[1:].isdigit():
-            return host_part, int(rest[1:])
-        return host_part, None
-    if pat.count(":") == 1 and pat.rsplit(":", 1)[1].isdigit():
-        host_part, port_part = pat.rsplit(":", 1)
-        return host_part, int(port_part)
-    return pat, None
+    host_part, port_part = _split_allowed_host_port(pat, env_var=ENV_TN3270_ALLOWED_HOSTS)
+    return host_part.rstrip("."), port_part
 
 
 def _is_ip_pattern(pat_host: str) -> bool:
@@ -665,22 +680,22 @@ def _is_ip_pattern(pat_host: str) -> bool:
 
 
 def _host_matches_pattern(host: str, pat_host: str) -> bool:
+    host = host.rstrip(".")
     try:
         return ipaddress.ip_address(host) in ipaddress.ip_network(pat_host, strict=False)
     except ValueError:
         return fnmatch.fnmatchcase(host.casefold(), pat_host.casefold())
 
 
-def _pattern_matches_target(host: str, port: int, pattern: str) -> bool:
-    pat_host, pat_port = _split_pattern(pattern)
+def _pattern_matches_target(host: str, port: int, pattern: _Pattern) -> bool:
+    pat_host, pat_port = pattern
     if not pat_host or (pat_port is not None and pat_port != port):
         return False
     return _host_matches_pattern(host, pat_host)
 
 
-def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int, patterns: list[str]) -> bool:
-    for pat in patterns:
-        pat_host, pat_port = _split_pattern(pat)
+def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int, patterns: list[_Pattern]) -> bool:
+    for pat_host, pat_port in patterns:
         if pat_port is not None and pat_port != port:
             continue
         if _is_ip_pattern(pat_host) and ip in ipaddress.ip_network(pat_host, strict=False):
@@ -691,21 +706,24 @@ def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, po
 
 
 def _validate_resolved_ip(
-    raw_addr: str, host: str, port: int, patterns: list[str], ip_only_allowlist: bool
+    raw_addr: str, host: str, port: int, patterns: list[_Pattern], ip_only_allowlist: bool
 ) -> None:
-    ip = _ipv4_inside(ipaddress.ip_address(raw_addr.split("%", 1)[0]))
+    original = ipaddress.ip_address(raw_addr.split("%", 1)[0])
+    ip = _ipv4_inside(original)
+    # An operator may write the same address in either form (::ffff:192.0.2.10 or 192.0.2.10), so both are matched.
+    forms = (ip,) if ip == original else (ip, original)
     is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified
-    if is_restricted and not _ip_explicitly_allowed(ip, port, patterns):
+    if ip.is_multicast or (is_restricted and not any(_ip_explicitly_allowed(form, port, patterns) for form in forms)):
         raise OpticsError(
             Code.E0501, f"tn3270: resolved address '{raw_addr}' for '{host}' is blocked for remote callers.", hint=_ALLOWED_HOSTS_HINT
         )
-    if ip_only_allowlist and not any(_pattern_matches_target(str(ip), port, p) for p in patterns):
+    if ip_only_allowlist and not any(_pattern_matches_target(str(form), port, p) for form in forms for p in patterns):
         raise OpticsError(
             Code.E0501, f"tn3270: resolved address '{raw_addr}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}.", hint=_ALLOWED_HOSTS_HINT
         )
 
 
-def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
+def _resolve_and_pin_ip(host: str, port: int, patterns: list[_Pattern]) -> str:
     try:
         infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except OSError as exc:
@@ -713,14 +731,33 @@ def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
     addrs = [info[4][0] for info in infos if info[4]]
     if not addrs:
         raise OpticsError(Code.E0102, f"tn3270: host '{host}' resolved to no addresses.")
-    ip_only_allowlist = all(_is_ip_pattern(_split_pattern(p)[0]) for p in patterns)
+    ip_only_allowlist = all(_is_ip_pattern(pat_host) for pat_host, _ in patterns)
     for raw_addr in addrs:
         _validate_resolved_ip(raw_addr, host, port, patterns, ip_only_allowlist)
     return addrs[0]
 
 
+def _parse_tn3270_port(port: Any) -> int:
+    if isinstance(port, int) and not isinstance(port, bool):
+        resolved = port
+    elif isinstance(port, str) and port.strip().isascii() and port.strip().isdigit():
+        resolved = int(port.strip())
+    else:
+        raise OpticsError(
+            Code.E0501, f"tn3270 port must be an integer between 1 and 65535, got {port!r}.", hint=_URL_HINT
+        )
+    if not 1 <= resolved <= 65535:
+        raise OpticsError(
+            Code.E0501, f"tn3270 port must be between 1 and 65535, got {resolved}.", hint=_URL_HINT
+        )
+    return resolved
+
+
 def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tuple[str, Any, bool]:
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError as exc:
+        raise OpticsError(Code.E0501, f"tn3270 URL is not valid: '{url}'.", cause=exc, hint=_URL_HINT) from exc
     scheme = parts.scheme.lower()
     if scheme not in ("tn3270", "tn3270s"):
         raise OpticsError(Code.E0501, f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.", hint=_URL_HINT)
@@ -728,7 +765,9 @@ def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tu
         url_port = parts.port
     except ValueError as exc:
         raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", cause=exc, hint=_URL_HINT) from exc
-    return parts.hostname or host, url_port or port, (scheme == "tn3270s" or use_tls)
+    if url_port is not None and not 1 <= url_port <= 65535:
+        raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", hint=_URL_HINT)
+    return parts.hostname or host, (port if url_port is None else url_port), (scheme == "tn3270s" or use_tls)
 
 
 def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[str, int, bool]:
@@ -738,10 +777,10 @@ def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[
     port = capabilities.get("port")
     if url:
         host, port, use_tls = _url_endpoint_overrides(url, host, port, use_tls)
-    if not host:
+    if not host.rstrip("."):
         raise OpticsError(Code.E0501, "tn3270 requires either url (tn3270://host:port) or capabilities.host.", hint=_URL_HINT)
     default_port = 992 if use_tls else 23
-    resolved_port = default_port if port is None else int(port)
+    resolved_port = default_port if port is None else _parse_tn3270_port(port)
     return host, resolved_port, use_tls
 
 
@@ -759,7 +798,8 @@ def refuse_tn3270_remote_target(
             hint="Leave out ca_cert, client_cert and client_key; the server checks the host with its own trusted certificates.",
         )
     raw_allowed = os.environ.get(ENV_TN3270_ALLOWED_HOSTS, "")
-    patterns = [tok.strip() for tok in raw_allowed.split(",") if tok.strip()]
+    # Every entry is parsed before any is matched, so a malformed one fails the start instead of hiding behind a match.
+    patterns = [_split_pattern(tok) for tok in raw_allowed.split(",") if tok.strip()]
     if not patterns:
         raise OpticsError(
             Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts", hint=_ALLOWED_HOSTS_HINT

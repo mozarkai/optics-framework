@@ -4,10 +4,8 @@ import asyncio
 import contextlib
 import functools
 import csv
-import gzip
 import http.server
 import io
-import itertools
 import json
 import os
 import pathlib
@@ -16,10 +14,9 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
-from urllib.parse import urlsplit
+from urllib.parse import urlencode
 from html import escape
-from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -30,6 +27,8 @@ playwright_api = pytest.importorskip("playwright.async_api")
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
+from tests.integration import network_checks  # noqa: E402
+from tests.integration.network_shop import COOKIE, SECRET_KEY, SECRET_NUMBER, SECRET_VALUE, TICKET  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -173,6 +172,43 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(exact, use_printer=False) is True
     assert run_project(near, use_printer=False) is False
     assert run_project(loose, use_printer=False) is True
+
+
+@pytest.mark.parametrize(("enabled", "failed", "devices"), [
+    pytest.param(True, True, (), id="failure"),
+    pytest.param(True, False, (), id="success"),
+    pytest.param(False, True, (), id="disabled"),
+    pytest.param(True, True, ("First", "Second"), id="multi-device-failure"),
+])
+def test_sdk_context_retains_traces_only_for_opted_in_failures(tmp_path, enabled, failed, devices):
+    from contextlib import nullcontext
+
+    from optics_framework.optics import Optics
+
+    driver = {"driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+        "headless": True, "trace_on_failure": enabled,
+    }}}]}
+    config = {"elements_sources": [], "execution_output_path": str(tmp_path)}
+    if devices:
+        config["devices"] = {device: driver for device in devices}
+    else:
+        config.update(driver)
+
+    outcome = pytest.raises(RuntimeError, match="journey failed") if failed else nullcontext()
+    with outcome, Optics(config) as optics:
+        for device in devices or (None,):
+            target = optics.device(device) if device else optics
+            target.launch_app("about:blank")
+        if failed:
+            raise RuntimeError("journey failed")
+
+    traces = set(tmp_path.glob("playwright-traces-*/trace.zip"))
+    assert len(traces) == ((len(devices) or 1) if enabled and failed else 0)
+    for trace in traces:
+        with ZipFile(trace) as archive:
+            assert archive.testzip() is None
+    assert set(optics.run_artifact_paths) == traces
+    assert optics.session_id is None
 
 
 def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeypatch):
@@ -390,10 +426,12 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
 def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
     from optics_framework.engines.drivers.playwright import Playwright
 
+    # Give Chromium room to launch under parallel CI load while keeping slow_export below TRACE_EXPORT_TIMEOUT_S.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 12.0, raising=False)
     driver = Playwright({"capabilities": {
         "headless": True,
         "trace_on_failure": True,
-        "connect_timeout_ms": 1000,
+        "connect_timeout_ms": 4000,
         # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
         "navigation_timeout_ms": 200,
         "action_timeout_ms": 1000,
@@ -404,11 +442,16 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         await asyncio.sleep(driver._launch_budget_s() + 0.5)
         return await stop(tracing, **options)
 
+    # The tight timeouts keep the old deadline short, so the export can outlast it cheaply. Nothing else may
+    # race them: a slow CI runner can need more than 3 s to start Chromium, or over 1 s to start tracing.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 30.0)
     try:
-        driver.launch_app()
-        finish = driver.start_run_artifacts(str(tmp_path))
-        browser = driver._browser
-        driver.run(driver.page.close())
+        with monkeypatch.context() as patch:
+            patch.setattr(driver, "_action_timeout_s", lambda: 30.0)
+            driver.launch_app()
+            finish = driver.start_run_artifacts(str(tmp_path))
+            browser = driver._browser
+            driver.run(driver.page.close())
         tracing_type = type(driver._context.tracing)
         stop = tracing_type.stop
         with monkeypatch.context() as patch:
@@ -468,9 +511,242 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
         # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
         if kw.get("elapsed") is not None:
             assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
-    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
-    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    # #not-on-the-page never shows, so its lookup waits out element_timeout_ms.
+    assert float(missing.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
+@pytest.mark.parametrize(("setting", "elapsed_s"), [
+    pytest.param("", (0.0, 3.0), id="default"),
+    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), id="off"),
+])
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, elapsed_s):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}"], config=CONFIG + setting)
+
+    assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # element_timeout_ms is 3000; "Sign in", after the stale id, is on the page from the start.
+    assert elapsed_s[0] <= float(press.get("elapsed")) < elapsed_s[1]
+
+
+def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
+    reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
+    unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
+    for project, values in ((reached, "Sign in,css=#row-${missing}"), (unreached, "#gone,css=#row-${missing}")):
+        with open(pathlib.Path(project) / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+            elements.write(f"row_button,{values}\n")
+
+    assert run_project(reached, use_printer=False) is True
+    assert run_project(unreached, use_printer=False) is False
+    report = ElementTree.parse(pathlib.Path(unreached) / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
+
+
+_PAID = "() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}))"
+
+
+@pytest.mark.parametrize(("html", "values", "steps", "missed"), [
+    pytest.param(
+        # #pay shows a second after the disabled button.
+        "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
+        f" pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = {_PAID}; document.body.append(pay); }}, 1000);"
+        "</script>",
+        "css=#pay,css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], [], id="press",
+    ),
+    pytest.param(
+        "<input disabled placeholder='Old email'><p id='typed'></p><script>setTimeout(() => {"
+        " const field = document.createElement('input'); field.id = 'email';"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };"
+        " document.body.append(field); }, 1000);</script>",
+        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], [], id="enter text",
+    ),
+    pytest.param(
+        # #gone never shows, so the disabled button, enabled 2 s in, is pressed on its own try.
+        f"<button id='later' disabled onclick=\"({_PAID})()\">Pay later</button><script>"
+        "setTimeout(() => { document.getElementById('later').disabled = false; }, 2000);</script>",
+        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], ["css=#gone"], id="its own try",
+    ),
+])
+def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps, missed):
+    # The waiting source is the only one, so no later lookup finds the element on its own.
+    page = tmp_path / "page.html"
+    page.write_text(html, encoding="utf-8")
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, steps, config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(f"later,{values}" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+    # The first value passes late, on the ladder's second pass: a value listed after it is not one it was rescued from.
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    assert [miss.get("locator") for miss in report.iter("missed")] == missed
+
+
+def test_a_repeated_press_that_failed_after_clicking_is_not_pressed_again(tmp_path):
+    # The first click covers the button for 4 s, so the second click times out after the page counted one. No other
+    # strategy may press the button again: the step fails with one click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='submit'>Submit</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " document.getElementById('submit').onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) {"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,css=#submit,2"], launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
+def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
+    # 3 fields times 10 words is 30 combinations; the ladder tries 20, so it never reaches the third field, the only
+    # one on the page. A wait that a later value cuts short must not type into it either.
+    page = tmp_path / "name.html"
+    page.write_text(
+        "<input id='name'><p id='typed'>Typed nothing</p><script>const field = document.getElementById('name');"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 200")
+    project = _project(tmp_path, ["Enter Text,${field},${word}"], config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("field,#gone-1,#gone-2,css=#name" + chr(10) + "word,a,b,c,d,e,f,g,h,i,j" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Typed nothing<" in source.read_text(encoding="utf-8")
+
+
+def test_a_wait_for_another_match_index_does_not_cut_the_next_wait_short(tmp_path):
+    # The ladder tries #a at index 1, then at index 0, before #b. Only one #a ever shows, 5 s after the page loads: the
+    # index-1 try must not leave the index-0 try without its wait for #a.
+    page = tmp_path / "late.html"
+    page.write_text(
+        "<p id='done'>Not pressed</p><script>setTimeout(() => { const a = document.createElement('button');"
+        " a.id = 'a'; a.textContent = 'A'; a.onclick = () => { document.getElementById('done').textContent = 'Pressed'; };"
+        " document.body.append(a); }, 5000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${late},1,0,0,${at}", "Assert Presence,Pressed"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("late,css=#a,css=#b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_value_is_not_pressed_before_the_elements_other_index(tmp_path):
+    # One #a and two .b buttons, tried at index 1 and then 0. The ladder presses #a at index 0 before it tries .b, so
+    # no wait for the second #a may end on the second .b and press it.
+    page = tmp_path / "buttons.html"
+    page.write_text(
+        "<p id='pressed'>None</p><script>const shown = document.getElementById('pressed');"
+        " for (const [id, cls, name] of [['a', '', 'A'], ['', 'b', 'B1'], ['', 'b', 'B2']]) {"
+        " const button = Object.assign(document.createElement('button'), {textContent: name});"
+        " if (id) button.id = id; if (cls) button.className = cls;"
+        " button.onclick = () => { shown.textContent = 'Pressed ' + name; }; document.body.append(button); }</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${button},1,0,0,${at}", "Assert Presence,Pressed A"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("button,css=#a,css=.b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
+    # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
+    # Sign in. A later value is checked on the whole screen, so the heading must not end the link's wait.
+    project = _project(tmp_path, [
+        "Enter Text,${password_field},secret",
+        "Press Element,Sign in",
+        "Press Element,${welcome_link},aoi_y=25,aoi_height=75",
+        "Assert Presence,${orders_heading}",
+    ])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("welcome_link,css=#welcome a,css=h1\n")
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_through_them(tmp_path):
+    # The option shows 4 s after the menu opens, past the 3 s check, so the keyword presses it with a wait of its own.
+    # The option's text is also one of the dropdown's locators, but its press is not one of the step's lookups of the
+    # dropdown: it must not take the dropdown's other locators, so the visible backup button is never pressed.
+    page = tmp_path / "menu.html"
+    page.write_text(
+        "<p id='done'>Nothing chosen</p><button id='backup-toggle'>Backup</button>"
+        "<button id='menu-toggle'>Menu</button><script>const done = document.getElementById('done');"
+        " document.getElementById('backup-toggle').onclick = () => { done.textContent = 'Pressed backup'; };"
+        " document.getElementById('menu-toggle').onclick = () => setTimeout(() => {"
+        " const choice = Object.assign(document.createElement('button'), {textContent: 'Choice'});"
+        " choice.onclick = () => { done.textContent = 'Chose Choice'; }; document.body.append(choice); }, 4000);</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    config = config.replace("  - playwright_screenshot:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, ["Select Dropdown Option,${menu},text=Choice", "Assert Presence,Chose Choice"],
+                       config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("menu,css=#menu-toggle,text=Choice,css=#backup-toggle" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_path, cli, runner):
+    project = _project(
+        tmp_path,
+        [
+            "Press Element,${sign_in}", "Validate Screen,${gone},1", "Validate Screen,${half_there},1,all",
+            "Assert Presence,elements=${welcome_banner},timeout_str=2",
+            "Run Loop,Check Banner,1",
+        ],
+        config=CONFIG + "file_log: true\n",
+    )
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(
+            "gone,#not-on-the-page,#not-there-either\nhalf_there,Sign in|//missing-one,Sign in|//missing-two\n"
+            "welcome_banner,@:#stale-welcome-id,#welcome\n"
+            "stale_part,stale-banner-id\nbanner,#${stale_part},#welcome\n")
+    with open(tmp_path / "modules" / "modules.csv", "a", encoding="utf-8") as modules:
+        modules.write("Check Banner,Assert Presence,${banner},2\n")
+
+    result = cli("execute", project, "--runner", runner, "--output", "plain")
+
+    assert result.returncode == 0
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    pressed, validated, half_there, asserted = [
+        kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Validate Screen", "Assert Presence")]
+    assert pressed.get("fallback") == "true"
+    rescue = pressed.find("fallback")
+    assert rescue.attrib == {"element": "sign_in", "locator": "Sign in", "position": "2", "of": "2"}
+    missed = rescue.find("missed")
+    assert (missed.get("locator"), missed.get("position"), missed.get("code")) == ("#stale-sign-in-id", "1", "E0201")
+    assert 0 < float(missed.get("time"))
+    # Validate Screen passes without raising when no value of ${gone} is on the page, or, under rule=all, only the text
+    # of each value of ${half_there} is, so no value of either passed.
+    assert (validated.get("fallback"), half_there.get("fallback")) == (None, None)
+    # A named param's values arrive as elements=<value>, and still name their element.
+    assert (asserted.find("fallback").get("element"), asserted.find("fallback/missed").get("locator")) == ("welcome_banner", "@:****")
+    # The step inside Run Loop runs its own ladder; its rescue shows on the Run Loop keyword, under its own element.
+    # Its first value is looked for as #stale-banner-id, and reported as written in the elements file.
+    looped = next(kw for kw in report.iter("kw") if kw.get("name") == "Run Loop").find("fallback")
+    assert (looped.get("element"), looped.find("missed").get("locator")) == ("banner", "#${stale_part}")
+    assert "${sign_in} passed on 'Sign in' (locator 2 of 2) after '#stale-sign-in-id' missed" in result.stdout
+    log = (output / "execution_logs.log").read_text(encoding="utf-8")
+    assert "Locator health: ${sign_in} passed on 'Sign in' in 1 of 1 step; '#stale-sign-in-id' missed every time" in log
+    assert "Put 'Sign in' first, or fix '#stale-sign-in-id'." in log
+    assert "Locator health: ${welcome_banner} passed on '#welcome' in 1 of 1 step; '@:****' missed every time" in log
+    assert "${gone}" not in log
+    assert "${half_there}" not in log
+    for text in (result.stdout, log, (output / "junit_output.xml").read_text(encoding="utf-8")):
+        assert "stale-welcome-id" not in text
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
@@ -482,6 +758,16 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
         "Assert Presence,text=9876543210/John/Doe,2",
     ])
 
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_dropdown_caption_chooses_in_the_select_it_labels(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Select Dropdown Option,Size,Large",
+        "Get Text,css=#size,store_as=chosen",
+        "Assert Equality,${chosen},Large",
+    ])
     assert run_project(project, use_printer=False) is True
 
 
@@ -585,7 +871,7 @@ def remote_headless_chromium(tmp_path, full_chromium):
         port = probe.getsockname()[1]
     browser = subprocess.Popen(
         [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
-         f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "--use-mock-keychain", "--password-store=basic", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -639,6 +925,106 @@ async def test_mcp_filters_elements_by_types_named_in_one_string():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_one_scroll_moves_the_page_one_screen(tmp_path, engine):
+    # Rows are 100 px tall in an 800 px window, so Row 10 is on the second screen only.
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'screen_rows.html').as_uri()}",
+        "Scroll,down",
+        "Assert Visibility,Row 10,2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize(("context", "status", "says"), [
+    ("existing", 400, "context: existing reads the console of every tab"),
+    ("new", 200, "checkout failed"),
+])
+def test_serve_gives_a_remote_caller_the_console_of_its_own_context_only(
+        monkeypatch, fixture_site, remote_headless_chromium, context, status, says):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "127.0.0.1")
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "localhost")
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"url": remote_headless_chromium, "capabilities": {"context": context}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        action = f"/v1/sessions/{started.json()['session_id']}/action"
+        try:
+            for keyword, params in (("Launch App", [f"{fixture_site}/console.html"]), ("Assert Presence", ["Console ready"])):
+                ran = client.post(action, json={"mode": "keyword", "keyword": keyword, "params": params})
+                assert ran.status_code == 200, ran.text
+            read = client.post(action, json={"mode": "keyword", "keyword": "Get Logs", "params": ["error"]})
+        finally:
+            client.delete(f"/v1/sessions/{started.json()['session_id']}/stop")
+
+    assert read.status_code == status, read.text
+    assert says in read.text
+
+
+GENERATED_TOKEN = "orange-kite-41"
+
+
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_a_generated_suite_keeps_what_a_step_stores(tmp_path, framework):
+    if framework == "robot":
+        pytest.importorskip("robot")
+    from optics_framework.helper.generate import generate_test_file
+
+    project, out = tmp_path / "shop", tmp_path / "out"
+    steps = [
+        f"Launch App,{(FIXTURE / 'console.html').as_uri()}",
+        "Assert Presence,Console ready",
+        "Get Logs,level=error,contains=checkout,store_as=errors",
+        "Evaluate,${hit},'checkout failed' in errors",
+        "Assert Equality,${hit},True",
+        "Get Logs,level=error,contains=cart,store_as=quiet",
+        "Assert Equality,${quiet},[]",
+        # The token is built in the page, so it appears in no file but the logs a leak would write.
+        "Execute Script,() => 'orange-' + 'kite-' + (6 * 7 - 1),store_as=api_token",
+        "Evaluate,${live},'kite' in api_token",
+        "Assert Equality,${live},True",
+        # Robot assigns a whole-value read to a variable of its own, which it writes to output.xml and log.html.
+        "Evaluate,${expected},'orange-kite-' + '4' + '1'",
+        "Assert Equality,${api_token},${expected}",
+    ]
+    files = {
+        "config.yaml": "driver_sources:\n  - playwright:\n      enabled: true\n      capabilities:\n        headless: true\n"
+                       "elements_sources:\n  - playwright_find_element:\n      enabled: true\n",
+        "test_cases.csv": "test_case,test_step\nShop,Journey\n",
+        "modules.csv": "module_name,module_step,param_1,param_2,param_3\n" + "".join(f"Journey,{step}\n" for step in steps),
+        "elements.csv": "Element_Name,Element_ID\n",
+    }
+    for name, content in files.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(content, encoding="utf-8")
+
+    generate_test_file(str(project), framework=framework)
+    suite = project / "generated" / "Tests" / f"test_shop.{'py' if framework == 'pytest' else 'robot'}"
+    logging = {"log_level": "DEBUG", "file_log": True, "execution_output_path": str(out)}
+    if framework == "pytest":
+        command = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", str(suite)]
+        env = {**os.environ, "TEST_SESSION_ENV_VARIABLES": json.dumps(logging)}
+    else:
+        # The generated Robot setup reads its config from this variable alone.
+        config = {"driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+                  "elements_sources": [{"playwright_find_element": {"enabled": True}}], **logging}
+        command = ["-m", "robot", "--outputdir", str(out), "--variable", f"OPTICS_CONFIG_JSON:{json.dumps(config)}", str(suite)]
+        env = dict(os.environ)
+    ran = subprocess.run([sys.executable, *command], capture_output=True, text=True, timeout=180, env=env, cwd=project)
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    internal = (out / "internal_logs.log").read_text(encoding="utf-8")
+    assert "Script execution result: ****" in internal
+    written = [internal, ran.stdout, ran.stderr, *(path.read_text(errors="replace") for path in [*out.glob("*.xml"), *out.glob("*.html")])]
+    assert not [text for text in written if GENERATED_TOKEN in text]
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -676,13 +1062,18 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
 
 
 @pytest.fixture
-def cross_origin_frames():
-    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+def fixture_port():
+    """The port of the fixture site served on 127.0.0.1; localhost on the same port is another site."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_address[1]
-    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    yield server.server_address[1]
     server.shutdown()
+
+
+@pytest.fixture
+def cross_origin_frames(fixture_port):
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+    return f"http://127.0.0.1:{fixture_port}/frames.html?checkout=http://localhost:{fixture_port}/frame_checkout.html"
 
 
 async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_origin_frames):
@@ -821,6 +1212,29 @@ async def test_mcp_tap_waits_through_a_blank_sign_in_hop():
 
     assert "· verified: pass" in tapped.content[0].text
     assert '"Settings"' in tapped.content[0].text
+
+
+async def test_mcp_session_exports_as_a_trajectory_with_its_screens_and_no_typed_password():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            rows = (await client.call_tool("observe", {})).content[0].text.splitlines()
+            email, password = (next(r.split()[0] for r in rows if f'"{name}"' in r and "input" in r) for name in ("Email", "Password"))
+            await client.call_tool("type_text", {"target": email, "text": "ada@example.com"})
+            await client.call_tool("type_text", {"target": password, "text": 'hunter2"pass'})
+            await client.call_tool("tap", {"target": "Sign in", "expect_present": ["Wrong password"]})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+        read = await client.read_resource(f"optics://session/{session_id}/trajectory")
+    document = json.loads(read[0].text)
+    steps = document["steps"]
+
+    assert [s["step_id"] for s in steps] == list(range(1, len(steps) + 1))
+    assert [s["tool_calls"][-1]["function_name"] for s in steps] == ["launch_app", "enter_text", "enter_text", "press_element"]
+    assert "Wrong password" in steps[-1]["observation"]["results"][0]["content"]
+    assert "hunter2" not in read[0].text
 
 
 async def test_mcp_offers_and_taps_an_option_a_script_handles():
@@ -1153,6 +1567,75 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_its_first_page(tmp_path, engine, fixture_port):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        "Press Element,Open hop tab",
+        "Assert Presence,Hop start page",
+        "Press Element,Go to partner",
+        "Assert Presence,Ask a question",
+        "Go Back",
+        "Assert Presence,Hop start page",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+# A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry. A routed tab's
+# page replaces window.navigation and stops popstate from reaching anyone else.
+@pytest.mark.parametrize(("opener", "opener_title", "open_tab"), [
+    ("tools.html", "Tools", "Open hop tab"),
+    ("sandbox.html", "Sandbox", "Open hop tab"),
+    ("tools.html", "Tools", "Open routed tab"),
+], ids=["navigation API", "opaque origin", "page owns navigation and popstate"])
+def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_then_closes_the_tab(
+        tmp_path, engine, fixture_port, opener, opener_title, open_tab):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/{opener}",
+        f"Press Element,{open_tab}",
+        "Press Element,Next step",
+        "Assert Presence,Step 2",
+        "Go Back",
+        "Assert Presence,Step 1",
+        "Get Window Titles,store_as=titles",
+        f'Assert Equality,${{titles}},"[""Hop start"", ""{opener_title}""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        f'Assert Equality,${{titles}},"[""{opener_title}""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+# The page's popstate handler pushes an entry at the URL the back reached, so the entry index ends where it began.
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_where_the_back_landed(
+        tmp_path, engine, fixture_port):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        "Press Element,Open hop tab",
+        "Press Element,Guarded step",
+        "Assert Presence,Step 2",
+        "Go Back",
+        "Assert Presence,Back caught",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
+        "Assert Presence,Step 1",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_path, engine):
     for name in ("notes.txt", "photo.txt"):
         (tmp_path / name).write_text(name, encoding="utf-8")
@@ -1182,6 +1665,32 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+# A one-time code is shorter than the log masking masks, so only the recording and the export keep it out.
+def test_optics_live_saves_and_exports_a_marked_prompt_answer_only_as_a_secret(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        ran = [live.run_keyword(step).status for step in (
+            f"launch_app {(FIXTURE / 'tools.html').as_uri()}",
+            "handle_dialogs accept @:7k2",
+            "press_element Ask",
+        )]
+        saved = live.save("Dialogs", "Answer_Prompt")
+        exported = pathlib.Path(live.export()).read_text(encoding="utf-8")
+    finally:
+        live.teardown()
+    modules = pathlib.Path(saved.modules_path).read_text(encoding="utf-8")
+    elements = pathlib.Path(saved.elements_path).read_text(encoding="utf-8")
+
+    assert "Answer_Prompt,Handle Dialogs,accept,${secret_value}" in modules
+    assert "secret_value,<redacted>" in elements
+    assert "Got <redacted>" in exported
+    assert "7k2" not in modules + elements + exported
+    assert ran == [ActionStatus.PASS] * 3
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
@@ -1277,6 +1786,61 @@ def test_a_refused_get_logs_leaves_its_lines_for_the_next_read(tmp_path, option,
     assert "checkout failed" in [r["message"] for r in unread]
 
 
+CONSOLE_URL = (FIXTURE / "console.html").as_uri()
+# The second read finds nothing only when both its level and its contains reached Get Logs.
+LOG_STEPS = [
+    f"Launch App,{CONSOLE_URL}",
+    "Assert Presence,Console ready",
+    "Get Logs,level=error,contains=checkout,store_as=errors",
+    "Evaluate,${hit},'checkout failed' in errors",
+    "Assert Equality,${hit},True",
+    "Get Logs,level=error,contains=cart,store_as=quiet",
+    "Assert Equality,${quiet},[]",
+]
+LOG_SUITE_YAML = {
+    "test_cases.yaml": "Test Cases:\n  - Read Logs:\n      - Read\n",
+    "modules.yaml": f"""\
+Modules:
+  - Read:
+      - Launch App {CONSOLE_URL}
+      - Assert Presence "Console ready"
+      - Get Logs level=error contains=checkout store_as=errors
+      - Evaluate ${{hit}} "'checkout failed' in errors"
+      - Assert Equality ${{hit}} True
+      - Get Logs level=error contains=cart store_as=quiet
+      - Assert Equality ${{quiet}} []
+      - Close And Terminate App
+""",
+    "elements.yaml": 'Elements:\n  state: "#state"\n',
+    "config.yaml": CONFIG,
+}
+
+
+def _log_suite(tmp_path, suite_format):
+    if suite_format == "csv":
+        return _project(tmp_path, LOG_STEPS)
+    for name, content in LOG_SUITE_YAML.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize(("suite_format", "surface"), [
+    pytest.param("csv", "execute", id="execute-csv"),
+    pytest.param("yaml", "execute", id="execute-yaml"),
+    pytest.param("csv", "dry_run", id="dry_run"),
+])
+def test_get_logs_runs_in_every_suite_format(tmp_path, cli, suite_format, surface):
+    project = _log_suite(tmp_path, suite_format)
+
+    if surface == "execute":
+        passed, output = run_project(project, use_printer=False), ""
+    else:
+        checked = cli("dry_run", project, "--no-use-printer")
+        passed, output = checked.returncode == 0, checked.stdout + checked.stderr
+
+    assert passed is True, output
+
+
 async def test_mcp_reads_the_session_logs_without_the_typed_password():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -1287,10 +1851,17 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
             await client.call_tool("type_text", {"target": "css=#password", "text": "hunter-two-secret"})
             await client.call_tool("tap", {"target": "Sign in"})
             signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
+            await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"level": "error", "store_as": "errors"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
+            steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
+    rows = steps["modules_csv"].splitlines()[1:]
+    recorded = [row.split(",")[1] for row in rows]
+    get_logs_rows = [row for row in rows if ",Get Logs," in row]
+    assert [("store_as=errors" in row) for row in get_logs_rows] == [True], get_logs_rows
+    assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
@@ -1419,23 +1990,9 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
     suite = tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.{extension}"
     args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(tmp_path)]
     result = subprocess.run([sys.executable, "-m", framework, *args, str(suite)],
-                            capture_output=True, text=True, timeout=90)
+                            capture_output=True, text=True, timeout=90, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-
-
-@pytest.fixture(scope="module")
-def fixture_site():
-    """The fixture pages over http://localhost, an origin a browser trusts with the clipboard as it trusts https."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(FIXTURE)))
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    yield f"http://localhost:{server.server_address[1]}"
-    server.shutdown()
 
 
 def _require_browser(name):
@@ -1472,113 +2029,53 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, f
     assert run_project(project, use_printer=False) is True
 
 
-COOKIE = "sid=c00kie-9b2e7a"
-TICKET = "s3cret-ticket-4f1d"
-SECRET_KEY = 'escaped-"key'
-SECRET_VALUE = 'pässword-\\quoted'
-SECRET_NUMBER = 763917452
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
 
 
-class _Shop(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, fixture_site, engine):
+    project = _project(tmp_path, [f"Launch App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK],
+                       config=_browser_config(engine))
 
-    def do_GET(self):
-        route = urlsplit(self.path).path
-        if route == "/network.html":
-            self._send(200, "text/html", (FIXTURE / "network.html").read_bytes())
-        elif route == "/api/orders":
-            self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
-        elif route == "/api/fail":
-            self._send_json(500, {"error": "boom"})
-        elif route == "/api/legacy":
-            self._send(200, "application/json; charset=iso-8859-1", '{"name": "café"}'.encode("iso-8859-1"))
-        elif route == "/api/ordered/held":
-            self.server.held.set()
-            self.server.release.wait(10)
-            self._send_json(200, {"kind": "held"})
-        elif route == "/api/ordered/fast":
-            self.server.held.wait(5)
-            self._send_json(200, {"kind": "fast"})
-        elif route == "/api/ordered/fresh":
-            self._send_json(200, {"kind": "fresh"})
-        elif route == "/api/tab":
-            self._send_json(200, {"tab": urlsplit(self.path).query})
-        elif route == "/api/release":
-            self.server.release.set()
-            self._send_json(200, {})
-        elif route == "/api/deep/orders":
-            self._send_json(200, {"query": urlsplit(self.path).query})
-        elif route in (
-            "/api/large", "/api/no-length", "/api/compressed", "/api/stream",
-            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
-        ):
-            self._send_limited(route)
-        elif route == "/api/null":
-            self._send_json(200, None)
-        elif route == "/api/private":
-            self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER]})
-        elif route == "/api/slow":
-            threading.Event().wait(0.5)
-            self._send_json(200, {"n": 0, "items": []})
-        else:
-            self._send(404, "text/plain", b"")
-
-    def _send_limited(self, route):
-        if route == "/api/large":
-            self._send(200, "text/plain", b"x" * 1_000_001)
-        elif route == "/api/no-length":
-            self._send(200, "text/plain", b"small", length=False)
-        elif route == "/api/compressed":
-            self._send(200, "text/plain", gzip.compress(b"x" * 1_000_001), encoding="gzip")
-        elif route == "/api/gzip-json":
-            self._send(200, "application/json", gzip.compress(b'{"n":1}'), encoding="gzip")
-        elif route == "/api/br-json":
-            # Brotli-encoded {"n":1}, without an optional encoder dependency.
-            self._send(200, "application/json", bytes.fromhex("0b03807b226e223a317d03"), encoding="br")
-        elif route == "/api/chunked-json":
-            # HTTP/1.0 has no chunked encoding, so a browser would keep the chunk framing.
-            self.protocol_version = "HTTP/1.1"
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(b'7\r\n{"n":1}\r\n0\r\n\r\n')
-        elif route == "/api/binary":
-            self._send(200, 'application/octet-stream; name="dump.json"', b"null")
-        elif route == "/api/stream":
-            self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
-            self.server.release.wait(10)
-
-    def _send_json(self, status, body):
-        self._send(status, "application/json", json.dumps(body).encode())
-
-    def _send(self, status, content_type, body, *, length=True, encoding=None):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        if length:
-            self.send_header("Content-Length", str(len(body)))
-        if encoding:
-            self.send_header("Content-Encoding", encoding)
-        self.send_header("Set-Cookie", COOKIE)
-        self.end_headers()
-        self.wfile.write(body)
+    assert run_project(project, use_printer=False) is True
 
 
-@pytest.fixture
-def shop():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
-    server.orders = itertools.count(1)
-    server.held = threading.Event()
-    server.release = threading.Event()
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_port}"
-    server.release.set()
-    server.shutdown()
-    server.server_close()
-    thread.join()
+async def test_mcp_offers_and_runs_set_network(fixture_site):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool(
+            "start_session",
+            {"driver": "playwright", "app": f"{fixture_site}/network_state.html", "capabilities": {"headless": True}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            catalog = json.loads((await client.read_resource("optics://keywords"))[0].text)
+            assert any(row["keyword"] == "set_network" for row in catalog)
+            offline = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "offline"}, "expect_present": ["You're offline"]}
+            )
+            online = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "online"}, "expect_present": ["Online"]}
+            )
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "· verified: pass" in offline.content[0].text
+    assert "· verified: pass" in online.content[0].text
 
 
 def _report(project):
@@ -1757,6 +2254,112 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     assert "streaming response" in failure
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        # The hello event arrived before the press, so the first claim is n=1.
+        "Wait For Response,/api/events,method=EVENT,store_as=first",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,method=EVENT,store_as=second",
+        """Evaluate,${second_ok},'"n": 2' in '${second}'""",
+        "Assert Equality,${second_ok},True",
+        "Wait For Response,/api/events,method=EVENT,path=$.kind,condition=$ == 'done'",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("name", "data"), [
+    ("error", '{"n": 1}'),
+    ("open", '{"n": 2}'),
+    ("error", ""),
+], ids=["error with data", "open with data", "error with empty data"])
+def test_a_server_event_named_open_or_error_is_claimed(tmp_path, shop, engine, name, data):
+    # Server events can use the names of EventSource's own signals; they are MessageEvents and carry data.
+    stored = json.dumps({"event": name, "data": json.loads(data) if data else ""})[1:-1]
+    project = _project(tmp_path, [
+        _step("Launch App", f"{shop}/named-events.html?" + urlencode({"name": name, "data": data})),
+        "Press Element,Connect",
+        f"Assert Presence,Got {name} with data,5",
+        "Wait For Response,/api/named,method=EVENT,store_as=named",
+        _step("Evaluate", "${named_ok}", f"'{stored}' in '${{named}}'"),
+        "Assert Equality,${named_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
+    # The stream is a 404: the page's error listener gets the browser's plain Event, which is not a response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/named-events.html?name=error",
+        "Press Element,Connect",
+        "Assert Presence,Got error,5",
+        "Wait For Response,/api/named,method=EVENT,timeout=2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is False
+    assert "No event to '/api/named' came within 2s" in _failure(project)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("handler", ["onerror", "addEventListener"])
+def test_server_event_named_error_with_a_property_handler(tmp_path, shop, handler, engine):
+    # A server event named error is a MessageEvent, whether the page handles it with onerror or a listener.
+    stream = "/api/named?" + urlencode({"name": "error", "data": '{"n": 1}'})
+    listen = "s.onerror = show;" if handler == "onerror" else "s.addEventListener('error', show);"
+    script = (
+        "() => { const s = new EventSource('" + stream + "');"
+        " const show = (e) => { const p = document.createElement('p');"
+        " p.textContent = 'Got ' + e.type + (e instanceof MessageEvent ? ' with data' : ''); document.body.append(p); };"
+        f" {listen} }}"
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", script),
+        "Assert Presence,Got error with data,5",
+        "Wait For Response,/api/named,method=EVENT,timeout=3",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_url_wait_claims_the_press_response_not_an_event_of_a_stream_under_its_glob(tmp_path, shop, engine):
+    # Every event arrives before the press's response finishes, yet the plain wait claims the response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send late updates",
+        "Assert Presence,All updates in,5",
+        "Wait For Response,**/api/**,store_as=claimed",
+        """Evaluate,${claimed_ok},'/api/press?late=1' in '${claimed}' and '"event"' not in '${claimed}'""",
+        "Assert Equality,${claimed_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_busy_stream_does_not_push_an_earlier_response_out(tmp_path, shop, engine):
+    # 250 events arrive after the tab response: more than the 200 entries a buffer keeps. The stream opens
+    # a second after the response, so the response is queued before every event.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", (
+            "async () => { await fetch('/api/tab?busy'); await new Promise((later) => setTimeout(later, 1000));"
+            " const stream = new EventSource('/api/chatty'); await new Promise((done) => { let seen = 0;"
+            " stream.onmessage = () => { if (++seen === 250) { stream.close(); done(); } }; }); }"
+        )),
+        "Sleep,1",
+        "Wait For Response,/api/tab,path=$.tab,condition=$ == 'busy'",
+        # Events keep their own newest 200, so the oldest one left is the 51st.
+        "Wait For Response,/api/chatty,method=EVENT,path=$.n,condition=$ == 51",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
     project = _project(tmp_path, [
         f"Launch App,{shop}/network.html",
@@ -1788,80 +2391,33 @@ def orders_sdk(tmp_path, shop):
 
 
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
-    orders_sdk.execute_script("fetch('/api/null')")
-    captured = orders_sdk.wait_for_response("/api/null", path="$")
-    assert captured["body"] is None
-    assert "reason" not in captured
-
-    orders_sdk.execute_script("fetch('/api/compressed')")
-    with pytest.raises(OpticsError, match="too large") as caught:
-        orders_sdk.wait_for_response("/api/compressed", path="$")
-    assert caught.value.code == Code.E0401
-
-
-def _assert_private_error(error, code, secret):
-    assert error.code == code
-    assert secret not in str(error)
-    assert secret not in "".join(traceback.format_exception(error))
-    for chained in (error.__cause__, error.__context__):
-        if chained is not None:
-            assert secret not in str(chained)
+    network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 
 
 def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
-    secret = "privateOperator"
-    orders_sdk.enter_text("Search", "@:" + secret)
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response("/api/fail", path=f"`{secret}`")
-    _assert_private_error(caught.value, Code.E0403, secret)
+    network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, "Search")
 
 
 def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
-    secret = "boom"
-    orders_sdk.enter_text("Search", "@:" + secret)
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="int($) > 0")
-    _assert_private_error(caught.value, Code.E0403, secret)
-
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as refused:
-        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="$.upper()")
-    _assert_private_error(refused.value, Code.E0406, secret)
+    network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, "Search")
 
 
-@pytest.mark.parametrize("url,path,condition,code", [
-    ("  ", "$", None, Code.E0403),
-    ("/api/fail", "$.", None, Code.E0403),
-    ("/api/fail", "$", "$ ==", Code.E0403),
-    ("/api/fail", "$", "unknown > 0", Code.E0403),
-    ("/api/fail", "$", "len()", Code.E0403),
-    ("/api/fail", "$", "$.upper()", Code.E0406),
-])
+@network_checks.invalid_waits
 def test_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code):
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response(url, path=path, condition=condition)
-    assert caught.value.code == code
-    assert orders_sdk.wait_for_response("/api/fail", path="$.error")["body"] == {"error": "boom"}
+    network_checks.check_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code)
 
 
 def test_binary_media_type_ignores_filename_parameter(orders_sdk):
-    orders_sdk.execute_script("fetch('/api/binary')")
-    assert orders_sdk.wait_for_response("/api/binary")["reason"] == "binary"
+    network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
-@pytest.mark.parametrize("route,expected", [
-    ("/api/gzip-json", {"n": 1}),
-    ("/api/chunked-json", {"n": 1}),
-    ("/api/no-length", "small"),
-])
+def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
+    network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
+
+
+@network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
-    orders_sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
-    response = orders_sdk.wait_for_response(route)
-    assert response["status"] == 200
-    assert response.get("reason", response["body"]) == expected
+    network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
 
 
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
@@ -1875,15 +2431,24 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         sdk.quit()
 
 
+# What Assert Visibility shows on pinned.html; the element lists mark the rest off-screen, and popup rules miss it.
+PINNED_SHOWN = {
+    "Fixed banner": True,
+    "Escaped menu": True,
+    "Clipped menu": False,
+    "Clipped by transform": False,
+    "Clipped by content visibility": False,
+    "Clipped by will change contain": False,
+    "Tall under a sideways clip": True,
+    "Inside a boxless parent": True,
+    "Faded banner": False,
+    "Faded button": False,
+    "Popover over a transform": True,
+}
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-@pytest.mark.parametrize("label, shown", [
-    ("Fixed banner", True),
-    ("Escaped menu", True),
-    ("Clipped menu", False),
-    ("Clipped by transform", False),
-    ("Clipped by content visibility", False),
-    ("Clipped by will change contain", False),
-])
+@pytest.mark.parametrize("label, shown", PINNED_SHOWN.items())
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
     project = _project(tmp_path, [
         f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
@@ -1895,3 +2460,86 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    def act(keyword, params):
+        ran = client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+        assert ran.status_code == 200, ran.text
+        return ran.json()["data"]["result"]
+
+    def logs(**query):
+        read = client.get(f"/v1/sessions/{session_id}/logs", params=query)
+        return read.status_code, read.json()
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        try:
+            act("Launch App", [f"{fixture_site}/console.html"])
+            act("Assert Presence", ["Console ready"])
+            _, errors = logs(level="error")
+            _, none_text = logs(contains="None")
+            _, first = logs(level="all", since_last_call="true")
+            act("Press Element", ["Open popup"])
+            act("Assert Presence", ["Popup ready"])
+            _, later = logs(level="all", since_last_call="true")
+            refused, _ = logs(max_lines=0)
+            by_action = act("Get Logs", {"level": "warning"})
+        finally:
+            client.delete(f"/v1/sessions/{session_id}/stop")
+
+    error_lines = errors["data"]["result"]
+    assert {"checkout failed", "frame says hi"} <= {r["message"] for r in error_lines}
+    assert all(r["level"] == "error" for r in error_lines)
+    assert none_text["data"]["result"] == []
+    assert "page ready" in [r["message"] for r in first["data"]["result"]]
+    assert [r["message"] for r in later["data"]["result"]] == ["popup says hi"]
+    assert refused == 422
+    assert {("warning", "cart is almost full"), ("error", "checkout failed")} <= {(r["level"], r["message"]) for r in by_action}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_them_clips(tmp_path, engine):
+    sdk = Optics()
+    sdk.setup(config=_browser_config(engine), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app((FIXTURE / "pinned.html").as_uri())
+        rows = {row["text"]: row for row in sdk.get_interactive_elements()}
+    finally:
+        sdk.quit()
+    assert {label: not rows[label].get("offscreen") for label in PINNED_SHOWN} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+async def test_mcp_observe_marks_off_screen_only_what_an_ancestor_that_contains_it_clips(engine):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "pinned.html", browser=engine)
+        try:
+            seen = await client.call_tool("observe", {})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    lines = seen.content[0].text.splitlines()
+    rows = {label: next(line for line in lines if f'"{label}"' in line) for label in PINNED_SHOWN}
+    assert {label: "(off-screen)" not in row for label, row in rows.items()} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, popup_driver):
+    from optics_framework.common.models import PopupDetect
+
+    popup_driver.launch_app((FIXTURE / "pinned.html").as_uri())
+    screen = _read_popup_screen(popup_driver)
+    seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
+                    bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
+    assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}

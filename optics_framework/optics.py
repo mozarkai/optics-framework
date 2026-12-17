@@ -18,23 +18,24 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
-from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
+from optics_framework.common.utils import parse_json, walk_project
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
-from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
     ConfigHandler,
-    DependencyConfig,
     config_from,
     is_devices_block,
-    load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
+from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
+from optics_framework.common.runner.data_reader import api_data_from
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -70,11 +71,11 @@ except ImportError:
         _ = name
         return decorator
 
-    def library(scope: Optional[str] = None) -> Callable[[T], T]:
+    def library(scope: Optional[str] = None, listener: Any = None) -> Callable[[T], T]:
         def decorator(cls: T) -> T:
             return cls
 
-        _ = scope
+        _ = scope, listener
         return decorator
 
 
@@ -90,20 +91,6 @@ def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
     ]
 
 
-def _normalize_fallback_values(name: str, val: Any) -> List[str]:
-    if val is None:
-        return []
-    if isinstance(val, list):
-        if not val:
-            raise ValueError(f"Empty list not allowed for parameter '{name}'")
-        if not all(isinstance(x, str) for x in val):
-            raise TypeError(f"Parameter '{name}' must be List[str], got mixed types")
-        return val
-    if isinstance(val, str):
-        return [val]
-    raise TypeError(f"Parameter '{name}' must be str or List[str], got {type(val)}")
-
-
 def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
     @wraps(func)
@@ -116,22 +103,45 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
         fallback_lists = {
-            k: _normalize_fallback_values(k, call_args[k])
+            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]))
             for k in _extract_fallback_keys(func)
             if call_args.get(k) is not None
         }
-        fallback_lists = {k: utils.with_known_values(target.session.elements, values) for k, values in fallback_lists.items()}
         keys = list(fallback_lists)
-        element_pool = fallback_lists.get("element")
-
-        def attempt(combo: tuple[str, ...]) -> Any:
-            if element_pool and len(element_pool) > 1:
-                fallback.bind_alternatives("element", element_pool)
-            return func(self, **{**call_args, **dict(zip(keys, combo))})
-
-        return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
+        return fallback.run(
+            [fallback_lists[k] for k in keys],
+            lambda combo: func(self, **{**call_args, **dict(zip(keys, combo))}),
+            func.__name__,
+            element_pool=fallback_lists.get("element", ()),
+        )
 
     return wrapper
+
+
+def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
+    """The decorated keyword is only its signature: each call goes to the same-named method of the API object ``owner``."""
+    def decorate(stub: T) -> T:
+        signature = inspect.signature(stub)
+
+        @wraps(stub)
+        def call(self, *args: Any, **kwargs: Any) -> Any:
+            stub(self, *args, **kwargs)  # a call that does not fit the signature fails here, before the setup check
+            api = getattr(self, owner)
+            if not api:
+                raise ValueError(INVALID_SETUP)
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            del bound.arguments["self"]
+            return getattr(api, target or stub.__name__)(**bound.arguments)
+
+        return cast(T, call)
+
+    return decorate
+
+
+def _is_runner_keyword(method_name: str) -> bool:
+    """Whether a CSV/YAML step can name this method: a public method of a keyword class, never an SDK-only one."""
+    return not method_name.startswith("_") and any(callable(getattr(source, method_name, None)) for source in KEYWORD_SOURCES)
 
 
 class _Target(NamedTuple):
@@ -162,7 +172,44 @@ class _OnDevice:
         return call
 
 
-@library(scope="GLOBAL")
+class _MaskSecretsInRobot:
+    """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
+
+    Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value: each
+    is a log message, masked here. So are each test's message and the status of Optics' own keywords. The status of
+    another library's keyword, such as BuiltIn's Fatal Error, is not: Robot writes it to output.xml as the keyword ends,
+    and a listener that changed it would turn a fatal or continuable failure into a plain one."""
+
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def log_message(self, message: Any) -> None:
+        message.message = mask_secrets(message.message)
+
+    def end_library_keyword(self, _data: Any, implementation: Any, result: Any) -> None:
+        # Robot rebuilds a failure whose message a listener changed from that message alone, dropping a fatal or
+        # continuable flag, so only Optics' own keywords, whose failures carry neither, are masked here; their masked
+        # message reaches the keywords and the test above them as it is.
+        if getattr(implementation.owner, "code", None) is Optics:
+            result.message = mask_secrets(result.message)
+
+    def end_test(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+
+def _definition_rows(source: Any) -> Dict[str, List[Dict[str, str]]]:
+    """Each code's definitions, from an ``ErrorDefinitions`` or a dict of one definition or a list of them per code."""
+    if isinstance(source, ErrorDefinitions):
+        return {code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()}
+    if not isinstance(source, dict):
+        raise TypeError("add_error_definitions: source must be a dict or ErrorDefinitions instance")
+    return {
+        code: [{field: meta.get(field, "") for field in ("match_string", "description", "severity")}
+               for meta in (rows if isinstance(rows, list) else [rows])]
+        for code, rows in source.items()
+    }
+
+
+@library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
     A lightweight interface to interact with the Optics Framework.
@@ -181,6 +228,8 @@ class Optics:
         self.session_id = None
         self._targets: Dict[Optional[str], _Target] = {}
         self._device: Optional[str] = None
+        self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
+        self.run_artifact_paths: list[Path] = []
         if config is not None:
             self.setup(config)
 
@@ -195,6 +244,10 @@ class Optics:
     @property
     def verifier(self) -> Any:
         return self._keyword_object("verifier")
+
+    @property
+    def audio_keyword(self) -> Any:
+        return self._keyword_object("audio_keyword")
 
     @property
     def flow_control(self) -> Any:
@@ -246,58 +299,24 @@ class Optics:
         """The keywords after this one act on ``identifier``, a device of the config's devices block."""
         self._device = self._known_device(identifier)
 
-    def _parse_config_string(self, config_string: str) -> Dict[str, Any]:
+    def _parse_config_string(self, config_string: str, source: str | None = None) -> Dict[str, Any]:
         """
         Parse a JSON or YAML configuration string.
         """
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
-                return parse_yaml(config_string, "the config string")
+                return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
+            if isinstance(e, OpticsError):
+                raise
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid configuration format: {e}",
                 details={"exception": str(e)},
             )
-
-    def _create_dependency_config(
-        self, config_dict: Dict[str, Any]
-    ) -> DependencyConfig:
-        """
-        Convert a dictionary to a DependencyConfig instance.
-
-        Args:
-            config_dict: Dictionary containing configuration (enabled, url, capabilities).
-
-        Returns:
-            DependencyConfig: Validated configuration object.
-        """
-        return DependencyConfig(
-            enabled=config_dict.get("enabled", True),
-            url=config_dict.get("url"),
-            capabilities=config_dict.get("capabilities", {}),
-        )
-
-    def _process_config_list(
-        self, config_list: List[Dict[str, Any]]
-    ) -> List[Dict[str, DependencyConfig]]:
-        """
-        Convert a list of configuration dictionaries to a list of DependencyConfig dictionaries.
-
-        Args:
-            config_list: List of configuration dictionaries.
-
-        Returns:
-            List of dictionaries with DependencyConfig values.
-        """
-        return [
-            {key: self._create_dependency_config(value)}
-            for item in config_list
-            for key, value in item.items()
-        ]
 
     @keyword("Setup")
     def setup(
@@ -374,7 +393,7 @@ class Optics:
         template_data = TemplateData()
 
         # Common image extensions
-        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
+        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".wav"}
 
         for root, _dirs, files in walk_project(project_path):
             for name in files:
@@ -391,6 +410,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        self.run_artifact_paths = []
         devices = list(self.config.devices)
         try:
             self.session_id = self.session_manager.create_session(
@@ -417,6 +437,7 @@ class Optics:
                 identifier: _Target(identifier, own, build_keywords(own), session.idle)
                 for identifier, own in owners
             }
+            session.start_run_artifacts_sync(self._artifact_finalizers)
         except BaseException:
             self.quit()
             raise
@@ -427,20 +448,28 @@ class Optics:
         Configure the Optics Framework from a JSON or YAML configuration file.
 
         :param config_file_path: Path to the configuration file (JSON or YAML).
-        :raises ValueError: If the file cannot be read or parsed.
+        :raises ValueError: If the file cannot be read.
+        :raises ConfigFileError: A coded Optics error (also a ValueError) from loading the configuration.
         :raises FileNotFoundError: If the configuration file doesn't exist.
         """
         try:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            config = self._parse_config_string(config_content)
+            config = self._parse_config_string(config_content, source=str(config_file_path))
             self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
                 f"Configuration file not found: {config_file_path}"
             ) from exc
+        except OpticsError as e:
+            message = e.message
+            if not message.startswith((f"{config_file_path}:", f"{config_file_path} ")):
+                message = f"{config_file_path}: {message}"
+            raise ConfigFileError(
+                e.code, message=message, details=e.details, meta=e.meta, hint=e.own_hint,
+            ) from e.__cause__
         except Exception as e:
             raise ValueError(
                 f"Failed to read configuration file {config_file_path}: {e}"
@@ -489,6 +518,19 @@ class Optics:
         utils.store_result(self._shared_store(), name, value)
         return value
 
+    @keyword("Run And Store")
+    def run_and_store(self, keyword_name: str, /, *args: Any, store_as: str, **kwargs: Any) -> None:
+        """Run a keyword and keep its result under ``store_as``: Store Element with the call, for a Robot suite.
+
+        The keyword's log lines are held back until the result is registered as a secret, and nothing is returned, so
+        Robot never logs the stored value as a ``${var}=`` assignment does.
+        """
+        method_name = "_".join(keyword_name.lower().split())
+        method = getattr(self, method_name, None) if _is_runner_keyword(method_name) else None
+        if method is None:
+            raise OpticsError(Code.E0402, message=f"'{keyword_name}' is not a keyword this SDK runs.")
+        self.store_element(store_as, lambda: method(*args, **kwargs))
+
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:
         """The values of an element, as the device in use reads them."""
@@ -502,6 +544,7 @@ class Optics:
         """Replace the API definitions of the session, and of each of its devices."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
+        source = "api_data"
         if isinstance(api_data, str):
             if not os.path.isabs(api_data):
                 project_path = getattr(self.config, "project_path", None)
@@ -510,15 +553,15 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
-            api_data_content = data.get("api", data)
+            source = api_data
         elif isinstance(api_data, dict):
-            api_data_content = api_data.get("api", api_data)
+            data = api_data
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        apis = ApiData(**api_data_content)
+        apis = api_data_from(data, source)
         for session in self._sessions():
             session.apis = apis
 
@@ -547,13 +590,14 @@ class Optics:
     @keyword("Add Error Definitions")
     def add_error_definitions(
         self,
-        source: Dict[str, Dict[str, str]] | ErrorDefinitions,
+        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | ErrorDefinitions,
     ) -> None:
         """Load user-defined error strings onto the active session and each of its devices.
 
-        Accepts a raw dict ``{code: {match_string, description, severity}}`` or
-        an :class:`ErrorDefinitions` model.  Repeated calls merge into the
-        existing set (later additions overwrite same-code earlier entries).
+        Accepts a raw dict ``{code: {match_string, description, severity}}``, or
+        ``{code: [{...}, {...}]}`` for several match strings per code, or an
+        :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
+        overwrite same-code earlier entries).
 
         ``match_string`` is matched against on-screen text as a case-insensitive
         substring (not a regex).
@@ -566,6 +610,7 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
+        rows = _definition_rows(source)
         sessions = self._sessions()
         definitions = sessions[0].error_definitions
         if definitions is None:
@@ -573,21 +618,7 @@ class Optics:
             for session in sessions:
                 session.error_definitions = definitions
 
-        if isinstance(source, ErrorDefinitions):
-            raw = source.get_all()
-        elif isinstance(source, dict):
-            raw = source
-        else:
-            raise TypeError(
-                "add_error_definitions: source must be a dict or ErrorDefinitions instance"
-            )
-        for code, meta in raw.items():
-            definitions.add_error(
-                code,
-                match_string=meta.get("match_string", ""),
-                description=meta.get("description", ""),
-                severity=meta.get("severity", ""),
-            )
+        definitions.errors.update(rows)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
@@ -620,7 +651,7 @@ class Optics:
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Capture page source and run on-screen error detection.
+        """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
         Returns a list of matched error dicts (may be empty). Each entry carries
         ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
@@ -635,10 +666,7 @@ class Optics:
         break the surrounding workflow.
         """
         from optics_framework.common.strategies import StrategyManager
-        from optics_framework.common.error_detection import (
-            extract_visible_text,
-            detect_errors_in_text,
-        )
+        from optics_framework.common.error_detection import detect_errors_in_text
 
         target = self._target()
         if target is None:
@@ -654,10 +682,9 @@ class Optics:
                 session.optics.get_image_detection(),
             )
             with target.idle.busy(target.device):
-                page_source, _ts = sm.capture_pagesource()
-            searchable = extract_visible_text(page_source)
+                screen = sm.read_screen_text()
             return detect_errors_in_text(
-                searchable,
+                screen.text,
                 error_defs.get_all(),
                 context_label=context_label,
                 test_case=test_case,
@@ -669,6 +696,7 @@ class Optics:
     ### AppManagement Methods ###
     @keyword("Launch App")
     @fallback_params
+    @_forwards("app_management")
     def launch_app(
         self,
         app_identifier: Optional[fallback_str] = None,
@@ -676,49 +704,34 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> Optional[str]:
         """Launch the application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.launch_app(
-            app_identifier=cast(Optional[str], app_identifier),
-            app_activity=cast(Optional[str], app_activity),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Launch Other App")
+    @renamed_params(bundleid="app_name")
     @fallback_params
-    def launch_other_app(self, bundleid: fallback_str, event_name: Optional[fallback_str] = None) -> None:
+    @_forwards("app_management")
+    def launch_other_app(self, app_name: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Launch another application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.launch_other_app(app_name=cast(str, bundleid), event_name=cast(Optional[str], event_name))
 
     @keyword("Start Appium Session")
     @fallback_params
+    @_forwards("app_management")
     def start_appium_session(self, event_name: Optional[fallback_str] = None) -> None:
         """Start an Appium session."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.start_appium_session(
-            event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Get Driver Session Id")
     @fallback_params
+    @_forwards("app_management")
     def get_driver_session_id(self) -> Optional[str]:
         """Get the current Appium session ID for the active driver."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_driver_session_id()
 
     @keyword("Close and Terminate App")
+    @_forwards("app_management")
     def close_and_terminate_app(self) -> None:
         """Close and terminate an application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.close_and_terminate_app()
 
     @keyword("Force Terminate App")
     @fallback_params
+    @_forwards("app_management")
     def force_terminate_app(
         self, app_name: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
@@ -728,55 +741,38 @@ class Optics:
         :param app_name: The name of the application to terminate.
         :param event_name: The event triggering the forced termination, if any.
         """
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.force_terminate_app(
-            app_name=cast(str, app_name), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Get App Version")
     @fallback_params
+    @_forwards("app_management")
     def get_app_version(self, app_package: Optional[fallback_str] = None) -> Optional[str]:
         """Get the application version."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=cast(Optional[str], app_package))
 
     @keyword("Get Window Titles")
+    @_forwards("app_management")
     def get_window_titles(self) -> list[str]:
         """Get the titles of the app's windows, or the browser's tabs, the one in use first."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_window_titles()
 
     @keyword("Get Logs")
+    @_forwards("app_management")
     def get_logs(
-        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str | int = 100,
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_logs(level=level, since_last_call=since_last_call, contains=contains, max_lines=max_lines)
 
     @keyword("Switch Window")
     @fallback_params
+    @_forwards("app_management")
     def switch_window(
         self, title: fallback_str, timeout: fallback_str = "10", event_name: Optional[fallback_str] = None
     ) -> None:
         """Act on another window or tab, waiting up to ``timeout`` seconds for it to open."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.switch_window(
-            title=cast(str, title), timeout=cast(str, timeout), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Close Window")
     @fallback_params
+    @_forwards("app_management")
     def close_window(self, title: Optional[fallback_str] = None, event_name: Optional[fallback_str] = None) -> None:
         """Close a window or tab, or the one in use without ``title``."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.close_window(title=cast(Optional[str], title), event_name=cast(Optional[str], event_name))
 
     ### ActionKeyword Methods ###
     @keyword("Press Element")
@@ -827,6 +823,7 @@ class Optics:
 
     @keyword("Long Press Element")
     @fallback_params
+    @_forwards("action_keyword")
     def long_press_element(
         self,
         element: fallback_str,
@@ -839,21 +836,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press an element and hold it for ``duration`` seconds."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.long_press_element(
-            element=cast(str, element),
-            duration=cast(str, duration),
-            index=cast(str, index),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press By Percentage")
     @fallback_params
+    @_forwards("action_keyword")
     def press_by_percentage(
         self,
         percent_x: fallback_str,
@@ -862,17 +848,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press at percentage coordinates."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_by_percentage(
-            percent_x=cast(str, percent_x),
-            percent_y=cast(str, percent_y),
-            repeat=cast(str, repeat),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press By Coordinates")
     @fallback_params
+    @_forwards("action_keyword")
     def press_by_coordinates(
         self,
         coor_x: fallback_str,
@@ -881,17 +860,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press at absolute coordinates."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_by_coordinates(
-            coor_x=cast(str, coor_x),
-            coor_y=cast(str, coor_y),
-            repeat=cast(str, repeat),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press Element With Index")
     @fallback_params
+    @_forwards("action_keyword", "press_element")
     def press_element_with_index(
         self,
         element: fallback_str,
@@ -899,12 +871,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press an element at a specific index."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_element(element, index=index, event_name=event_name)
 
     @keyword("Detect and Press")
     @fallback_params
+    @_forwards("action_keyword")
     def detect_and_press(
         self,
         element: fallback_str,
@@ -912,16 +882,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Detect and press an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.detect_and_press(
-            element=cast(str, element),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe(
         self,
         coor_x: fallback_str,
@@ -931,18 +895,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Perform a swipe gesture."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe(
-            coor_x=cast(str, coor_x),
-            coor_y=cast(str, coor_y),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe By Percentage")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_by_percentage(
         self,
         percent_x: fallback_str,
@@ -952,18 +908,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Swipe by percentage."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_by_percentage(
-            percent_x=cast(str, percent_x),
-            percent_y=cast(str, percent_y),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe Until Element Appears")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_until_element_appears(
         self,
         element: fallback_str,
@@ -972,17 +920,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Swipe until an element appears."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_until_element_appears(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe From Element")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_from_element(
         self,
         element: fallback_str,
@@ -997,46 +938,26 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Swipe starting from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_from_element(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Swipe Seekbar To Right Android")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_seekbar_to_right_android(self, element: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Swipe a seekbar to the right. Deprecated: use Swipe From Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_seekbar_to_right_android(
-            element=cast(str, element), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Scroll")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll(
         self,
         direction: fallback_str = "down",
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Perform a scroll gesture."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll(
-            direction=cast(str, direction), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Scroll Until Element Appears")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll_until_element_appears(
         self,
         element: fallback_str,
@@ -1045,17 +966,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Scroll until an element appears."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll_until_element_appears(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Scroll From Element")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll_from_element(
         self,
         element: fallback_str,
@@ -1070,22 +984,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Scroll starting from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll_from_element(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            scroll_length=cast(str, scroll_length),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Drag Element")
     @fallback_params
+    @_forwards("action_keyword")
     def drag_element(
         self,
         element: fallback_str,
@@ -1095,18 +997,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Drag an element and drop it on a target element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.drag_element(
-            element=cast(str, element),
-            target=cast(str, target),
-            index=cast(str, index),
-            target_index=cast(str, target_index),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Enter Text")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text(
         self,
         element: fallback_str,
@@ -1120,45 +1014,26 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Enter text into an element. Supports element fallback for any param of the form ${...}."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text(
-            element=cast(str, element),
-            text=cast(str, text),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Enter Text Direct")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text_direct(
         self, text: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Enter text using the keyboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text_direct(
-            text=cast(str, text), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Enter Text Using Keyboard")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text_using_keyboard(
         self, text_input: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Enter text or press a special key."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text_using_keyboard(
-            text_input=cast(str, text_input), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Enter Number")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_number(
         self,
         element: fallback_str,
@@ -1172,45 +1047,25 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Enter a number into an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_number(
-            element=cast(str, element),
-            number=cast(str, number),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Press Keycode")
     @fallback_params
+    @_forwards("action_keyword")
     def press_keycode(
         self, keycode: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Press a keycode."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_keycode(
-            keycode=cast(str, keycode), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Go Back")
     @fallback_params
+    @_forwards("action_keyword")
     def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Rotate Device")
+    @_forwards("action_keyword")
     def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
         """Turn the screen to portrait or landscape."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.rotate_device(orientation=orientation, event_name=event_name)
 
     @keyword("Send App To Background")
     def send_app_to_background(self, seconds: str | float = "5", event_name: Optional[str] = None) -> None:
@@ -1219,27 +1074,42 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
 
+    @keyword("Set Network")
+    @_forwards("action_keyword")
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the network (offline) or give it back (online)."""
+
+    @keyword("Mock Response")
+    @_forwards("action_keyword")
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """Answer the app's fetch and XHR requests to a URL with a made-up response."""
+
+    @keyword("Clear Mocks")
+    @_forwards("action_keyword")
+    def clear_mocks(self) -> None:
+        """Remove every mock of Mock Response."""
+
+    @keyword("Use Virtual Authenticator")
+    @_forwards("action_keyword")
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+
     @keyword("Get Clipboard Text")
+    @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:
         """Read plaintext text from the device clipboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_clipboard_text()
 
     @keyword("Set Clipboard Text")
     @fallback_params
+    @_forwards("action_keyword")
     def set_clipboard_text(
         self, text: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Put plaintext text on the device clipboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.set_clipboard_text(
-            text=cast(str, text), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Clear Element Text")
     @fallback_params
+    @_forwards("action_keyword")
     def clear_element_text(
         self,
         element: fallback_str,
@@ -1252,20 +1122,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Clear text from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.clear_element_text(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Get Text")
     @fallback_params
+    @_forwards("action_keyword")
     def get_text(
         self,
         element: fallback_str,
@@ -1276,19 +1136,10 @@ class Optics:
         aoi_height: fallback_str = "100",
     ) -> Optional[str]:
         """Get text from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_text(
-            cast(str, element),
-            index=cast(str, index),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-        )
 
     @keyword("Press Checkbox")
     @fallback_params
+    @_forwards("action_keyword")
     def press_checkbox(
         self,
         element: fallback_str,
@@ -1300,20 +1151,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Press a checkbox. Deprecated: use Press Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_checkbox(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Press Radio Button")
     @fallback_params
+    @_forwards("action_keyword")
     def press_radio_button(
         self,
         element: fallback_str,
@@ -1325,20 +1166,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Press a radio button. Deprecated: use Press Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_radio_button(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Select Dropdown Option")
     @fallback_params
+    @_forwards("action_keyword")
     def select_dropdown_option(
         self,
         element: fallback_str,
@@ -1347,25 +1178,16 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Open a dropdown and select one of its options, scrolling to find it if needed."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.select_dropdown_option(
-            element=cast(str, element),
-            option=cast(str, option),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Sleep")
     @fallback_params
+    @_forwards("action_keyword")
     def sleep(self, duration: fallback_str) -> None:
         """Sleep for a specified duration."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.sleep(cast(str, duration))
 
     @keyword("Execute Script")
     @fallback_params
+    @_forwards("action_keyword")
     def execute_script(
         self,
         script_or_json: fallback_str,
@@ -1382,66 +1204,47 @@ class Optics:
         :param event_name: Optional event name for tracking.
         :return: The result of the script execution.
         """
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.execute_script(
-            script_or_json=cast(str, script_or_json),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Execute Main Script")
+    @_forwards("action_keyword")
     def execute_main_script(self, script: str) -> Any:
         """Run JavaScript in the main process of an Electron app; ``electron`` is in scope."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.execute_main_script(script=script)
 
     @keyword("Upload File")
     @fallback_params
+    @_forwards("action_keyword")
     def upload_file(
         self, element: fallback_str, paths: str, index: fallback_str = "0", event_name: Optional[fallback_str] = None
     ) -> None:
         """Give files, split by ``|``, to a file field or to the file chooser an element opens."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.upload_file(
-            element=cast(str, element), paths=paths, index=cast(str, index), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Handle Dialogs")
+    @_forwards("action_keyword")
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """Accept or dismiss the dialogs that come next; ``text`` answers a prompt."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.handle_dialogs(answer=answer, text=text)
 
     @keyword("Get Dialog Message")
+    @_forwards("action_keyword")
     def get_dialog_message(self) -> Optional[str]:
         """Get the message of the last dialog that came."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_dialog_message()
 
     @keyword("Wait For Download")
+    @_forwards("action_keyword")
     def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30") -> str:
         """Wait for a download, save it in the execution output's downloads folder and return its path."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout)
 
     @keyword("Wait For Response")
+    @_forwards("action_keyword")
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
     ) -> dict[str, Any]:
         """Wait for the response to a request the page started after the last action, check its body and return it."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.wait_for_response(url, method, status, path, condition, timeout)
 
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
+    @_forwards("verifier")
     def validate_element(
         self,
         element: fallback_str,
@@ -1450,17 +1253,11 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Validate an element's presence."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        self.verifier.validate_element(
-            element=cast(str, element),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Assert Presence")
+    @renamed_params(timeout_str="timeout")
     @fallback_params
+    @_forwards("verifier")
     def assert_presence(
         self,
         elements: fallback_str,
@@ -1470,18 +1267,110 @@ class Optics:
         fail: bool | str = True,
     ) -> bool:
         """Assert the presence of elements; with ``fail`` false, return False instead of raising."""
-        if not self.verifier:
+
+    @keyword("Assert Sound")
+    @fallback_params
+    def assert_sound(
+        self,
+        sound: fallback_str,
+        threshold: fallback_str = "0.6",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
+    ) -> float:
+        """Assert that the device played the known sound since the last action; returns the score."""
+        if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_presence(
-            elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-            fail=fail,
-        )
+        return self.audio_keyword.assert_sound(*(cast(str, value) for value in (sound, threshold, timeout, last, source)))
+
+    @keyword("Assert Silence")
+    @fallback_params
+    def assert_silence(self, duration: fallback_str = "2", timeout: fallback_str = "15", source: fallback_str = "") -> None:
+        """Assert that the device becomes silent, and stays silent, after this step starts."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_silence(cast(str, duration), cast(str, timeout), cast(str, source))
+
+    @keyword("Speak")
+    @fallback_params
+    def speak(self, speech: fallback_str, source: fallback_str = "") -> None:
+        """Say words to the device, or play a WAV file of the project into it."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.speak(cast(str, speech), cast(str, source))
+
+    @keyword("Start Assistant")
+    def start_assistant(self) -> None:
+        """Start the device's voice assistant with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.start_assistant()
+
+    @keyword("Dial")
+    @fallback_params
+    def dial(self, number: fallback_str) -> None:
+        """Start a call from the device with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.dial(cast(str, number))
+
+    @keyword("Answer Call")
+    def answer_call(self) -> None:
+        """Answer the call that rings on the device."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.answer_call()
+
+    @keyword("End Call")
+    def end_call(self) -> None:
+        """End the device's call, or refuse the one that rings."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.end_call()
+
+    @keyword("Send Tones")
+    @fallback_params
+    def send_tones(self, digits: fallback_str) -> None:
+        """Press keypad keys in the device's call."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.send_tones(cast(str, digits))
+
+    @keyword("Assert Speech")
+    @fallback_params
+    def assert_speech(
+        self,
+        phrases: fallback_str,
+        rule: fallback_str = "all",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
+    ) -> str:
+        """Assert that the device said the phrases since the last action; returns what it said."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source)))
+
+    @keyword("Assert Speech Means")
+    @fallback_params
+    def assert_speech_means(self, statement: fallback_str, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> None:
+        """Assert that an LLM judges the statement true of what the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_speech_means(*(cast(str, value) for value in (statement, timeout, last, source)))
+
+    @keyword("Get Speech")
+    @fallback_params
+    def get_speech(self, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> str:
+        """Get the words that the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.get_speech(cast(str, timeout), cast(str, last), cast(str, source))
 
     @keyword("Assert Visibility")
+    @renamed_params(timeout_str="timeout")
     @fallback_params
+    @_forwards("verifier")
     def assert_visibility(
         self,
         elements: fallback_str,
@@ -1491,18 +1380,10 @@ class Optics:
         fail: bool | str = True,
     ) -> bool:
         """Assert that elements are rendered on screen now; with ``fail`` false, return False instead of raising."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_visibility(
-            elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-            fail=fail,
-        )
 
     @keyword("Validate Screen")
     @fallback_params
+    @_forwards("verifier")
     def validate_screen(
         self,
         elements: fallback_str,
@@ -1511,17 +1392,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> bool:
         """Validate a screen by checking element presence."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.validate_screen(
-            elements=cast(str, elements),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Assert Equality")
     @fallback_params
+    @_forwards("verifier")
     def assert_equality(
         self,
         output: fallback_str,
@@ -1529,13 +1403,6 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> bool:
         """Compare two values (or ${variable} references) for equality."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_equality(
-            output=cast(str, output),
-            expression=cast(str, expression),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Is Element")
     @fallback_params
@@ -1558,6 +1425,7 @@ class Optics:
 
     @keyword("Assert Text")
     @fallback_params
+    @_forwards("verifier")
     def assert_text(
         self,
         element: fallback_str,
@@ -1566,16 +1434,9 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Fail unless the element's text, or a field's value, equals the expected text within the timeout."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        self.verifier.assert_text(
-            element=cast(str, element),
-            expected=cast(str, expected),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Get Interactive Elements")
+    @_forwards("verifier")
     def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
@@ -1593,48 +1454,37 @@ class Optics:
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.
             Implemented for the Appium, Appium web and Playwright page sources.
         """
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.get_interactive_elements(filter_config, compact=compact)
 
     @keyword("Capture Screenshot")
+    @_forwards("verifier")
     def capture_screenshot(self, event_name: Optional[str] = None):
         """Capture a screenshot of the current screen."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_screenshot(event_name=event_name)
 
     @keyword("Capture Pagesource")
+    @_forwards("verifier")
     def capture_pagesource(self, event_name: Optional[str] = None) -> dict:
         """Capture the page source and timestamp of the current screen."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_pagesource(event_name=event_name)
 
     @keyword("Get Screen Elements")
+    @_forwards("verifier")
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.get_screen_elements()
 
     @keyword("Invoke API")
+    @renamed_params(api="api_identifier")
     @fallback_params
-    def invoke_api(self, api: fallback_str) -> Any:
+    @_forwards("flow_control")
+    def invoke_api(self, api_identifier: fallback_str) -> Any:
         """Invoke a REST API endpoint."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.invoke_api(cast(str, api))
 
     @keyword("Read Data")
+    @renamed_params(element="input_element", file_path="source")
     @fallback_params
+    @_forwards("flow_control")
     def read_data(
-        self, element: str, source: fallback_str, query: fallback_str = ""
+        self, input_element: str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
-        """Read data from a specified source; ``element`` names where it is stored, so a held ``${name}`` stays as written."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(element, cast(str, source), cast(str, query))
+        """Read data from a specified source; ``input_element`` names where it is stored, so a held ``${name}`` stays as written."""
 
     @keyword("Run Loop")
     def run_loop(self, target: str, *args: str) -> Any:
@@ -1651,40 +1501,38 @@ class Optics:
         return self.flow_control.condition(*args)
 
     @keyword("Wait For Devices")
+    @_forwards("flow_control")
     def wait_for_devices(self, point: str, timeout: str = "60") -> None:
         """Wait until every device of a pool run reaches this point."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        self.flow_control.wait_for_devices(point, timeout)
 
     @keyword("Check Across Devices")
+    @_forwards("flow_control")
     def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
         """Check a value from every device of a pool run against one rule."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.check_across_devices(value, rule, timeout)
 
     @keyword("Evaluate")
+    @_forwards("flow_control")
     def evaluate(self, param1: str, param2: str) -> Any:
         """Evaluate an expression and store the result in session elements."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.evaluate(param1, param2)
 
     @keyword("Date Evaluate")
+    @_forwards("flow_control")
     def date_evaluate(
         self, param1: str, param2: str, param3: str, param4: str = "%d %B"
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.date_evaluate(param1, param2, param3, param4)
+
+    def _finish_run_artifacts(self, failed: bool) -> None:
+        if self._artifact_finalizers:
+            finalizers, self._artifact_finalizers = self._artifact_finalizers, []
+            self.run_artifact_paths = Session.finish_run_artifacts_sync(finalizers, failed)
 
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
         if self.session_id:
             try:
+                self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
                 self._targets = {}
@@ -1704,8 +1552,11 @@ class Optics:
         exc_value: Optional[Exception],
         traceback: Optional[object],
     ) -> None:
-        """Clean up on context exit."""
-        self.quit()
+        """Retain opted-in artifacts on failure and clean up the session."""
+        try:
+            self._finish_run_artifacts(failed=exc_type is not None)
+        finally:
+            self.quit()
 
 
 class OpticsDevice(Optics):

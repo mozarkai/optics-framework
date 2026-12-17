@@ -118,6 +118,21 @@ def test_apis_error_definitions_and_popup_rules_added_after_setup_reach_every_ph
         ["GEN"], [[], ["RATE"]], ["4711", "4711"], {"PH1": [], "PH2": [("tap", [(300, 350)])]})
 
 
+@pytest.mark.parametrize("definitions", [
+    pytest.param({"RATE": {"match_string": "rate us"}}, id="one definition"),
+    pytest.param({"RATE": [{"match_string": "not shown"}, {"match_string": "rate us"}]}, id="a list of definitions"),
+])
+def test_a_script_finds_an_error_by_any_definition_of_its_code(servers, definitions):
+    servers["PH1"].page = RATE_US
+    optics = Optics(PHONES)
+    try:
+        optics.add_error_definitions(definitions)
+        found = [(entry["error_code"], entry["match_string"]) for entry in optics.device("PH1").capture_and_detect()]
+    finally:
+        optics.quit()
+    assert found == [("RATE", "rate us")]
+
+
 @pytest.mark.parametrize("refused, sources, error, sessions", [
     ("PH2", [], "Device PH2 did not connect", {"PH1": ["new_session", "quit"], "PH2": ["new_session"]}),
     (None, [{"no_such_source": {"enabled": True}}], "no_such_source",

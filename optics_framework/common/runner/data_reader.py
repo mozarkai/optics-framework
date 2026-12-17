@@ -1,24 +1,25 @@
 import csv
 import json
+import os
 import yaml
 import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
-from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optional, Dict, Set, List, Tuple
+from optics_framework.common import api_schema
+from optics_framework.common.config_handler import ANY_KEY, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
     ApiData,
-    ApiDefinition,
     DeviceStep,
-    ExpectedResultDefinition,
     PopupRule,
+    parse_api_data,
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
-from optics_framework.common.utils import STORE_AS_PATTERN, unescape_csv_value
+from optics_framework.common.utils import STORE_AS_PATTERN, parse_json, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -244,26 +245,13 @@ class DataReader(ABC):
 
     @abstractmethod
     def read_file(self, file_path: str) -> list | dict:
-        """
-        Read a file and return its contents as a list of dictionaries (CSV) or a dictionary (YAML).
-
-        :param file_path: Path to the file.
-        :type file_path: str
-        :return: A list of dictionaries (CSV) or a dictionary (YAML) representing the file contents.
-        :rtype: Union[list, dict]
-        """
+        """Read a file and return its contents as a list of dictionaries (CSV) or a dictionary (YAML)."""
         pass
 
     @abstractmethod
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a file containing test cases and return a dictionary mapping
+        """Read a file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         pass
 
@@ -271,39 +259,24 @@ class DataReader(ABC):
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> dict:
-        """
-        Read a file containing module information and return a dictionary mapping
+        """Read a file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
 
-        :param file_path: Path to the file.
-        :type file_path: str
-        :param module_names: Every module name in the project, for a reader that has to tell a
-            module reference from a keyword. A suite is split across files, so a name defined
-            in one file may be referenced from another.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
+        ``module_names`` is every module name in the project, for readers that must tell
+        a module reference from a keyword when a suite is split across files.
         """
         pass
 
     def read_module_names(self, file_path: str) -> Set[str]:
         """The module names a file defines, so a caller can gather the project-wide set before
         any step is parsed. The names are the dictionary's keys, which no step parsing affects.
-
-        :param file_path: Path to the file.
-        :return: The module names defined in that file.
         """
         return set(self.read_modules(file_path))
 
     @abstractmethod
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a file containing element information and return a dictionary mapping
+        """Read a file containing element information and return a dictionary mapping
         element names to their corresponding element IDs.
-
-        :param file_path: Path to the file, or None if elements are not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are element IDs.
-        :rtype: dict
         """
         pass
 
@@ -350,31 +323,178 @@ def named_entries(section: object) -> list[tuple[str, object]]:
     return [entry for item in items if isinstance(item, dict) for entry in item.items()]
 
 
-# The project sections a YAML file can hold, by the key's words in lower case.
-_YAML_SECTIONS = {"test cases": "test_cases", "testcases": "test_cases", "modules": "modules", "elements": "elements"}
+SectionKind = Literal["test_cases", "modules", "elements", "api"]
+
+# The keys a project YAML names each section by, as words in lower case. The file classifier and every
+# reader take them from here, so a file is never sorted under a section whose reader skips it.
+SECTION_KEYS: dict[SectionKind, frozenset[str]] = {
+    "test_cases": frozenset({"test cases", "testcases"}),
+    "modules": frozenset({"modules"}),
+    "elements": frozenset({"elements"}),
+    "api": frozenset({"api", "apis"}),
+}
 
 
-def yaml_section_name(key: object) -> Optional[str]:
-    """The section a YAML key names (``test_cases``, ``modules`` or ``elements``), or None.
+def yaml_section_name(key: object) -> Optional[SectionKind]:
+    """The section a YAML key names (``test_cases``, ``modules``, ``elements`` or ``api``), or None.
 
     Case is ignored and ``_`` or ``-`` reads as a space, so ``Test Cases``, ``test_cases``
     and ``TEST-CASES`` all name the test cases. ``find_files`` sorts files with this and the
     reader reads with it, so a file is never sorted by one key and read by another.
     """
-    words = str(key).replace("_", " ").replace("-", " ").split()
-    return _YAML_SECTIONS.get(" ".join(words).casefold())
+    words = " ".join(str(key).replace("_", " ").replace("-", " ").split()).casefold()
+    return next((section for section, spellings in SECTION_KEYS.items() if words in spellings), None)
 
 
-def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
-    """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
+def _yaml_section_values(data: object, section: SectionKind) -> list[Any]:
+    """What a YAML file holds under every key that names ``section``, in file order."""
     if not isinstance(data, dict):
         return []
-    return [
-        entry
-        for key, value in data.items()
-        if yaml_section_name(key) == section
-        for entry in named_entries(value)
-    ]
+    return [value for key, value in data.items() if yaml_section_name(key) == section]
+
+
+def yaml_section(data: object, section: SectionKind, file_path: str) -> list[tuple[str, object]]:
+    """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
+    return _named_once([entry for value in _yaml_section_values(data, section) for entry in named_entries(value)], section, file_path)
+
+
+def _shaped(kind: SectionKind, value: object) -> bool:
+    """Whether a value under a section's key holds that section: a mapping, no value, or for named entries a list
+    with a mapping in it (the reader skips the other items)."""
+    if value is None or isinstance(value, dict):
+        return True
+    return kind != "api" and isinstance(value, list) and (not value or any(isinstance(item, dict) for item in value))
+
+
+_API_SECTION_KEYS = frozenset({"collections", "global_defaults"})
+
+
+def yaml_section_kinds(data: object) -> set[SectionKind]:
+    """The sections a project YAML holds, each in its own shape.
+
+    A data file beside the project may use one of these words as a key (``elements: [Hydrogen, Helium]``), so a key
+    counts only when it holds a mapping, or for named entries a list with a mapping in it; API definitions are always
+    a mapping. A key with no value still counts, so its reader reports the empty section as before. An api key that
+    holds anything beside top-level ``collections:`` or ``global_defaults:`` counts too, as ``api_data_from`` reads that
+    document whole.
+    """
+    if not isinstance(data, dict):
+        return set()
+    kinds = {kind for key, value in data.items() if (kind := yaml_section_name(key)) and _shaped(kind, value)}
+    if _API_SECTION_KEYS & data.keys() and any(yaml_section_name(key) == "api" for key in data):
+        kinds.add("api")
+    return kinds
+
+
+_NOT_API_DEFINITIONS = "API definitions must be a mapping, with collections: and optionally global_defaults:"
+
+
+def api_data_from(data: object, source: str = "api_data", hint: Optional[str] = None) -> ApiData:
+    """The API definitions a document holds at its top level and under its api keys, as one ``ApiData``; an invalid or
+    inconsistent one raises E0501 naming ``source`` and what is wrong (``parse_api_data``).
+
+    Top-level ``collections:`` and ``global_defaults:`` come first, then every api key holding a mapping, in file
+    order. Beside top-level definitions an api key holds definitions only if its mapping holds one of them too; any
+    other api key there is data, as discovery reads it (``apis: [users]`` beside ``collections:``, or an ``api:`` with
+    no value above unindented definitions). An api key holding no mapping in a document with neither top-level key is
+    refused. Every document, from a project file, ``optics serve`` or ``Optics.add_api``, goes through
+    ``merge_api_parts``, so a global header one part writes in two cases is refused, or kept in one spelling, there
+    too.
+    """
+    with api_schema.one_deadline():
+        return _api_data_from(data, source, hint)
+
+
+def _api_data_from(data: object, source: str, hint: Optional[str]) -> ApiData:
+    def refused(message: str) -> OpticsError:
+        return OpticsError(Code.E0501, message=f"{source}: {message}", hint=hint)
+
+    if not isinstance(data, dict):
+        raise refused(_NOT_API_DEFINITIONS)
+    top_level = {key: value for key, value in data.items() if key in _API_SECTION_KEYS}
+    sections = {key: value for key, value in data.items() if yaml_section_name(key) == "api"}
+    defining = {
+        key: value for key, value in sections.items()
+        if isinstance(value, dict) and (_API_SECTION_KEYS & value.keys() or not top_level)
+    }
+    if sections and not top_level and not defining:
+        raise refused(_NOT_API_DEFINITIONS)
+    parts = [("the top level", top_level)] if top_level else []
+    parts += [(f"'{key}:'", value) for key, value in defining.items()]
+    return merge_api_parts(((where, parse_api_data(value, source, hint)) for where, value in parts), refused)
+
+
+def merge_api_parts(parts: Iterable[tuple[str, ApiData]], refuse: Callable[[str], Exception]) -> ApiData:
+    """The API definitions of ``parts``, each named by where it is written, as one ``ApiData``.
+
+    A collection may be split across parts: each adds its APIs and global headers. What a run sends must not depend
+    on the order the parts are read in, so ``refuse`` stops the merge, naming where each is written, at an API defined
+    twice or a collection given two base URLs or two values of one global header (its name compared without case, as
+    HTTP does, so one part can write it twice). A global header keeps the first spelling of its name, so a request's
+    own header replaces it whatever case either is written in. What no request reads (a collection's display name,
+    ``global_defaults`` keys) takes the later part's value.
+    """
+    merged = ApiData()
+    first: dict[tuple[str, ...], tuple[str, object]] = {}
+    for where, part in parts:
+        _refuse_what_differs(first, where, part, refuse)
+        _add_part(merged, part)
+    return merged
+
+
+def _refuse_what_differs(
+    first: dict[tuple[str, ...], tuple[str, object]], where: str, part: ApiData, refuse: Callable[[str], Exception],
+) -> None:
+    """Record where ``part`` first sends each thing, and raise ``refuse`` at one an earlier part sends otherwise."""
+    for sent in _sent_facts(part):
+        if sent.key not in first:
+            first[sent.key] = (where, sent.value)
+            continue
+        earlier, value = first[sent.key]
+        if sent.defined_once or value != sent.value:
+            places = f"twice in {where}" if earlier == where else f"in {earlier} and {where}"
+            raise refuse(f"{sent.conflict} {places}. {sent.fix}")
+
+
+def _add_part(merged: ApiData, part: ApiData) -> None:
+    merged.global_defaults.update(part.global_defaults)
+    for name, collection in part.collections.items():
+        if name not in merged.collections:
+            merged.collections[name] = collection.model_copy(update={"global_headers": {}, "apis": {}})
+        into = merged.collections[name]
+        into.name = collection.name
+        spelled = {header.casefold() for header in into.global_headers}
+        for header, value in collection.global_headers.items():
+            if header.casefold() not in spelled:
+                into.global_headers[header] = value
+                spelled.add(header.casefold())
+        into.apis.update(collection.apis)
+
+
+class _Sent(NamedTuple):
+    """One thing ``Invoke API`` sends from a part, with what two values of it are and how to fix that."""
+    key: tuple[str, ...]
+    value: object
+    conflict: str
+    fix: str
+    # An API defined twice is refused even word for word, as a test case defined twice is.
+    defined_once: bool = False
+
+
+def _sent_facts(part: ApiData) -> Iterator[_Sent]:
+    for name, collection in part.collections.items():
+        yield _Sent(
+            ("base_url", name), collection.base_url, f"API collection '{name}' has a different base_url",
+            "Give it one base_url, or give the collections different names.",
+        )
+        for header, value in collection.global_headers.items():
+            yield _Sent(
+                ("header", name, header.casefold()), value,
+                f"API collection '{name}' sets global header '{header}' to different values",
+                "Set it once: a header's name is the same in any case.",
+            )
+        for api in collection.apis:
+            yield _Sent(("api", name, api), None, f"API '{name}.{api}' is defined", "Keep one, or rename one.", defined_once=True)
 
 
 def yaml_items(written: object) -> list:
@@ -383,9 +503,33 @@ def yaml_items(written: object) -> list:
     return [item for item in items if item is not None] if isinstance(items, list) else []
 
 
-def yaml_steps(written: object) -> list[str]:
-    """A YAML module's steps, written as a list or as one string; empty items are dropped."""
-    return [step for item in yaml_items(written) if (step := str(item).strip())]
+_QUOTE_THE_STEP = "Put the whole step in quotes, for example - \"Assert Text ${total} Total: 5\"."
+
+
+def yaml_steps(written: object, where: str) -> list[str]:
+    """A YAML module's steps, written as a list or as one string; empty items are dropped.
+
+    A step that YAML read as a mapping or a list (an unquoted ``": "``, ``[`` or ``{``) is refused:
+    its text cannot be rebuilt, and running or dropping it would pass the module without that step.
+    """
+    if isinstance(written, dict):
+        raise OpticsError(
+            Code.E0503,
+            message=f"{where} is written as {written!r}, which YAML reads as a mapping, not as its steps.",
+            hint=_QUOTE_THE_STEP,
+        )
+    steps = []
+    for item in yaml_items(written):
+        if isinstance(item, (dict, list)):
+            shape = "mapping" if isinstance(item, dict) else "list"
+            raise OpticsError(
+                Code.E0503,
+                message=f"{where} has the step {item!r}, which YAML reads as a {shape}, not as one step.",
+                hint=_QUOTE_THE_STEP,
+            )
+        if step := str(item).strip():
+            steps.append(step)
+    return steps
 
 
 def modules_from_rows(rows: list) -> dict:
@@ -466,26 +610,13 @@ class CSVDataReader(DataReader):
     """Concrete implementation of DataReader for CSV files."""
 
     def read_file(self, file_path: str) -> list:
-        """
-        Read a CSV file and return its contents as a list of dictionaries.
-
-        :param file_path: Path to the CSV file.
-        :type file_path: str
-        :return: A list of dictionaries representing the CSV rows.
-        :rtype: list
-        """
+        """Read a CSV file and return its contents as a list of dictionaries."""
         with open(file_path, "r", encoding="utf-8-sig") as f:
             return csv_rows(f)
 
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a CSV file containing test cases and return a dictionary mapping
+        """Read a CSV file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the test_cases CSV file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         test_cases: dict = {}
         for row in self.read_file(file_path):
@@ -499,16 +630,11 @@ class CSVDataReader(DataReader):
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> dict:
-        """
-        Read a CSV file containing module information and return a dictionary mapping
+        """Read a CSV file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
 
-        :param file_path: Path to the modules CSV file.
-        :type file_path: str
-        :param module_names: Unused — a CSV keeps each param in its own column, so the keyword
-            name never has to be told from a module reference.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
+        ``module_names`` is unused because a CSV keeps each param in its own column, so
+        the keyword name never has to be told from a module reference.
         """
         return modules_from_rows(self.read_file(file_path))
 
@@ -522,14 +648,8 @@ class CSVDataReader(DataReader):
         }
 
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a CSV file containing element information and return a dictionary mapping
+        """Read a CSV file containing element information and return a dictionary mapping
         element names to a list of their corresponding element IDs (for fallback support).
-
-        :param file_path: Path to the elements CSV file, or None if not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are lists of element IDs.
-        :rtype: Dict[str, List[str]]
         """
         if not file_path:
             return {}
@@ -539,19 +659,20 @@ class CSVDataReader(DataReader):
         """Read error_code, match_string, description, severity columns from a CSV file.
 
         ``match_string`` is matched as a case-insensitive substring against
-        on-screen text (not a regex).
+        on-screen text (not a regex). Each row is one definition, so rows that
+        share a code give that code several match strings.
         """
-        result = {}
+        result: dict[str, list[dict[str, str]]] = {}
         rows = self.read_file(file_path)
         for row in rows:
             code = row.get("error_code", "").strip()
             match_string = row.get("match_string", "").strip()
             if code and match_string:
-                result[code] = {
+                result.setdefault(code, []).append({
                     "match_string": match_string,
                     "description": row.get("description", "").strip(),
                     "severity": row.get("severity", "").strip(),
-                }
+                })
         return result
 
 
@@ -573,18 +694,25 @@ def _test_case_step(step: Any, where: str) -> str:
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
+# An API file's header maps, with and without its top-level ``api`` key.
+_API_HEADER_PATHS = frozenset(
+    prefix + path
+    for prefix in ((), ("api",))
+    for path in (("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
+)
+
+
+def load_api_yaml(path: str) -> Any:
+    """An API file's content. A header is text, so its headers keep the text written where YAML would read a number,
+    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1."""
+    return load_project_yaml(path, _API_HEADER_PATHS)
+
+
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
     def read_file(self, file_path: str) -> dict:
-        """
-        Read a YAML file and return its contents as a dictionary.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :return: A dictionary representing the YAML content.
-        :rtype: dict
-        """
+        """Read a YAML file and return its contents as a dictionary."""
         try:
             return load_project_yaml(file_path) or {}
         except yaml.YAMLError as e:
@@ -592,17 +720,11 @@ class YAMLDataReader(DataReader):
             return {}
 
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a YAML file containing test cases and return a dictionary mapping
+        """Read a YAML file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         test_cases = {}
-        for name, written in yaml_section(self.read_file(file_path), "test_cases"):
+        for name, written in yaml_section(self.read_file(file_path), "test_cases", file_path):
             name = str(name).strip()
             named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in yaml_items(written))
             steps = [step for step in named if step]
@@ -611,70 +733,61 @@ class YAMLDataReader(DataReader):
         return test_cases
 
     def _process_module_steps(
-        self, steps: List[str], module_names: Optional[Set[str]] = None
+        self, steps: List[str], module_names: Optional[Set[str]] = None, *, where: str
     ) -> List[Tuple[str, List[str]]]:
-        """
-        Process a list of module steps into a list of (keyword, params) tuples.
-
-        :param steps: List of step strings.
-        :param module_names: Names defined in the same file, passed through to the step parser.
-        :return: List of (keyword, params) tuples.
-        """
+        """Process a list of module steps into a list of (keyword, params) tuples."""
         module_steps = []
         for step in steps:
             keyword, params = parse_module_step(step, module_names)
-            if keyword:
-                module_steps.append((keyword, params))
+            if not keyword:
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"{where} has the step {step!r}, which names no keyword or module before its first ${{...}}.",
+                    hint="Start the step with its keyword, for example - Evaluate ${total} 1 + 1.",
+                )
+            module_steps.append((keyword, params))
         return module_steps
 
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> Dict[str, List[Tuple[str, List[str]]]]:
-        """
-        Read a YAML file containing module information and return a dictionary mapping
+        """Read a YAML file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
 
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :param module_names: Every module name in the project. Without it only this file's own
-            names are known, and a step referencing a keyword-shaped module defined in another
-            file — ``Sleep Well`` — would be read as the keyword ``Sleep``.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
+        ``module_names`` should hold every module name in the project; without it only
+        this file's own names are known, and a step referencing a keyword-shaped module
+        defined in another file (e.g., ``Sleep Well``) would be read as the keyword
+        ``Sleep``.
         """
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
         modules = {}
         for name, written in entries:
-            name, steps = str(name).strip(), yaml_steps(written)
+            name = str(name).strip()
+            where = f"{file_path}: module '{name}'"
+            steps = yaml_steps(written, where)
             if not name or not steps:
                 internal_logger.warning(f"Warning: Module '{name}' is empty or invalid")
                 continue
-            modules[name] = self._process_module_steps(steps, known_modules)
+            modules[name] = self._process_module_steps(steps, known_modules, where=where)
         return modules
 
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a YAML file containing element information and return a dictionary mapping
+        """Read a YAML file containing element information and return a dictionary mapping
         element names to a list of their corresponding element IDs (for fallback support).
-
-        :param file_path: Path to the YAML file, or None if not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are lists of element IDs.
-        :rtype: Dict[str, List[str]]
         """
         if not file_path:
             return {}
         elements = {}
-        for name, value in yaml_section(self.read_file(file_path), "elements"):
+        for name, value in yaml_section(self.read_file(file_path), "elements", file_path):
             name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
@@ -687,89 +800,20 @@ class YAMLDataReader(DataReader):
                 elements[name] = values
         return elements
 
-    def read_api_data(self, file_path: str, existing_api_data: Optional[ApiData] = None) -> ApiData:
-        """
-        Reads a YAML file containing API definitions and merges it with existing ApiData.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :param existing_api_data: Optional existing ApiData object to merge into.
-        :type existing_api_data: Optional[ApiData]
-        :return: An ApiData object representing the merged API definitions.
-        :rtype: ApiData
-        """
-        data = self.read_file(file_path)
-        api_data_content = data.get("api", data)
+    def read_api_data(self, file_path: str) -> ApiData:
+        """The API definitions of one YAML file (``api_data_from``); one without valid, consistent ones raises E0501."""
         try:
-            new_api_data = ApiData(**api_data_content)
-            internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
-            )
-            if existing_api_data:
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                self._merge_global_defaults(existing_api_data, new_api_data)
-                self._merge_collections(existing_api_data, new_api_data)
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                return existing_api_data
-            return new_api_data
-        except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
-            raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
-
-    def _merge_global_defaults(
-        self, existing_api_data: ApiData, new_api_data: ApiData
-    ) -> None:
-        if new_api_data.global_defaults:
-            if not isinstance(existing_api_data.global_defaults, dict):
-                existing_api_data.global_defaults = {}
-            existing_api_data.global_defaults.update(new_api_data.global_defaults)
-
-    def _merge_collections(
-        self, existing_api_data: ApiData, new_api_data: ApiData
-    ) -> None:
-        for collection_name, new_collection_obj in new_api_data.collections.items():
-            if collection_name in existing_api_data.collections:
-                existing_collection_obj = existing_api_data.collections[collection_name]
-                self._merge_collection(existing_collection_obj, new_collection_obj)
-            else:
-                existing_api_data.collections[collection_name] = new_collection_obj
-
-    def _merge_collection(self, existing_collection_obj, new_collection_obj) -> None:
-        existing_collection_obj.global_headers.update(new_collection_obj.global_headers)
-        for api_name, new_api_def in cast(
-            Dict[str, ApiDefinition], new_collection_obj.apis
-        ).items():
-            if api_name in existing_collection_obj.apis:
-                self._merge_api_def(existing_collection_obj.apis[api_name], new_api_def)
-            else:
-                existing_collection_obj.apis[api_name] = new_api_def
-
-    def _merge_api_def(
-        self, existing_api_def: ApiDefinition, new_api_def: ApiDefinition
-    ) -> None:
-        if new_api_def.expected_result and new_api_def.expected_result.extract:
-            if existing_api_def.expected_result is None:
-                existing_api_def.expected_result = ExpectedResultDefinition()
-            if existing_api_def.expected_result.extract is None:
-                existing_api_def.expected_result.extract = {}
-            existing_api_def.expected_result.extract.update(
-                new_api_def.expected_result.extract
-            )
+            data = load_api_yaml(file_path) or {}
+        except yaml.YAMLError as e:
+            internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
+            data = {}
+        api_data = api_data_from(data, file_path)
+        internal_logger.debug(f"YAMLDataReader: API collections read from {file_path}: {sorted(api_data.collections)}")
+        return api_data
 
 
 def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
-    """
-    Merge two dictionaries, logging warnings for duplicate keys.
-
-    :param dict1: First dictionary.
-    :param dict2: Second dictionary.
-    :param data_type: Type of data (e.g., 'test_cases', 'modules', 'elements') for logging.
-    :return: Merged dictionary.
-    """
+    """Merge two dictionaries, logging warnings tagged with ``data_type`` (e.g., ``'test_cases'``, ``'modules'``, ``'elements'``) for duplicate keys."""
     merged = dict1.copy()
     for key, value in dict2.items():
         if key in merged:
@@ -779,11 +823,39 @@ def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
     return merged
 
 
+def read_api_files(file_paths: Iterable[str], root: str) -> ApiData:
+    """The API definitions of the files, merged by ``merge_api_parts`` in path order, so the file system's listing
+    order changes nothing; a conflict raises E0503 naming the files relative to ``root``."""
+    reader = YAMLDataReader()
+    in_order = sorted(file_paths, key=lambda path: os.path.normpath(path).split(os.sep))
+    return merge_api_parts(
+        ((os.path.relpath(path, root), reader.read_api_data(path)) for path in in_order),
+        refuse=lambda message: OpticsError(Code.E0503, message=message, hint="Fix those API files, then re-run."),
+    )
+
+
 def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:
         with open(file_path, encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = parse_json(f.read(), file_path)
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)
+
+
+def _named_once(entries: list[tuple[str, object]], section: str, file_path: str) -> list[tuple[str, object]]:
+    """The entries, unless a name is written twice: a dict would keep only the last, and the first would never run."""
+    seen: set[str] = set()
+    for name, _ in entries:
+        name = str(name).strip()
+        if name in seen:
+            kind = section.removesuffix("s").replace("_", " ")
+            raise OpticsError(
+                Code.E0501,
+                message=f"{file_path}: {kind} '{name}' is written twice; only the last would be read.",
+                hint="Rename one, or merge them into one entry.",
+            )
+        if name:
+            seen.add(name)
+    return entries

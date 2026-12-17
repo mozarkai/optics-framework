@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "name": "Optics Chrome Bridge",
+  "version": "1.0.0",
+  "description": "Connects Optics Framework to your real Chrome tabs, profiles, and logins via local native messaging.",
+  "minimum_chrome_version": "125",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnZZQiuITtHM+tAJL+xxNDLlqOz6RLnGxVbHS3FWTo02niSQajeM6++072xT4HFJ2k48zJDL+r1Y9Rd8L7vYmdRIEjLyorGUbQLeiby0bTUTH1CiNedmL9GxVsBtG4xYM/RdoRGsOeAZBmwPeO6khD1ql+xaNgnVHzTOaYUX8AeubCOnxwmJf+Oq9+lCoZ8/z0AiCrVGsz05oxf+oWnjPyFoAeNa+5bJ86yku76ZkrI5qFZZVENlpIHA0DZ+srK2Z0pDdT+58d6jOV9Ua28n/StDWZKqyMOMD8w9WEwQlNZaJgg9YUFg93BerwklLA42RVXbuN+TiDk8MGFRnh2I+7QIDAQAB",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "permissions": [
+    "clipboardRead",
+    "clipboardWrite",
+    "debugger",
+    "identity",
+    "identity.email",
+    "nativeMessaging",
+    "offscreen",
+    "scripting",
+    "storage",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "runtime-worker.js"
+  },
+  "action": {
+    "default_title": "Optics Chrome Bridge",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "dialog-relay.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    }
+  ]
+}

@@ -1,13 +1,4 @@
-"""Beginner-facing onboarding output for the optics CLI.
-
-Everything a newcomer sees on their first runs lives here: the welcome banner,
-the first-run marker under ``~/.optics``, and the "now run:" block printed at
-the end of project creation. Engineer B's CLI commands call these directly —
-see ``quickstart.py`` for the guided flow that stitches them together.
-
-The marker path is computed inside each function (not at import time) so that
-tests can point ``HOME`` at a temporary directory.
-"""
+"""First-run onboarding banner, ``~/.optics/.onboarded`` marker, and post-init CLI guidance."""
 import json
 import os
 
@@ -23,19 +14,12 @@ _CMD_STYLE = "cyan bold"
 
 
 def _marker_path() -> str:
-    """Path of the first-run marker; resolved lazily so HOME is read at call
-    time (tests monkeypatch it)."""
+    """Path of ``~/.optics/.onboarded``, resolved lazily so tests can monkeypatch ``HOME``."""
     return os.path.join(optics_home(), ".onboarded")
 
 
 def is_first_run() -> bool:
-    """True until a readable, version-stamped marker object exists.
-
-    A missing marker means the user never onboarded; an unreadable, corrupt
-    or shape-mismatched one (permissions changed mid-flight, truncated write,
-    any parseable JSON that is not the object mark_onboarded writes) is
-    treated as a first run rather than locking the user out of guidance
-    forever."""
+    """True until a valid JSON-object marker exists; corrupt or unreadable markers fail open to first-run."""
     try:
         with open(_marker_path(), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -45,11 +29,7 @@ def is_first_run() -> bool:
 
 
 def mark_onboarded() -> None:
-    """Write the first-run marker as ``{"version": <optics version>}``.
-
-    Creates ``~/.optics/`` if needed. Best-effort by design: a read-only HOME
-    must never break an optics command, so every filesystem error is swallowed.
-    """
+    """Best-effort write of the version-stamped first-run marker, swallowing filesystem errors for read-only HOME."""
     try:
         os.makedirs(os.path.dirname(_marker_path()), exist_ok=True)
         with open(_marker_path(), "w", encoding="utf-8") as fh:
@@ -59,21 +39,12 @@ def mark_onboarded() -> None:
 
 
 def blank_line() -> None:
-    """Separate the next prompt from the previous answer in the scrollback.
-
-    The wizards ask questions back to back and rich renders each one flush
-    against the last typed line. Call this at the start of every prompt —
-    before the question's preamble, when it has one, so the whole block
-    stays together."""
+    """Print a blank line to separate consecutive rich wizard prompts."""
     _console.print()
 
 
 def welcome(first_run: bool = False) -> None:
-    """Print the welcome banner shown by ``optics quickstart``.
-
-    One line on what Optics is, then the golden path: ``optics quickstart``
-    first, with ``optics doctor`` and ``optics --help`` as companions. When
-    ``first_run`` is True a friendly greeting is prepended."""
+    """Print the welcome banner (with a greeting when ``first_run`` is True)."""
     body = Text()
     if first_run:
         body.append("👋 First time here? We'll walk you through it.\n\n")
@@ -91,11 +62,7 @@ def welcome(first_run: bool = False) -> None:
 
 
 def print_what_next(project_path: str) -> None:
-    """Print the closing panel shown once a first test run has passed.
-
-    Deliberately shorter than the full catalogue in ``print_next_steps``:
-    someone who has just watched one test go green needs a next move, not
-    every way to drive Optics."""
+    """Print the short closing panel shown after a passing first run."""
     body = Text()
     body.append("That was a real run — the same steps work everywhere else.\n\n")
     body.append("Keep building\n", style="bold")
@@ -113,11 +80,7 @@ def print_what_next(project_path: str) -> None:
 
 
 def print_next_steps(project_path: str, *, configured: bool = False) -> None:
-    """Print the "now run:" block pointing at the next CLI commands.
-
-    With ``configured=False`` (a scaffolded project whose config.yaml still
-    needs answers) the configure step comes first; once configured the user
-    goes straight to validating and running their tests."""
+    """Print next CLI steps, leading with ``optics configure`` when ``configured`` is False."""
     body = Text()
     if not configured:
         body.append("  optics configure", style=_CMD_STYLE)
