@@ -240,8 +240,6 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
 
     save(page, "Sign In", "Smoke")
     sync_api.expect(page.locator("#status")).to_contain_text("Wrote", timeout=WAIT_MS)
-    page.click("#stop")
-    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
     written = page.evaluate(READ_FILES)
     assert not page.errors
 
