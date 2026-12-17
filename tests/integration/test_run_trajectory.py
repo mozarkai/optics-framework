@@ -102,11 +102,20 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Enter Text", "#email", "zq9 closes")], [["enter_text"]]),
     ([("Press Element", "${fields}"), ("Enter Text Using Keyboard", "zq9 focused")], [["press_element"], ["enter_text_using_keyboard"]]),
     ([("Enter Text", "Obsolete field", "zq9 healed")], [["enter_text"]]),
+    ([("Enter Text", "#email", "zq9 raw ${missing}")], [[]]),
+    ([("Press Element", "Obsolete button", "zq9 chosen")], [["press_element"]]),
+    ([("Press Element", "Obsolete button", "zq9")], [["press_element"]]),
 ], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
         "as short as a pin", "as short as a pin in a loop",
-        "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field"])
+        "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field",
+        "named by the error of a step that never ran", "self-heal chose it itself", "self-heal chose one as short as a pin"])
 def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
-    model.replies = [{**HEAL, "keyword": "enter_text", "params": ["#password", "<value>"]}]
+    keyword, *_, value = steps[-1]
+    healed_by = ["#password", "<value>"]
+    if keyword == "Press Element":
+        # the step types nothing, so the value is the model's own, and the field shows it
+        steps, healed_by = [steps[-1][:2]], ["#email", value]
+    model.replies = [{**HEAL, "keyword": "enter_text", "params": healed_by}]
     folder = _project(tmp_path, [])
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nfields,#password,#email\n")
     with (tmp_path / "modules.csv").open("w") as modules:
@@ -133,6 +142,7 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     assert atif_problems(document) == []
     assert [[call["function_name"] for call in step.get("tool_calls", [])] for step in document["steps"][2:-1]] == shown
     assert "zq9" not in text
+    assert ("${missing}" in text) == ("${missing}" in value)
 
 
 @pytest.mark.parametrize(("run", "config"), [

@@ -8,6 +8,7 @@ from typing import Any, Callable, Collection, Optional
 
 from optics_framework.common import trajectory, utils
 from optics_framework.common.agent_core import TYPED_VALUE_PARAMS, Focus, bind, typed_secret
+from optics_framework.common.ai_self_heal import VALUE_PLACEHOLDER
 from optics_framework.common.error import OpticsError
 from optics_framework.common.keyword_outcome import Call
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, SENSITIVE_PREFIX, internal_logger
@@ -16,6 +17,8 @@ from optics_framework.common.screen_snapshot import RefTable, Snapshot, render_r
 
 # a ``@:`` value, alone or as ``name=@:value``; the log masking stops at its first space
 _MARKED = re.compile(rf"(?:\w+=)?{SENSITIVE_PREFIX}(.+)", re.DOTALL)
+_NAMED = re.compile(r"\w+=")
+_INTO_ELEMENT = frozenset({"enter_text", "enter_number"})  # their first value is the field, not what is typed
 
 
 @dataclass
@@ -57,12 +60,16 @@ class RunTrajectory:
         self._left[run.device] = after
         where = f"{run.device}: " if run.device else ""
         lines = ["ok" if run.status == "PASS" else "FAIL"]
-        if run.reason:
-            lines.append(f"error: {run.reason}")
         if not run.calls:
             # its values never reached a field, so nothing can tell whether one of them is secret
+            refused = {value for value in _as_written(run.keyword.params) if utils.whole_var_name(value) is None}
+            self._short |= refused
+            if run.reason:
+                lines.append(f"error: {_hide(run.reason, refused)}")
             self._builder.agent(f"{where}{run.keyword.name}", [], "\n".join(lines), time.time(), deterministic=True)
             return
+        if run.reason:
+            lines.append(f"error: {run.reason}")
         if run.logged_error:
             lines.append(f"logged error: {run.logged_error}")
         lines += [f"stored {name}: {value}" for name, value in run.stored.items()]
@@ -74,7 +81,7 @@ class RunTrajectory:
         ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.method is not outer)]
         self._builder.agent(
             f"{where}{_hide(run.label, short)}", [(called, {"params": [_hide(str(p), short) for p in params]}) for called, params in ran],
-            _hide("\n".join(lines), short), time.time(), deterministic=True, heals=run.heals,
+            _hide("\n".join(lines), short), time.time(), deterministic=True, heals=[_hide_in_heal(heal, short) for heal in run.heals],
         )
 
     def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> set[str]:
@@ -86,7 +93,7 @@ class RunTrajectory:
         marked = (_MARKED.fullmatch(str(value)) for value in values)
         self._builder.typed_secrets.update(found.group(1) for found in marked if found)
 
-        unknown: set[str] = set()
+        unknown = {value for heal in run.heals for value in _typed_by(heal)}
         focus = self._focus.setdefault(run.device, Focus())
         named = None
         written_as = utils.whole_var_name(str(_written(method, params).get("element") or "")) or ""
@@ -126,9 +133,29 @@ class RunTrajectory:
         internal_logger.info("Trajectory written to %s", path)
 
 
+def _typed_by(heal: dict[str, Any]) -> set[str]:
+    """what self-heal typed on its own choice: its keywords are not among the calls of the step."""
+    typed: set[str] = set()
+    for call in chain.from_iterable(step.get("tool_calls", ()) for step in heal["steps"]):
+        name = call["function_name"]
+        if name in TYPED_VALUE_PARAMS:
+            typed |= _as_written(call["arguments"]["params"][1 if name in _INTO_ELEMENT else 0:])
+    return typed - {VALUE_PLACEHOLDER}
+
+
+def _as_written(params: Collection[Any]) -> set[str]:
+    """each value as the suite writes it and without its ``name=`` or ``@:``, the two ways an error can show it."""
+    written = {str(param) for param in params}
+    return (written | {utils.without_prefix(_NAMED.sub("", value, count=1), SENSITIVE_PREFIX) for value in written}) - {""}
+
+
+def _hide_in_heal(heal: dict[str, Any], values: Collection[str]) -> dict[str, Any]:
+    return {**heal, **{part: trajectory.each_text(heal[part], lambda text: _hide(text, values)) for part in ("steps", "extra")}}
+
+
 def _hide(text: str, values: Collection[str]) -> str:
     """``text`` with each of ``values`` masked where it stands alone, so that a typed 1 leaves the row e12 as it is."""
-    for value in values:
+    for value in sorted(values, key=len, reverse=True):
         text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", trajectory.MASK, text)
     return text
 

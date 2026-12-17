@@ -18,7 +18,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Sequence
 
 from optics_framework.common import safe_fs
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
@@ -141,12 +141,17 @@ def masked(value: Any, secrets: Collection[str] = ()) -> Any:
     """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole.
 
     ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into MASK."""
+    return each_text(value, lambda text: _masked_text(text, secrets))
+
+
+def each_text(value: Any, change: Callable[[str], str]) -> Any:
+    """``value`` with ``change`` applied to every text in it but ATIF's own fields."""
     if isinstance(value, str):
-        return _masked_text(value, secrets)
+        return change(value)
     if isinstance(value, dict):
-        return {key: item if key in _PROTOCOL else masked(item, secrets) for key, item in value.items()}
+        return {key: item if key in _PROTOCOL else each_text(item, change) for key, item in value.items()}
     if isinstance(value, list):
-        return [masked(item, secrets) for item in value]
+        return [each_text(item, change) for item in value]
     return value
 
 
