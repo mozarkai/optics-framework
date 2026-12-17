@@ -723,8 +723,13 @@ class Config(BaseModel):
 
     @property
     def capture_dir(self) -> Optional[str]:
-        """Where screenshots, page sources and other screen captures go; None when captures are off."""
-        return self.execution_output_path if self.save_captures and self.capture_policy != "off" else None
+        """Where screenshots go, unless screenshot saving is disabled."""
+        return self.evidence_dir if self.capture_policy != "off" else None
+
+    @property
+    def evidence_dir(self) -> Optional[str]:
+        """Where non-screenshot evidence goes, independent of screenshot policy."""
+        return self.execution_output_path if self.save_captures else None
 
     def get(self, key: str, default: Any = None) -> Any:
         """
