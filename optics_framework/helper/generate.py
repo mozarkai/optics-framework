@@ -932,7 +932,11 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
 
 def _read_elements(files: list[str]) -> dict:
     """The elements as the runner reads them, one name's locators from several files merged; one locator is a string."""
-    return {name: ids if len(ids) > 1 else ids[0] for name, ids in load_elements(files).elements.items()}
+    try:
+        elements = load_elements(files).elements
+    except OpticsError as error:
+        raise ValueError(f"Cannot generate: {error.message}") from error
+    return {name: ids if len(ids) > 1 else ids[0] for name, ids in elements.items()}
 
 
 def read_mixed_data(files: list[str], data_type: str) -> dict:
