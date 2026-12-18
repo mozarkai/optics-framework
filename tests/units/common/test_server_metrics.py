@@ -50,6 +50,16 @@ def _run(client, session_id: str, keyword: str, *params: str) -> int:
     return resp.status_code
 
 
+def test_first_choice_success_omits_fallback(client):
+    session_id = _start(client)
+    response = client.post(f"/v1/sessions/{session_id}/action", json={
+        "mode": "keyword", "keyword": "Get Text", "params": [["//*[@text='Welcome']", "//*[@text='Missing']"]],
+    })
+    client.delete(f"/v1/sessions/{session_id}/stop")
+    assert response.status_code == 200, response.text
+    assert "fallback" not in response.json()
+
+
 @needs_extra
 def test_metrics_show_sessions_keywords_and_how_elements_were_found(client):
     before = client.get("/metrics").text

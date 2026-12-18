@@ -266,7 +266,14 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
-    fallback: list[dict[str, Any]] | None = Field(default=None, exclude_if=lambda rows: rows is None)
+    fallback: list[dict[str, Any]] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unused_fallback(self, handler):
+        data = handler(self)
+        if self.fallback is None:
+            data.pop("fallback", None)
+        return data
 
 
 class TerminationResponse(BaseModel):
