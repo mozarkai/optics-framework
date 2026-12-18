@@ -23,7 +23,7 @@ def _visible(node) -> bool:
 
 
 class PlaywrightPopupScreen(BlankScreen):
-    """A Playwright DOM snapshot. Tap targets use the existing Playwright locator path."""
+    """A web page's DOM snapshot from ``READ_POPUP_DOM``. Each web driver taps through its own locate path."""
 
     platform = "web"
     visibility_marker = _VISIBLE
