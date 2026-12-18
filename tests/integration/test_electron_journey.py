@@ -3,6 +3,7 @@
 import pathlib
 import subprocess  # nosec
 import sys
+import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
@@ -172,3 +173,31 @@ def test_get_logs_reads_electron_main_output_alongside_renderer_logs(tmp_path):
         assert [(row["source"], row["message"]) for row in final_logs] == [("main", "final main message")]
     finally:
         sdk.quit()
+
+
+def test_a_main_script_after_the_app_exits_says_that_the_app_exited(tmp_path):
+    modules = [
+        "module_name,module_step,param_1,param_2",
+        "Open Notes,Launch App",
+        'Journey,Execute Main Script,"setTimeout(() => electron.app.exit(0), 100); return 1"',
+        "Journey,Sleep,1",
+        "Journey,Execute Main Script,1 + 1",
+        "Close Notes,Close And Terminate App",
+    ]
+    files = {
+        "config.yaml": CONFIG.format(app=FIXTURE),
+        "test_cases/test_cases.csv": TEST_CASES,
+        "modules/modules.csv": "\n".join(modules) + "\n",
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    assert run_project(str(tmp_path), use_printer=False) is False
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    broken = [kw for kw in report.iter("kw") if kw.get("name") == "Execute Main Script" and kw.get("status") != "PASS"]
+    assert [(kw.get("status"), kw.get("code")) for kw in broken] == [("ERROR", "E0106")]
+    assert "The Electron app has exited with code" in broken[0].get("message")
+    assert _running_fixture() == []
