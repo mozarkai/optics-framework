@@ -189,6 +189,14 @@ class TestGenerateTestFile:
             assert "IF    ${available}" in suite
             assert "RETURN" not in suite
 
+    def test_generated_pytest_reserves_nullcontext_module_name(self, csv_project):
+        _write(csv_project, "modules.csv", CSV_MODULES + "nullcontext,Sleep,1,\n")
+        _write(csv_project, "test_cases.csv", CSV_TEST_CASES + "Reserve Test,nullcontext\n")
+        generate_test_file(str(csv_project), framework="pytest")
+        suite = _generated_output(csv_project, "pytest")
+        assert "def nullcontext(" not in suite
+        assert "def nullcontext_2(" in suite
+
     @staticmethod
     def _run_generated(csv_project, framework, extension, *, legacy=False):
         generate_test_file(str(csv_project), framework=framework)

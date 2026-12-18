@@ -124,6 +124,27 @@ class TestRunAll:
         assert (execution.status, execution.code) == (ERROR, Code.E0706.value)
         assert "${card} passed on '//v1'" in execution.extra["locator_health"]
 
+    async def test_drain_events_and_shutdown_bounds_hanging_inline_subscriber(self, monkeypatch):
+        from optics_framework.common.events import Event
+        from optics_framework.common.execution import ExecutionEngine
+        from optics_framework.common.session_manager import SessionManager
+
+        seen, finished = [], []
+
+        class HangingSubscriber(EventSubscriber):
+            async def on_event(self, event):
+                seen.append(event.name)
+                await asyncio.Future()
+                finished.append(event.name)
+
+        monkeypatch.setenv("OPTICS_EVENT_DRAIN_TIMEOUT_S", "0.1")
+        engine = ExecutionEngine(SessionManager())
+        events = EventManager()
+        events.subscribe("hang", HangingSubscriber())
+        await events.event_queue.put(Event(entity_type=EntityType.EXECUTION, entity_id="s1", name="Execution", status=ERROR))
+        await engine._drain_events_and_shutdown(events)
+        assert (seen, finished, events.event_queue.empty()) == (["Execution"], [], True)
+
     async def test_every_locator_of_an_element_not_found(self):
         press = Locators(Code.X0201)
         runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},

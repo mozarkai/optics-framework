@@ -367,20 +367,27 @@ class ExecutionEngine:
         internal_logger.debug("Event queue size before drain: %d", event_manager.event_queue.qsize())
         loop = asyncio.get_event_loop()
         deadline = loop.time() + self._event_drain_timeout_s
+        timed_out = False
         while event_manager.event_queue.qsize() > 0:
-            if not event_manager.processor_active():
-                await event_manager.drain()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                timed_out = True
                 break
-            if loop.time() >= deadline:
-                internal_logger.warning(
-                    "Event drain timed out after %.2fs; proceeding with shutdown. "
-                    "Remaining events: %d",
-                    self._event_drain_timeout_s,
-                    event_manager.event_queue.qsize(),
-                )
+            if not event_manager.processor_active():
+                try:
+                    await asyncio.wait_for(event_manager.drain(), timeout=remaining)
+                except TimeoutError:
+                    timed_out = True
                 break
             internal_logger.debug("Waiting for %d events to process", event_manager.event_queue.qsize())
             await asyncio.sleep(0.1)
+        if timed_out:
+            internal_logger.warning(
+                "Event drain timed out after %.2fs; proceeding with shutdown. "
+                "Remaining events: %d",
+                self._event_drain_timeout_s,
+                event_manager.event_queue.qsize(),
+            )
         event_manager.shutdown()
 
     async def execute(self, params: ExecutionParams) -> Any:
