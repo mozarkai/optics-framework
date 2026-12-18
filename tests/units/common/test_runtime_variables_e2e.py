@@ -1,6 +1,7 @@
 import asyncio
 import xml.etree.ElementTree as ET  # nosec B405
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,12 +31,22 @@ SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com",
 
 
 class Device:
-    """Stands in for ActionKeyword and Verifier: answers from SCREEN and records what it was asked."""
+    """Stands in for ActionKeyword and Verifier: answers from SCREEN and records what it was asked.
+
+    Wait For Response is the keyword's own, with a driver that answers it at once.
+    """
+
+    wait_for_response = ActionKeyword.wait_for_response
 
     def __init__(self):
         self.calls = []
         self.heals = {}
         self._heals = HealRecord()
+        self.driver = SimpleNamespace(wait_for_response=self._response)
+
+    def _response(self, url, method, status, timeout):
+        self.calls.append(("wait_for_response", url, method, status, timeout))
+        return {"url": url, "method": method or "GET", "status": status or 200, "headers": {}, "body": {"items": [1]}}
 
     def get_text(self, element, index="0"):
         self.calls.append(("get_text", element))
@@ -423,6 +434,34 @@ def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, cap
     assert [kw.text for kw in report.iter("warning")] == warned
     assert [k.warning for m in checked["TC"].modules for k in m.keywords if k.warning] == warned
     assert device.calls == []
+
+
+@pytest.mark.parametrize("steps, failure", [
+    ([("Wait For Response", "/api/x", "status=999")], "'status' must be a number from 100 to 599, got '999'"),
+    ([("Wait For Response", "/api/x", "method=EVENT", "status=200")], "A server-sent event has no status; leave status out with method=EVENT"),
+    ([("Wait For Response", "/api/x", "condition=len($) > 0")], "condition needs a path: the JSONPath of the value it checks"),
+    ([("Wait For Response", "/api/x", "path=$.")], "'$.' is not a valid JSONPath"),
+    ([("Wait For Response", "/api/x", "path=$.items", "condition=len($) >")], "Invalid response condition 'len($) >'"),
+    ([("Wait For Response", "/api/x", "timeout=-5")], "'timeout' must be a number from 0 to 3600, got '-5'"),
+    ([("Wait For Response", "/api/x", "status=${bad_status}")], "'status' must be a number from 100 to 599, got '999'"),
+    ([("Wait For Response", "/api/x", "method=GET", "status=200", "path=$.items", "condition=len($) > 0", "timeout=5")], None),
+    ([("Wait For Response", "/api/x", "method=EVENT", "path=$.items")], None),
+    ([("Evaluate", "${code}", "200"), ("Wait For Response", "/api/x", "status=${code}")], None),
+    ([("Evaluate", "${items}", "'$.items'"), ("Wait For Response", "/api/x", "path=${items}", "condition=len($) > 0")], None),
+], ids=["a status no response has", "a status with method=EVENT", "a condition without a path", "a JSONPath that does not parse",
+        "a condition that does not parse", "a negative timeout", "a status from the elements no response has", "a valid wait",
+        "an event with a path", "a status an earlier step stores", "a path an earlier step stores, with a condition"])
+def test_a_dry_run_refuses_a_wait_for_response_the_run_refuses(run, device, steps, failure):
+    project = ({"M": steps}, {"TC": ["M"]})
+    elements = ELEMENTS | {"bad_status": "999"}
+    checked = run(*project, elements=elements, dry=True)
+    ran = run(*project, elements=elements)
+
+    status = "PASS" if failure is None else "FAIL"
+    assert (checked["TC"].status, ran["TC"].status) == (status, status)
+    assert failure is None or (failure in _reasons(checked, "TC")[0] and _reasons(checked, "TC") == _reasons(ran, "TC"))
+    # The run refuses before it waits; a dry run never waits.
+    assert [call[0] for call in device.calls] == ([] if failure else ["wait_for_response"])
 
 
 @pytest.mark.parametrize(("runner", "prefix"), [
