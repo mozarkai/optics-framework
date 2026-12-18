@@ -268,3 +268,71 @@ class TestApiOnlyLiveMode:
             assert any("this session uses no-driver." in msg for msg in messages)
         finally:
             ctrl.teardown()
+
+
+@pytest.mark.parametrize("platform", ["Android", "iOS", "Mac"])
+def test_live_picker_lists_connected_phones_only_for_mobile_sessions(tmp_path, monkeypatch, platform):
+    (tmp_path / "config.yaml").write_text(f"""
+driver_sources:
+  - appium:
+      enabled: true
+      capabilities: {{platformName: {platform}, deviceName: Pixel}}
+elements_sources:
+  - appium_find_element: {{enabled: true}}
+""")
+    controller = LiveController(str(tmp_path))
+    listings = {
+        ("adb", "devices"): "banner device\nList of devices attached\none\tdevice\ntwo\toffline\nthree\tunauthorized\n",
+        ("idevice_id", "-l"): "phone (USB)\n",
+    }
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listings[tuple(command)]))
+            if platform == "Mac":
+                assert controller.list_devices() == []
+            else:
+                assert controller.list_devices() == [("one", "android"), ("phone", "ios")]
+                assert controller.list_devices("iOS") == [("phone", "ios")]
+                del listings[("idevice_id", "-l")]
+                assert controller.list_android_devices() == ["one"]
+    finally:
+        controller.teardown()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_live_can_discover_a_new_phone_during_a_switch_and_after_a_failed_rebuild(tmp_path, monkeypatch, fails):
+    (tmp_path / "config.yaml").write_text("""
+driver_sources:
+  - appium: {enabled: true, capabilities: {platformName: Android, deviceName: Pixel}}
+elements_sources:
+  - appium_find_element: {enabled: true}
+""")
+    controller = LiveController(str(tmp_path))
+    create = controller.manager.create_session
+    polls = []
+
+    def rebuild(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            listing = "List of devices attached\nsecond device\nthird device\n"
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listing))
+            polls.append(controller.list_android_devices())
+        if fails:
+            raise RuntimeError("server unavailable")
+        return create(*args, **kwargs)
+
+    try:
+        monkeypatch.setattr(controller.manager, "create_session", rebuild)
+        if fails:
+            with pytest.raises(RuntimeError, match="server unavailable"):
+                controller.switch_device("second")
+        else:
+            controller.switch_device("second")
+        with monkeypatch.context() as patch:
+            listing = "List of devices attached\nsecond device\n"
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listing))
+            assert controller.list_devices("Android") == [("second", "android")]
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout="List of devices attached\n"))
+            assert controller.list_android_devices() == []
+        assert polls == [["second", "third"]]
+    finally:
+        controller.teardown()
