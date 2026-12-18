@@ -32,7 +32,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.common.runner.step_params import renamed_params
+from optics_framework.common.runner.step_params import name_locators, renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
 from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
 from optics_framework.common.runner.data_reader import api_data_from
@@ -91,34 +91,51 @@ def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
     ]
 
 
-def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
+def _record_locators(func: T) -> T:
+    """Collect the SDK call once, including completed module steps even if a later step fails."""
     @wraps(func)
     def wrapper(self, *args, **kwargs):
         target = self._target()
         if target is None:
             return func(self, *args, **kwargs)
         use_secrets(target.session.elements.secrets)
+        with keyword_outcome.capture() as outcome:
+            try:
+                return func(self, *args, **kwargs)
+            finally:
+                self._health.add(outcome.locators, target.device)
+                for row in locator_health.rescued(outcome.locators):
+                    self._rescues.append({"device": target.device, "keyword": func.__name__, **row})
+
+    return cast(T, wrapper)
+
+
+def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
+    @_record_locators
+    @wraps(func)
+    def wrapper(self, *args, **kwargs):
+        target = self._target()
+        if target is None:
+            return func(self, *args, **kwargs)
+        elements = target.session.elements
         bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
-        fallback_lists = {
-            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]))
+        written = {
+            k: fallback.normalize_values(k, call_args[k])
             for k in _extract_fallback_keys(func)
             if call_args.get(k) is not None
         }
+        name_locators((value for values in written.values() for value in values), elements.get_element)
+        fallback_lists = {k: utils.with_known_values(elements, values) for k, values in written.items()}
         keys = list(fallback_lists)
-        with keyword_outcome.capture() as outcome:
-            result = fallback.run(
-                [fallback_lists[k] for k in keys],
-                lambda combo: func(self, **{**call_args, **dict(zip(keys, combo))}),
-                func.__name__,
-                element_pool=fallback_lists.get("element", ()),
-            )
-        self._health.add(outcome.locators, target.device)
-        for row in locator_health.rescued(outcome.locators):
-            self._rescues.append({"device": target.device, "keyword": func.__name__, **row})
-        return result
+        return fallback.run(
+            [fallback_lists[k] for k in keys],
+            lambda combo: func(self, **{**call_args, **dict(zip(keys, combo))}),
+            func.__name__,
+            element_pool=fallback_lists.get("element", ()),
+        )
 
     return wrapper
 
@@ -1506,6 +1523,7 @@ class Optics:
         """Read data from a specified source; ``input_element`` names where it is stored, so a held ``${name}`` stays as written."""
 
     @keyword("Run Loop")
+    @_record_locators
     def run_loop(self, target: str, *args: str) -> Any:
         """Run a loop over a target module, by count or with variables."""
         if not self.flow_control:
@@ -1513,6 +1531,7 @@ class Optics:
         return self.flow_control.run_loop(target, *args)
 
     @keyword("Condition")
+    @_record_locators
     def condition(self, *args: str) -> Any:
         """Evaluate conditions and execute corresponding targets."""
         if not self.flow_control:

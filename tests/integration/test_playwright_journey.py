@@ -702,10 +702,20 @@ def test_live_and_sdk_show_the_backup_that_pressed_the_button(tmp_path):
 
     with Optics({**yaml.safe_load(CONFIG), "execution_output_path": str(tmp_path)}) as sdk:
         sdk.launch_app(STORE_URL)
-        sdk.press_element(["css=#stale", "Sign in"])
-        row, = sdk.locator_health()
+        sdk.add_element("login", "css=#stale")
+        sdk.add_element("login", "Sign in")
+        sdk.press_element(element="${login}")
+        sdk.add_module("Check", [("Assert Presence", ["${login}", "0"])])
+        sdk.run_loop("Check", "1")
+        sdk.condition("1 == 1", "Check")
+        sdk.execute_script("document.querySelector('button').id = 'stale'")
+        sdk.press_element("${login}")
+        row, loop, condition = sdk.locator_health()
         assert (row["keyword"], row["locator"], row["missed"][0]["locator"]) == ("press_element", "Sign in", "css=#stale")
-        assert "css=#stale" in sdk.locator_health_summary()[0]
+        assert [r["element"] for r in (row, loop, condition)] == ["login"] * 3
+        assert (loop["keyword"], condition["keyword"]) == ("run_loop", "condition")
+        summary, = sdk.locator_health_summary()
+        assert "'css=#stale' missed in 3 of 4 tries" in summary
 
 
 def test_tree_shows_the_rescued_step_and_its_health_with_file_logging_off(tmp_path, cli):

@@ -85,24 +85,25 @@ class BatchExecutor(Executor):
                 failed = not all_passed
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
                 message = "All test cases completed" if all_passed else "Some test cases failed"
-            extra = {"session_id": session.session_id}
-            if health := runner.locator_health.summary_lines():
-                # A pool worker sees first-choice successes too. Rescue events alone would overstate the miss rate.
-                extra["locator_health"] = "\n".join(health)
-            await event_manager.publish_event(Event(
-                entity_type=EntityType.EXECUTION,
-                entity_id=session.session_id,
-                name="Execution",
-                status=status,
-                message=message,
-                extra=extra
-            ))
-            return runner.result_printer.test_state
+        except (KeyboardInterrupt, SystemExit):
+            event = _execution_event(session.session_id, EventStatus.ERROR, "Execution interrupted")
+            event.code = Code.E0706.value
+            await self._publish_result(runner, event)
+            raise
         except Exception as e:
             await event_manager.publish_event(_execution_event(session.session_id, EventStatus.FAIL, EXECUTION_FAILED, e))
             raise
+        else:
+            await self._publish_result(runner, _execution_event(session.session_id, status, message))
+            return runner.result_printer.test_state
         finally:
             await session.finish_run_artifacts(finish_artifacts, failed)
+
+    async def _publish_result(self, runner: TestRunner, event: Event) -> None:
+        # A pool worker sees first-choice successes too. Rescue events alone would overstate the miss rate.
+        if health := runner.locator_health.summary_lines():
+            event.extra["locator_health"] = "\n".join(health)
+        await self.event_manager.publish_event(event)
 
 
 class DryRunExecutor(Executor):

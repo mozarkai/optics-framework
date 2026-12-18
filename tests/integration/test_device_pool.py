@@ -434,8 +434,9 @@ else:
 
 @pytest.mark.parametrize(("arguments", "stop", "group", "code"), STOPS)
 def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(tmp_path, chrome, arguments, stop, group, code):
-    modules = SHOP_MODULES + "Hold,Sleep,30\n"
+    modules = SHOP_MODULES + "Open Store,Assert Presence,${login},0\nHold,Sleep,30\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), ("Also Hold", "Hold"), SHOP[-1]], modules)
+    (folder / "elements.csv").write_text("Element_Name,Element_ID\nlogin,#missing\nlogin,Sign in\n")
     run = _Run(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
     _until_running(run, "(?:Also )?Hold")
     if group:
@@ -447,6 +448,9 @@ def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(
     held = sorted((device, status) for device, suite in _suites(folder).items()
                   for name, status, _ in suite if "Hold" in name and status != "NOT_RUN")
     assert (ended, held) == (code, [("PH1", "ERROR"), ("PH2", "ERROR")])
+    page = (folder / "execution_output" / "report.html").read_text(encoding="utf-8")
+    for device in ("PH1", "PH2"):
+        assert page.count(f"<b>{device}</b> Locator health:") == 1
 
 
 def _own_results(folder, device):

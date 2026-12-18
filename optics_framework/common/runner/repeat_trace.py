@@ -17,7 +17,7 @@ from xml.etree.ElementTree import Element  # nosec B405 - reads the report the r
 
 from lxml import etree, html
 
-from optics_framework.common import locator_health
+from optics_framework.common import keyword_outcome, locator_health
 from optics_framework.common.driver_interface import StepObservation
 from optics_framework.common.error import Code, explain
 from optics_framework.common.events import EntityType, Event, EventStatus
@@ -250,6 +250,8 @@ class RepeatRecorder:
         parent.children[(module, index, keyword)] += 1
         step = self._start((*parent.path, (module, parent.children[(module, index, keyword)], keyword, index)))
         self._step = step
+        outcome = keyword_outcome.current()
+        start = len(outcome.locators) if outcome else 0
         try:
             yield
         except (KeyboardInterrupt, SystemExit):
@@ -260,7 +262,8 @@ class RepeatRecorder:
             self._finish(step, 'FAIL', explain(failure).code, None)
             raise
         else:
-            self._finish(step, 'PASS', None, None)
+            rescued = locator_health.rescued(outcome.locators[start:]) if outcome else None
+            self._finish(step, 'PASS', None, None, rescued=rescued)
         finally:
             self._step = parent
 
@@ -281,7 +284,8 @@ class RepeatRecorder:
                 for module, occurrence, keyword, index in step.path]
         row = {'path': path, 'position': step.position, 'elapsed': elapsed, 'status': status, 'code': code,
                'device': mask_secrets(self._device or '') or None, 'before': step.before}
-        if rescued:
+        # A loop or condition's event summarizes its children. Only the child owns the rescue in the trace.
+        if rescued and not step.children:
             row["fallback"] = rescued
         try:
             after = self._observe() if read_after else None

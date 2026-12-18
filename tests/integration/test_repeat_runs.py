@@ -339,8 +339,10 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
     quote = FIXTURE.with_name('repeat_quote.html').as_uri()
     out = _project(tmp_path, 'single', [(name, 'Review')], [
         ('Review', 'Launch App', quote),
-        ('Review', 'Press Element', '${review}'),
-        ('Review', 'Assert Presence', 'css=#ready', '0'),
+        ('Review', 'Assert Presence', '${review}', '0'),
+        ('Review', 'Run Loop', 'Check', '1'),
+        ('Check', 'Press Element', '${review}'),
+        ('Check', 'Assert Presence', 'css=#ready', '0'),
     ])
     config = tmp_path / 'config.yaml'
     config.write_text(config.read_text().replace('save_captures: false', 'save_captures: true') +
@@ -353,9 +355,13 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
     event, = [row for row in events if row['entity_type'] == 'flaky_case']
     assert event['name'] == name
     assert event['details']['failing_runs'] == [2, 4]
-    rescue, = event['details']['fallback']
-    assert (rescue['missed'], rescue['passed']) == ('css=#stale', 'css=#review')
-    assert (rescue['passing_runs'], rescue['failing_runs']) == ([1, 3], [2, 4])
+    rescues = event['details']['fallback']
+    assert [[part['keyword'] for part in row['path']] for row in rescues] == [
+        ['Assert Presence'], ['Run Loop', 'Press Element'],
+    ]
+    for rescue in rescues:
+        assert (rescue['missed'], rescue['passed']) == ('css=#stale', 'css=#review')
+        assert (rescue['passing_runs'], rescue['failing_runs']) == ([1, 3], [2, 4])
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='chrome', headless=True)
         try:
