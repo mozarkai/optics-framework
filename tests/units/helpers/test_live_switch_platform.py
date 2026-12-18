@@ -309,7 +309,17 @@ def test_switch_device_refreshes_the_hotplug_monitor_to_the_new_platform(tmp_pat
     ctrl, _ = _make_controller(
         tmp_path, start_caps, [("emulator-5554", "android"), ("00008110-001", "ios")], monkeypatch
     )
-    app = SimpleNamespace(create_background_task=lambda coro: coro.close(), invalidate=lambda: None)
+    cancelled = []
+
+    class _Task:
+        def cancel(self):
+            cancelled.append(True)
+
+    def _background(coro):
+        coro.close()
+        return _Task()
+
+    app = SimpleNamespace(create_background_task=_background, invalidate=lambda: None)
     monkeypatch.setattr(live_tui, "get_app", lambda: app)
     tui = live_tui.LiveTUI(ctrl)
 
@@ -319,6 +329,7 @@ def test_switch_device_refreshes_the_hotplug_monitor_to_the_new_platform(tmp_pat
     ctrl.switch_device("00008110-001")
     tui._refresh_device_monitor()
     assert tui._device_monitor_running is False
+    assert cancelled == [True]
 
     ctrl.switch_device("emulator-5554")
     tui._refresh_device_monitor()
