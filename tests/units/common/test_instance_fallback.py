@@ -43,8 +43,10 @@ def test_a_failure_the_next_instance_recovers_is_a_warning_naming_both_classes(r
 
 
 def test_the_last_failure_stays_an_error_and_names_the_class_not_the_repr(records):
+    ladder = InstanceFallback([Chrome(), Appium()])
+
     with pytest.raises(RuntimeError, match="no device"):
-        InstanceFallback([Chrome(), Appium()]).launch_app()
+        ladder.launch_app()
 
     assert records == [
         (logging.WARNING, "'launch_app' failed on Chrome, trying Appium: bridge not set up"),
