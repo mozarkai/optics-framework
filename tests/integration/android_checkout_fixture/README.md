@@ -91,5 +91,5 @@ adb -s "$OPTICS_E2E_EMULATOR" install -r /tmp/checkout/checkout.apk
 python -m pytest tests/integration/test_android_playback.py
 ```
 
-The test puts a temporary WAV in the fixture's files directory. **Play receipt**
-uses Android MediaPlayer. Assert Speech must hear “payment” and reject “declined”.
+The test puts a temporary WAV in the fixture's files directory. The activity plays it
+through Android MediaPlayer when launched with the playReceipt intent extra. Assert Speech must hear “payment” and reject “declined”.
