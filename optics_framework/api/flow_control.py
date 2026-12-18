@@ -28,6 +28,7 @@ from optics_framework.common.runner.step_params import (
     resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
+import warnings
 
 # Read Data is the only user, and the CLI imports this module for every command.
 pd = utils.LazyModule("pandas")
@@ -944,7 +945,7 @@ class FlowControl:
         # Try CSV parsing
         internal_logger.debug("[READ_DATA] Failed to parse environment variable as JSON, trying CSV.")
         try:
-            df = pd.read_csv(StringIO(env_data), dtype=str, keep_default_na=False)
+            df = _csv_rows(StringIO(env_data), f"environment variable '{env_var}'")
             internal_logger.debug("[READ_DATA] Parsed environment variable as CSV.")
             if df.empty:
                 return pd.DataFrame(), str(env_data)
@@ -999,7 +1000,7 @@ class FlowControl:
             raise OpticsError(Code.E0501, message=f"File '{file_path}' with extension '{ext}' does not exist.")
 
     def _load_csv_file(self, file_path):
-        return pd.read_csv(file_path, dtype=str, keep_default_na=False)
+        return _csv_rows(file_path, f"'{file_path}'")
 
     def _load_json_file(self, file_path):
         with open(file_path, 'r', encoding='utf-8') as f:
@@ -1916,3 +1917,15 @@ def _send_api_request(
             cookies = requests.cookies.RequestsCookieJar()
         current_url = next_url
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _csv_rows(source: Any, name: str) -> pd.DataFrame:
+    """A CSV's rows under its header. A field past the header, such as the empty one a trailing comma adds,
+    is dropped, whichever rows have one: pandas would otherwise read the first column as the index and shift
+    every column by one, and its C parser refuses a row longer than the first."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", pd.errors.ParserWarning)
+        rows = pd.read_csv(source, dtype=str, keep_default_na=False, index_col=False, engine="python")
+    if any(issubclass(warning.category, pd.errors.ParserWarning) for warning in caught):
+        internal_logger.warning(f"[READ_DATA] {name} has a row with more fields than its header; the fields past the header are ignored.")
+    return rows
