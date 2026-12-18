@@ -121,6 +121,10 @@ def _missed(error: OpticsError):
     raise error
 
 
+def _alert_label(text: str) -> str:
+    return text.replace("\u2019", "'").strip().casefold()
+
+
 def _not_located(element: Any, error: Optional[OpticsError]) -> OpticsError:
     """The error for an element no strategy located: the strategy layer's own when it already says why."""
     if isinstance(error, ElementNotFound) or (error is not None and error.code in (Code.E0205, *_POPUP_STOPS)):
@@ -727,6 +731,8 @@ class ActionKeyword:
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
         if result_count == 0:
+            if func_name == "press_element" and self._press_alert_button(element):
+                return None
             self._popup_before_self_heal()
             if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
@@ -810,6 +816,24 @@ class ActionKeyword:
         if self._module_runner is None:
             raise OpticsError(Code.E0601, message=f"Module '{name}' cannot run: these keywords were not built with build_keywords.")
         self._module_runner(name)
+
+    def _press_alert_button(self, element: Any) -> bool:
+        """True once ``element`` names a button of the iOS system alert on screen and it is pressed. The page source
+        leaves such an alert out, so no lookup finds its buttons and only the driver can answer it."""
+        if not isinstance(element, str):
+            return False
+        try:
+            alert = self.driver.read_alert()
+        except Exception as e:  # noqa: BLE001 - a driver with no alerts, or none open, is the common case
+            internal_logger.debug(f"No system alert to press '{element}' on: {e}")
+            return False
+        wanted = _alert_label(element)
+        button = next((b for b in alert[1] if _alert_label(b) == wanted), None) if alert else None
+        if button is None:
+            return False
+        internal_logger.info(f"Pressing '{button}' on the system alert")
+        self._popup_driver_call("answer_alert", button)
+        return True
 
     def _popup_tap(self, target: str) -> bool:
         """Tap ``target`` through the locate ladder and the driver. Not through press_element, which would ask the guard again."""
@@ -1061,6 +1085,8 @@ class ActionKeyword:
         :param timeout: Seconds to wait for the element to appear.
         :param event_name: The event triggering the press.
         """
+        if self._press_alert_button(element):
+            return
         try:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
