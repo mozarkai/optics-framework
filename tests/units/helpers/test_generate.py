@@ -171,7 +171,7 @@ class TestGenerateTestFile:
         assert "1 passed" in result.stdout
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
-    def test_inline_project_lookup_without_runtime_outputs(self, csv_project, framework, extension):
+    def test_inline_project_lookup_on_a_runtime_without_locator_health(self, csv_project, framework, extension):
         if framework == "robot":
             pytest.importorskip("robot")
         pytest.importorskip("playwright.async_api")
@@ -181,17 +181,33 @@ class TestGenerateTestFile:
         _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Str\n")
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
                "Str,Assert Equality,$${unused}: ${seed},$${unused}: 1\n")
-        result = self._run_generated(csv_project, framework, extension)
+        result = self._run_generated(csv_project, framework, extension, legacy=True)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
+        if framework == "robot":
+            suite = _generated_output(csv_project, framework)
+            assert "IF    ${available}" in suite
+            assert "RETURN" not in suite
+
+    def test_generated_pytest_reserves_nullcontext_module_name(self, csv_project):
+        _write(csv_project, "modules.csv", CSV_MODULES + "nullcontext,Sleep,1,\n")
+        _write(csv_project, "test_cases.csv", CSV_TEST_CASES + "Reserve Test,nullcontext\n")
+        generate_test_file(str(csv_project), framework="pytest")
+        suite = _generated_output(csv_project, "pytest")
+        assert "def nullcontext(" not in suite
+        assert "def nullcontext_2(" in suite
 
     @staticmethod
-    def _run_generated(csv_project, framework, extension):
+    def _run_generated(csv_project, framework, extension, *, legacy=False):
         generate_test_file(str(csv_project), framework=framework)
         generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
         args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(csv_project / "robot-results")]
+        command = ["-m", framework]
+        if legacy:
+            command = ["-c", "import runpy; from optics_framework.optics import Optics; "
+                       f"del Optics.locator_health_summary; runpy.run_module('{framework}', run_name='__main__', alter_sys=True)"]
         return subprocess.run(
-            [sys.executable, "-m", framework, *args, str(generated)],
+            [sys.executable, *command, *args, str(generated)],
             capture_output=True, text=True, timeout=60, cwd=csv_project,
         )
 

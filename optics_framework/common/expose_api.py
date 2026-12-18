@@ -33,7 +33,7 @@ from optics_framework.common.http_guard import add_http_guards, check_http_guard
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import api_schema, locator_routes, sound_match
+from optics_framework.common import api_schema, locator_health, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
@@ -266,6 +266,14 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
+    fallback: list[dict[str, Any]] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unused_fallback(self, handler):
+        data = handler(self)
+        if self.fallback is None:
+            data.pop("fallback", None)
+        return data
 
 
 class TerminationResponse(BaseModel):
@@ -1125,7 +1133,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+            with observe_keyword(keyword_slug) as outcome, holding_logs_for_secret(store_as):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
@@ -1139,6 +1147,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         return ExecutionResponse(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
+            fallback=locator_health.rescued(outcome.locators) or None,
             data={KEY_RESULT: result} if not isinstance(result, dict) else result
         )
 

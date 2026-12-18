@@ -61,6 +61,9 @@ type ResultRow = TestCaseResult | ModuleResult | KeywordResult
 
 
 class IResultPrinter(abc.ABC):
+    def show_locator_health(self, lines: list[str]) -> None:
+        """Tree output owns the interactive summary. Other outputs consume events."""
+
     @property
     @abc.abstractmethod
     def test_state(self) -> Dict[str, TestCaseResult]:
@@ -235,6 +238,10 @@ class TreeResultPrinter(IResultPrinter):
             if hint:
                 text.append(f"\n{hint}", style="yellow")
         return Panel(text, title="Failures", border_style="red")
+
+    def show_locator_health(self, lines: list[str]) -> None:
+        if self._live:
+            self._live.console.print(Text("\n".join(lines), style="yellow"))
 
     def _warning_panel(self) -> Optional[Panel]:
         warnings = [

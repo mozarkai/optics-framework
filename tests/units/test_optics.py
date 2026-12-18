@@ -1,5 +1,6 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
 import os
+from contextvars import Context
 
 import pytest
 import yaml
@@ -125,6 +126,24 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
 
 def test_a_presence_check_still_finds_a_close_text(account_screen):
     assert account_screen.assert_presence("Account Not Fund", "0") is True
+
+
+@pytest.mark.parametrize("after_quit", [False, True])
+def test_health_masks_a_value_registered_after_the_lookup(account_screen, after_quit):
+    def read():
+        account_screen.assert_presence(["Missing Account label", "Account Not Found"], "0")
+        return "Account"
+
+    account_screen.store_element("password", read)
+    if after_quit:
+        account_screen.quit()
+    # A different caller need not have the reader's logging context.
+    row, = Context().run(account_screen.locator_health)
+    line, = Context().run(account_screen.locator_health_summary)
+    assert row["locator"] == "**** Not Found"
+    assert row["missed"][0]["locator"] == "Missing **** label"
+    assert "Account" not in line
+    assert "**** Not Found" in line
 
 
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):

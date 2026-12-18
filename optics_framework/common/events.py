@@ -100,23 +100,41 @@ class EventManager:
             self._process_task = None
         internal_logger.debug("EventManager stopped")
 
+    async def _dispatch(self, event: Event) -> None:
+        if internal_logger.isEnabledFor(logging.DEBUG):
+            internal_logger.debug(f"Processing event: {event.model_dump()}")
+        for subscriber_id, subscriber in self.subscribers.items():
+            internal_logger.debug(
+                f"Dispatching to subscriber {subscriber_id}: {subscriber}")
+            try:
+                await subscriber.on_event(event)
+            except Exception as e:
+                internal_logger.exception(
+                    f"Error in subscriber {subscriber_id}: {e}")
+
+    def processor_active(self) -> bool:
+        """Whether the background event loop task is alive and not being cancelled."""
+        return self._process_task is not None and not self._process_task.done() and not self._process_task.cancelling()
+
+    async def drain(self) -> None:
+        """Deliver queued events directly when the background processor is stopped or cancelling."""
+        while not self.event_queue.empty():
+            event = self.event_queue.get_nowait()
+            try:
+                await self._dispatch(event)
+            finally:
+                self.event_queue.task_done()
+
     async def _process_events(self):
         """Background task to process events and notify subscribers."""
         internal_logger.debug("Starting event processing loop")
         while self._running:
             try:
                 event = await self.event_queue.get()
-                if internal_logger.isEnabledFor(logging.DEBUG):
-                    internal_logger.debug(f"Processing event: {event.model_dump()}")
-                for subscriber_id, subscriber in self.subscribers.items():
-                    internal_logger.debug(
-                        f"Dispatching to subscriber {subscriber_id}: {subscriber}")
-                    try:
-                        await subscriber.on_event(event)
-                    except Exception as e:
-                        internal_logger.exception(
-                            f"Error in subscriber {subscriber_id}: {e}")
-                self.event_queue.task_done()
+                try:
+                    await self._dispatch(event)
+                finally:
+                    self.event_queue.task_done()
             except asyncio.CancelledError:
                 internal_logger.debug("Event processing loop cancelled")
                 raise
@@ -130,8 +148,13 @@ class EventManager:
         if internal_logger.isEnabledFor(logging.DEBUG):
             internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
-        # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
-        await asyncio.sleep(0)
+        if not self._running:
+            return
+        if self.processor_active():
+            # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
+            await asyncio.sleep(0)
+        if not self.processor_active():
+            await self.drain()
 
     def subscribe(self, subscriber_id: str, subscriber: EventSubscriber):
         """Register a subscriber to receive events."""

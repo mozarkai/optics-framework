@@ -50,12 +50,27 @@ def _run(client, session_id: str, keyword: str, *params: str) -> int:
     return resp.status_code
 
 
+def test_first_choice_success_omits_fallback(client):
+    session_id = _start(client)
+    response = client.post(f"/v1/sessions/{session_id}/action", json={
+        "mode": "keyword", "keyword": "Get Text", "params": [["//*[@text='Welcome']", "//*[@text='Missing']"]],
+    })
+    client.delete(f"/v1/sessions/{session_id}/stop")
+    assert response.status_code == 200, response.text
+    assert "fallback" not in response.json()
+
+
 @needs_extra
 def test_metrics_show_sessions_keywords_and_how_elements_were_found(client):
     before = client.get("/metrics").text
     session_id = _start(client)
 
-    assert _run(client, session_id, "Get Text", "//*[@text='Welcome']") == 200
+    response = client.post(f"/v1/sessions/{session_id}/action", json={
+        "mode": "keyword", "keyword": "Get Text", "params": [["//*[@text='Missing']", "//*[@text='Welcome']"]],
+    })
+    assert response.status_code == 200, response.text
+    row, = response.json()["fallback"]
+    assert (row["locator"], row["missed"][0]["locator"]) == ("//*[@text='Welcome']", "//*[@text='Missing']")
     assert _run(client, session_id, "Evaluate", "total", "1 +") >= 400
     assert _run(client, session_id, "No Such Keyword") >= 400
     during = client.get("/metrics")
@@ -72,6 +87,9 @@ def test_metrics_show_sessions_keywords_and_how_elements_were_found(client):
     assert grew("optics_keyword_duration_seconds_count", keyword="get_text", result="pass") == 1
     assert grew("optics_keyword_duration_seconds_count", keyword="evaluate", result="fail") == 1
     assert grew("optics_keyword_located_total", keyword="get_text", strategy="XPath") == 1
+    assert grew("optics_keyword_fallback_total", keyword="get_text") == 1
+    assert grew("optics_locator_misses_total", keyword="get_text") == 1
+    assert "Missing" not in text
     assert "no_such_keyword" not in text
     assert grew("optics_http_request_duration_seconds_count", route="/v1/sessions/{session_id}/action",
                 method="POST", status="200") == 1

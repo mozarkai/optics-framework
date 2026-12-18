@@ -34,6 +34,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
 from optics_framework.common.error import OpticsError
+from optics_framework.common import locator_health
 from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
     ActionStatus, NLRunStatus, NLStepKind, SaveConflictError, UnsavedStepsError,
@@ -47,6 +48,7 @@ _STATUS = "class:status"
 MAX_QUEUED_COMMANDS = 20
 
 _META = "class:meta"
+_WARN = "class:warn"
 _RUNNING = "class:running"
 
 # Popup body bounds; the terminal is the real bound, these only cap it.
@@ -298,7 +300,7 @@ class LiveTUI:
         icon_map = {
             "PASS": ("class:pass", "✓"),
             "FAIL": ("class:fail", "✗"),
-            "WARN": ("class:warn", "!"),
+            "WARN": (_WARN, "!"),
             "RUNNING": (_RUNNING, "⋯"),
             "INFO": ("class:info", "•"),
         }
@@ -322,10 +324,11 @@ class LiveTUI:
             detail += f"  [{result.strategy}]"
         out.append((_META, detail))
         if result.message:
-            msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
+            msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: _WARN}.get(result.status, _META)
             out.append((msg_style, f"  {result.message}"))
         out.append(("", "\n"))
         if result.status == ActionStatus.PASS:
+            out += [(_WARN, f"{detail_lead}{locator_health.describe(row)}\n") for row in result.rescued]
             rows = format_log_rows(result.keyword, result.value, _LOG_CHARS) or []
             out += [(_META, f"{detail_lead}{row}\n") for row in rows]
         return out
@@ -766,6 +769,7 @@ class LiveTUI:
                 pending.params = result.params
                 pending.elapsed = result.elapsed
                 pending.strategy = result.strategy
+                pending.rescued = result.rescued
                 pending.message = result.message
                 pending.value = result.value
             except Exception as exc:  # noqa: BLE001 - never crash the UI

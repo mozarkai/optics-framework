@@ -452,6 +452,23 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
         assert webkit_reason in failed_press.attrib["message"]
 
 
+def test_failed_step_elements_mask_a_secret_learned_in_teardown(tmp_path):
+    page = tmp_path / "approval.html"
+    page.write_text('<button id="approval">ApprovalCode71</button>')
+    project = _project(tmp_path, ["Assert Presence,css=#missing-ApprovalCode71,0"], launch_url=page.as_uri())
+    modules = tmp_path / "modules" / "modules.csv"
+    modules.write_text(modules.read_text().replace(
+        "Close Store,Close And Terminate App",
+        "Close Store,Get Text,css=#approval,store_as=api_token\nClose Store,Close And Terminate App",
+    ))
+
+    assert run_project(project, use_printer=False) is False
+    failure, = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text(encoding="utf-8"))
+    assert "css=#missing-****" in failure["step"]
+    assert any(element["label"] == "****" for element in failure["elements"])
+    assert "ApprovalCode71" not in str(failure)
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
     project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
@@ -635,6 +652,50 @@ def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_throu
         elements.write("menu,css=#menu-toggle,text=Choice,css=#backup-toggle" + chr(10))
 
     assert run_project(project, use_printer=False) is True
+
+
+def test_live_and_sdk_show_the_backup_that_pressed_the_button(tmp_path):
+    import yaml
+    from optics_framework.helper.live import ActionStatus, LiveController
+    from optics_framework.helper.live_tui import LiveTUI
+
+    project = _project(tmp_path, ["Press Element,${sign_in}"])
+    live = LiveController(project)
+    try:
+        assert live.run_keyword(f"launch_app {STORE_URL}").status == ActionStatus.PASS
+        result = live.run_keyword("press_element element=${sign_in}")
+        assert result.status == ActionStatus.PASS, result.message
+        rendered = "".join(text for _, text in LiveTUI._render_entry(result))
+        assert "locator 2 of 2" in rendered
+        assert "'#stale-sign-in-id' missed" in rendered
+    finally:
+        live.teardown()
+
+    with Optics({**yaml.safe_load(CONFIG), "execution_output_path": str(tmp_path)}) as sdk:
+        sdk.launch_app(STORE_URL)
+        sdk.add_element("login", "css=#stale")
+        sdk.add_element("login", "Sign in")
+        sdk.press_element(element="${login}")
+        sdk.add_module("Check", [("Assert Presence", ["${login}", "0"])])
+        sdk.run_loop("Check", "1")
+        sdk.condition("1 == 1", "Check")
+        sdk.execute_script("document.querySelector('button').id = 'stale'")
+        sdk.press_element("${login}")
+        row, loop, condition = sdk.locator_health()
+        assert (row["keyword"], row["locator"], row["missed"][0]["locator"]) == ("press_element", "Sign in", "css=#stale")
+        assert [r["element"] for r in (row, loop, condition)] == ["login"] * 3
+        assert (loop["keyword"], condition["keyword"]) == ("run_loop", "condition")
+        summary, = sdk.locator_health_summary()
+        assert "'css=#stale' missed in 3 of 4 tries" in summary
+
+
+def test_tree_shows_the_rescued_step_and_its_health_with_file_logging_off(tmp_path, cli):
+    project = _project(tmp_path, ["Press Element,${sign_in}"], config=CONFIG + "file_log: false\n")
+    result = cli("execute", project, "--output", "tree")
+    assert result.returncode == 0, result.stderr
+    assert "locator 2 of 2" in result.stdout
+    assert "Locator health:" in result.stdout
+    assert "#stale-sign-in-id" in result.stdout
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
@@ -1538,8 +1599,9 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_its_first_page(tmp_path, engine, fixture_port):
+    # The click waits for the new tab's navigation too. Keep the driver's full timeout on busy CI hosts.
+    config = _browser_config(engine).replace("        element_timeout_ms: 3000\n", "")
     project = _project(tmp_path, [
-        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
         "Press Element,Open hop tab",
         "Assert Presence,Hop start page",
         "Press Element,Go to partner",
@@ -1551,7 +1613,7 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
         "Go Back",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ], config=_browser_config(engine))
+    ], config=config, launch_url=f"http://127.0.0.1:{fixture_port}/tools.html")
     assert run_project(project, use_printer=False) is True
 
 
@@ -1963,6 +2025,8 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
                             capture_output=True, text=True, timeout=90, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+    assert "Locator health:" in result.stdout
+    assert "#stale" in result.stdout
 
 
 def _require_browser(name):

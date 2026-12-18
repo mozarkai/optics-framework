@@ -176,7 +176,7 @@ def step_candidates(method: Callable, params: List[Any], elements: ElementData, 
 
 def _bind_combo(
     method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
-) -> Tuple[List[Any], Dict[str, Any], Optional[int], List[Any]]:
+) -> Tuple[List[Any], Dict[str, Any], Optional[int], List[Any], Dict[str, int]]:
     def resolve(param: Any) -> Any:
         name = utils.whole_var_name(param)
         if name is None:
@@ -207,16 +207,23 @@ def _bind_combo(
         looked_for[slot] = value
     for key, slot in named_slots.items():
         looked_for[slot] = kwargs[key]
-    return args, kwargs, element_slot, looked_for
+    return args, kwargs, element_slot, looked_for, named_slots
+
+
+def _remember_binding(looked_for: list[Any], slots: dict[str, int]) -> None:
+    held = test_context.fallback_looked_for.get()
+    if held is not None:
+        held[:] = looked_for
+    if (names := test_context.fallback_named_slots.get()) is not None:
+        names.clear()
+        names.update((slot, name) for name, slot in slots.items())
 
 
 def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
     """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
     combo_list = list(combo)
-    args, kwargs, element_slot, looked_for = _bind_combo(method, combo_list, elements, undefined)
-    held = test_context.fallback_looked_for.get()
-    if held is not None:
-        held[:] = looked_for
+    args, kwargs, element_slot, looked_for, slots = _bind_combo(method, combo_list, elements, undefined)
+    _remember_binding(looked_for, slots)
     candidates = test_context.fallback_candidates.get()
     if candidates is not None and element_slot is not None and element_slot < len(candidates):
         pool = candidates[element_slot]
@@ -225,7 +232,7 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
                 resolved = []
                 for alt in pool:
                     alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
-                    alt_args, alt_kwargs, _, _ = _bind_combo(method, alt_combo, elements, undefined)
+                    alt_args, alt_kwargs, _, _, _ = _bind_combo(method, alt_combo, elements, undefined)
                     resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
                 return resolved
 

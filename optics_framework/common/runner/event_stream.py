@@ -87,6 +87,8 @@ class EventStreamPrinter(EventSubscriber):
         if event.entity_type not in _LABELS or _popup_fields(event).get("verdict") == "none":
             return
         if event.entity_type == EntityType.EXECUTION:
+            if self.mode is OutputMode.PLAIN and (health := event.extra.get("locator_health")):
+                self._write(health)
             if event.status not in _PROBLEMS or self._run_reported:
                 return
             self._run_reported = True

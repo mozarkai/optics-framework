@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import trajectory, utils
+from optics_framework.common import keyword_outcome, locator_health, trajectory, utils
 from optics_framework.common.audio_recorder import SessionAudio
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
@@ -206,6 +206,7 @@ class Step:
     at: float = field(default_factory=time.time)
     heals: tuple[dict[str, Any], ...] = ()
     calls_run: int | None = None
+    rescued: tuple[dict[str, Any], ...] = ()
 
     @property
     def unchanged(self) -> bool:
@@ -1084,7 +1085,7 @@ class AgentSession:
             named = (p.row, screen, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: screen)
         secret = self._mask_if_secret(p, into)
-        with trajectory.collecting_heals() as heals:
+        with trajectory.collecting_heals() as heals, keyword_outcome.capture() as outcome:
             result, strategy, error, resolved = await self._run_calls(p)
         typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
@@ -1094,7 +1095,7 @@ class AgentSession:
 
         def recorded(after: Snapshot | None, verdict: Verdict, error: Fail | None) -> Step:
             step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret,
-                        heals=tuple(heals), calls_run=len(resolved))
+                        heals=tuple(heals), calls_run=len(resolved), rescued=tuple(locator_health.rescued(outcome.locators)))
             self.steps.append(step)
             return step
 

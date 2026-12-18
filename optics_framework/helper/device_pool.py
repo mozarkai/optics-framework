@@ -133,6 +133,7 @@ class _Pool:
         # Why each device stopped taking test cases before the queue ran out, with the code of that cause.
         self.stopped: dict[str, tuple[str, str]] = {}
         self.notes: dict[str, list[str]] = defaultdict(list)
+        self.health: dict[str, str] = {}
         self.results: dict[str, dict[str, Event]] = defaultdict(dict)
         self.opened: set[str] = set()
         self.stopping = 0
@@ -175,7 +176,7 @@ class _Pool:
                 page = write_report(PoolRun(
                     project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                    output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky,
+                    output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky, health=self.health,
                     case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
                 emit_flaky_cases(flaky, self.project.output)
@@ -321,6 +322,8 @@ class _Pool:
     def _event(self, device: _Device, event: Event) -> None:
         # The pool decides how the run went; each device's own verdict is in its own report.
         if event.entity_type == EntityType.EXECUTION:
+            if summary := event.extra.get("locator_health"):
+                self.health[device.name] = summary
             return
         extra = {**event.extra, "device": device.name}
         if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
@@ -546,6 +549,9 @@ class _Pool:
         differs = [line for case, by_device in self.results.items() if (line := _differs(case, by_device, order))]
         if differs:
             lines += ["", "Differs by device:", *differs]
+        for device in order:
+            if device in self.health:
+                lines.extend(f"{device}: {line}" for line in self.health[device].splitlines())
         if self.leased:
             lines += ["", "Leased:", *(f"  {device}: {phone}" for device, phone in self.leased.items())]
         if self.moved:
