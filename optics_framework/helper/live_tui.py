@@ -258,6 +258,7 @@ class LiveTUI:
         # The device of a /device that met unsaved steps: the same /device as the next input discards them.
         self._discard_armed: Optional[str] = None
         self._known_devices: List[str] = []
+        self._device_monitor_running = False
 
         self._nl_mode = False
         self._nl_running = False
@@ -995,6 +996,7 @@ class LiveTUI:
             failed = False
             try:
                 await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial)
+                self._refresh_device_monitor()
                 self._info(f"Active device is now {serial}")
             except Exception as exc:  # noqa: BLE001
                 failed = True
@@ -1110,6 +1112,8 @@ class LiveTUI:
 
     def _auto_init_device(self, serial: str, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
+        if not self.controller.supports_adb_hotplug():
+            return
         if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
             self._info(f"New device detected: {serial} — run /device to switch when ready")
             app.invalidate()
@@ -1128,6 +1132,9 @@ class LiveTUI:
 
     def _start_device_monitor(self) -> None:
         """Poll adb every 3 s; auto-initialize any newly connected device."""
+        if self._device_monitor_running:
+            return
+        self._device_monitor_running = True
         app = get_app()
 
         async def _poll_devices(loop) -> Optional[List[str]]:
@@ -1139,7 +1146,7 @@ class LiveTUI:
         async def _monitor() -> None:
             loop = asyncio.get_running_loop()
             self._known_devices = await _poll_devices(loop) or []
-            while True:
+            while self._device_monitor_running:
                 await asyncio.sleep(3)
                 devices = await _poll_devices(loop)
                 if devices is None:
@@ -1147,6 +1154,14 @@ class LiveTUI:
                 self._handle_connected_devices(devices, app)
 
         app.create_background_task(_monitor())
+
+    def _refresh_device_monitor(self) -> None:
+        """Start or stop the Android hot-plug monitor so it follows the platform the session is on now."""
+        if self.controller.supports_adb_hotplug():
+            self._start_device_monitor()
+            return
+        self._device_monitor_running = False
+        self._known_devices = []
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
