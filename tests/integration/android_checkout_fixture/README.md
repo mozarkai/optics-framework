@@ -84,18 +84,24 @@ remote sessions and emulators without a local token are unsupported.
 Keep the emulator's gRPC port private. Optics discovers the token from
 the SDK's running-device files, so never put it in the project.
 
-With Appium and UiAutomator2 running locally, use a disposable AVD and
-the macOS system voice or the Kokoro extra to generate the test phrase.
-The first speech run may need to download models.
+Start Appium with UiAutomator2 in a separate terminal using
+`appium server --address 127.0.0.1 --port 4723`. If reusing the checkout
+server above, use port 4762 in the export below instead. Pytest skips the
+journey if the server cannot be reached.
+
+Set `ANDROID_HOME` to your SDK and `AVD` to a disposable device name from
+`emulator -list-avds`. The test uses the macOS system voice or the Kokoro
+extra to generate speech. The first run may download models.
 
 ```sh
 emulator -avd "$AVD" -port 5554 -grpc 8554 -grpc-use-token -no-snapshot &
+export OPTICS_E2E_APPIUM_URL=http://127.0.0.1:4723
 export OPTICS_E2E_EMULATOR=emulator-5554 OPTICS_E2E_EMULATOR_AUDIO=1
 adb -s "$OPTICS_E2E_EMULATOR" wait-for-device
 # Once Android has booted, build with JDK 17, Android platform and build tools 34.
 sh tests/integration/android_checkout_fixture/build-apk.sh /tmp/checkout
 adb -s "$OPTICS_E2E_EMULATOR" install -r /tmp/checkout/checkout.apk
-python -m pytest tests/integration/test_android_playback.py
+python -m pytest -rs tests/integration/test_android_playback.py
 ```
 
 The test puts a temporary WAV in the fixture's files directory. The activity plays it
