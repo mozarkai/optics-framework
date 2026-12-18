@@ -1302,8 +1302,10 @@ class LiveController:
         prev_profile = get_profile(previous)
         old_caps = prev_profile.app_id_caps if prev_profile is not None else ()
         for old_key, new_key in zip(old_caps, profile.app_id_caps):
-            if old_key != new_key and old_key in caps:
-                caps[new_key] = caps.pop(old_key)
+            for source, target_key in ((old_key, new_key), (f"appium:{old_key}", f"appium:{new_key}")):
+                # An identifier the project already sets for the target platform is the app to keep.
+                if source != target_key and source in caps and target_key not in caps:
+                    caps[target_key] = caps.pop(source)
 
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""
@@ -1321,6 +1323,8 @@ class LiveController:
         if caps is not None:
             from optics_framework.engines.drivers.appium_platforms import get_profile, normalize_platform
 
+            # The driver promotes a grouped ``appium:options`` before it reads any capability, so rewrite that shape.
+            working = utils.promote_appium_options(dict(caps))
             target = normalize_platform(self._platform_of(udid))
             if not target:
                 internal_logger.warning(
@@ -1328,11 +1332,14 @@ class LiveController:
                     udid,
                 )
             else:
-                current = normalize_platform(caps.get("platformName") or caps.get("appium:platformName"))
+                current = normalize_platform(working.get("platformName") or working.get("appium:platformName"))
                 if target != current or get_profile(target) is None:
-                    self._apply_platform_caps(caps, target, current, udid)
-            caps["udid"] = udid
-            caps["deviceName"] = udid
+                    self._apply_platform_caps(working, target, current, udid)
+            working["udid"] = udid
+            working["deviceName"] = udid
+            # Commit only now: a refused switch leaves the session's capabilities as they were.
+            caps.clear()
+            caps.update(working)
         existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
