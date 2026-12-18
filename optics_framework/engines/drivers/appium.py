@@ -1813,12 +1813,13 @@ class Appium(DriverInterface):
             driver.press_keycode(self._android_keycode(keycode))
 
     def _android_keycode(self, keycode: str) -> int:
-        """The Android keycode ``keycode`` names: a number, a ``KEYCODE_`` name as Android reads it, a key name
-        ``written_key`` reads (so ``del`` is the delete key, as on the other drivers), an Android key name without its
-        prefix, or one character; each with or without ``<...>``."""
+        """The Android keycode ``keycode`` names, read in this order, each with or without ``<...>``: a number; a
+        ``KEYCODE_`` name as Android reads it; a key name ``written_key`` reads, as the other drivers do (so ``del`` is
+        the delete key, not Android's ``DEL``), or one character; last, an Android key name without its prefix that
+        ``written_key`` does not know, such as ``MENU`` or ``VOLUME_UP``."""
         unmarked = utils.strip_sensitive_prefix(str(keycode))
         written = unmarked.strip()
-        if written.isdigit():
+        if written.isascii() and written.isdigit():
             return int(written)
         name = written.strip("<>").upper()
         code = _android_key(name) if name.startswith("KEYCODE_") else None
