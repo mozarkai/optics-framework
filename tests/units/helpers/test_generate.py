@@ -184,6 +184,10 @@ class TestGenerateTestFile:
         result = self._run_generated(csv_project, framework, extension, legacy=True)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
+        if framework == "robot":
+            suite = _generated_output(csv_project, framework)
+            assert "IF    ${available}" in suite
+            assert "RETURN" not in suite
 
     @staticmethod
     def _run_generated(csv_project, framework, extension, *, legacy=False):

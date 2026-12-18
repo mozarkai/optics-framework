@@ -115,5 +115,7 @@ class LocatorHealth:
 def rescue_lines(case: dict) -> Iterator[str]:
     for row in case.get("fallback", ()):
         step = row["path"][-1]
-        yield (f"{step['module']} › {step['keyword']}: '{row['missed']}' missed before '{row['passed']}' passed "
-               f"on passing runs {row['passing_runs']} and failing runs {row['failing_runs']}")
+        yield escape_control(
+            f"{step['module']} › {step['keyword']}: '{row['missed']}' missed before '{row['passed']}' passed "
+            f"on passing runs {row['passing_runs']} and failing runs {row['failing_runs']}"
+        )
