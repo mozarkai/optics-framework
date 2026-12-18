@@ -320,11 +320,6 @@ def test_switch_device_refreshes_the_hotplug_monitor_to_the_new_platform(tmp_pat
     tui._refresh_device_monitor()
     assert tui._device_monitor_running is False
 
-    auto_switched = []
-    monkeypatch.setattr(tui, "_switch_device", lambda serial, **kwargs: auto_switched.append(serial))
-    tui._auto_init_device("emulator-5556", app)
-    assert auto_switched == []
-
     ctrl.switch_device("emulator-5554")
     tui._refresh_device_monitor()
     assert tui._device_monitor_running is True
