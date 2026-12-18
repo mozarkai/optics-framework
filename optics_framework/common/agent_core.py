@@ -9,7 +9,7 @@ import math
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -777,6 +777,20 @@ class _RecordedCall:
         return {**self.values, **self.escaped}
 
 
+def _sensitive_reference(name: str, secrets: Collection[str]) -> bool:
+    """The rendered reference can match a token even when its bare name is safe."""
+    return saved_as_secret(name, secrets) or saved_as_secret(_var(name), secrets, literal=True)
+
+
+def _safe_aliases(taken: set[str], count: int, secrets: Collection[str]) -> Iterator[str]:
+    """Bound the search even when every generated reference is sensitive."""
+    limit = min(len(taken) + count, 16 ** (LEARNED_SECRET_MIN_LENGTH - 2) - 1)
+    for i in range(1, limit + 1):
+        name = f"v{i:x}"
+        if name not in taken and not _sensitive_reference(name, secrets):
+            yield name
+
+
 def _replacement_note(name: str) -> str:
     return (
         f"replace {REDACTED} for {name} before running: "
@@ -910,18 +924,14 @@ class Recorder:
     ) -> tuple[list[list[str]], dict[str, str], list[str]]:
         # A generated name can contain the label of the very locator we are hiding.
         taken = {*self.existing, *exported, *secrets}
-        # Short names cannot contain an embedded secret long enough to match.
-        # Allow one candidate for each occupied name plus one for every row.
-        limit = min(len(taken) + len(exported), 16 ** (LEARNED_SECRET_MIN_LENGTH - 2) - 1)
-        candidates = (f"v{i:x}" for i in range(1, limit + 1))
-        names = (n for n in candidates if n not in taken)
+        names = _safe_aliases(taken, len(exported), secrets)
         locator_secrets = _locator_secrets(secrets)
         notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
         elements = []
         aliases = {}
         for name, values in exported.items():
             safe = [] if name in held else [v for v in values if not saved_as_secret(v, locator_secrets, literal=True)]
-            if saved_as_secret(name, secrets) or (name not in held and not safe):
+            if _sensitive_reference(name, secrets) or (name not in held and not safe):
                 alias = next(names, None)
                 if alias is None:
                     return [], {}, ["Recording withheld because no safe element name was available."]
