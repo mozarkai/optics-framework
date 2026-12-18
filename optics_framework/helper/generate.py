@@ -129,6 +129,7 @@ _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
     {"FOR", "END", "IF", "ELSE", "ELSE IF", "WHILE", "TRY", "EXCEPT", "FINALLY", "BREAK", "CONTINUE", "RETURN", "VAR", "GROUP"}
 )
+_ROBOT_END = "    END"
 
 
 @dataclass(frozen=True)
@@ -791,7 +792,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "    @{health}=    optics_framework.optics.Optics.Locator Health Summary",
             "    FOR    ${line}    IN    @{health}",
             "        BuiltIn.Log To Console    ${line}",
-            "    END",
+            _ROBOT_END,
             "",
         ]
         for module_name, steps in modules.items():
@@ -824,12 +825,12 @@ class RobotGenerator(TestFrameworkGenerator):
             "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
             "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
             "        Add Module    ${name}    ${steps}",
-            "    END",
+            _ROBOT_END,
             "    FOR    ${name}    ${values}    IN    &{session_data}[elements]",
             "        FOR    ${value}    IN    @{values}",
             "            Add Element    ${name}    ${value}",
             "        END",
-            "    END",
+            _ROBOT_END,
         ]
 
 

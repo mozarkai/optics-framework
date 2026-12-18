@@ -48,6 +48,7 @@ _STATUS = "class:status"
 MAX_QUEUED_COMMANDS = 20
 
 _META = "class:meta"
+_WARN = "class:warn"
 _RUNNING = "class:running"
 
 # Popup body bounds; the terminal is the real bound, these only cap it.
@@ -299,7 +300,7 @@ class LiveTUI:
         icon_map = {
             "PASS": ("class:pass", "✓"),
             "FAIL": ("class:fail", "✗"),
-            "WARN": ("class:warn", "!"),
+            "WARN": (_WARN, "!"),
             "RUNNING": (_RUNNING, "⋯"),
             "INFO": ("class:info", "•"),
         }
@@ -323,11 +324,11 @@ class LiveTUI:
             detail += f"  [{result.strategy}]"
         out.append((_META, detail))
         if result.message:
-            msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
+            msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: _WARN}.get(result.status, _META)
             out.append((msg_style, f"  {result.message}"))
         out.append(("", "\n"))
         if result.status == ActionStatus.PASS:
-            out += [("class:warn", f"{detail_lead}{locator_health.describe(row)}\n") for row in result.rescued]
+            out += [(_WARN, f"{detail_lead}{locator_health.describe(row)}\n") for row in result.rescued]
             rows = format_log_rows(result.keyword, result.value, _LOG_CHARS) or []
             out += [(_META, f"{detail_lead}{row}\n") for row in rows]
         return out
