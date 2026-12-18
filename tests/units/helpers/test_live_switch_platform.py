@@ -257,3 +257,74 @@ def test_switch_device_unsupported_platform_refuses_with_e0501_and_surfaces_in_t
     output = asyncio.run(_run_tui_switch())
     assert "Device switch failed:" in output
     assert supported_platforms() in output
+
+
+def test_switch_device_keeps_an_identifier_the_project_sets_for_the_target_platform(tmp_path, monkeypatch):
+    start_caps = {
+        "platformName": "Android",
+        "automationName": "UiAutomator2",
+        "appPackage": "com.example.android",
+        "bundleId": "com.example.ios",
+        "udid": "emulator-5554",
+        "deviceName": "emulator-5554",
+    }
+    ctrl, _ = _make_controller(
+        tmp_path, start_caps, [("emulator-5554", "android"), ("00008110-001", "ios")], monkeypatch
+    )
+
+    ctrl.switch_device("00008110-001")
+
+    rebuilt = ctrl.manager.create_session.call_args.args[0].driver_sources[0]["appium"].capabilities
+    assert rebuilt["bundleId"] == "com.example.ios"
+    assert rebuilt["appPackage"] == "com.example.android"
+    assert rebuilt["platformName"] == "iOS"
+
+
+def test_switch_device_migrates_an_app_id_that_sits_in_grouped_appium_options(tmp_path, monkeypatch):
+    start_caps = {
+        "platformName": "Android",
+        "appium:options": {"appPackage": "com.example.android", "automationName": "UiAutomator2"},
+        "udid": "emulator-5554",
+        "deviceName": "emulator-5554",
+    }
+    ctrl, _ = _make_controller(tmp_path, start_caps, [("00008110-001", "ios")], monkeypatch)
+
+    ctrl.switch_device("00008110-001")
+
+    rebuilt = ctrl.manager.create_session.call_args.args[0].driver_sources[0]["appium"].capabilities
+    assert rebuilt["platformName"] == "iOS"
+    assert rebuilt["automationName"] == "XCUITest"
+    assert rebuilt.get("appium:bundleId") == "com.example.android"
+    assert "appium:options" not in rebuilt
+
+
+def test_switch_device_refreshes_the_hotplug_monitor_to_the_new_platform(tmp_path, monkeypatch):
+    start_caps = {
+        "platformName": "Android",
+        "automationName": "UiAutomator2",
+        "appPackage": "com.example.android",
+        "udid": "emulator-5554",
+        "deviceName": "emulator-5554",
+    }
+    ctrl, _ = _make_controller(
+        tmp_path, start_caps, [("emulator-5554", "android"), ("00008110-001", "ios")], monkeypatch
+    )
+    app = SimpleNamespace(create_background_task=lambda coro: coro.close(), invalidate=lambda: None)
+    monkeypatch.setattr(live_tui, "get_app", lambda: app)
+    tui = live_tui.LiveTUI(ctrl)
+
+    tui._start_device_monitor()
+    assert tui._device_monitor_running is True
+
+    ctrl.switch_device("00008110-001")
+    tui._refresh_device_monitor()
+    assert tui._device_monitor_running is False
+
+    auto_switched = []
+    monkeypatch.setattr(tui, "_switch_device", lambda serial, **kwargs: auto_switched.append(serial))
+    tui._auto_init_device("emulator-5556", app)
+    assert auto_switched == []
+
+    ctrl.switch_device("emulator-5554")
+    tui._refresh_device_monitor()
+    assert tui._device_monitor_running is True
