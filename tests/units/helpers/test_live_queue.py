@@ -34,6 +34,9 @@ class Controller:
             if not self.release.wait(5):
                 raise TimeoutError("test did not release the controller")
 
+    def supports_adb_hotplug(self):
+        return False
+
     def run_keyword(self, text):
         self._call(text)
         if self.outcome == "raise":
