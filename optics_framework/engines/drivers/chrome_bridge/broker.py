@@ -47,6 +47,7 @@ LOCKED_METHODS = frozenset({
     "tabs.own",
     "tabs.disown",
     "page.navigate",
+    "page.logs",
     "page.click",
     "page.type",
     "page.clear",
@@ -351,7 +352,7 @@ class ChromeBridgeBroker:
     def _check_missing_tab_id(self, instance_id: str, method: str, tab_id: Any) -> None:
         if method not in LOCKED_METHODS:
             return
-        if tab_id is not None:
+        if tab_id is not None or method == "page.logs":
             raise RequestError("bad_request", "'tabId' must be an integer.")
         if (held := self._any_held_lock(instance_id)) is not None:
             raise _locked(held[0], held[1])
@@ -366,6 +367,9 @@ class ChromeBridgeBroker:
         lock = self._locks.get(key)
         if lock is not None and hmac.compare_digest(lock.lock_id, str(params.get("lockId") or "")):
             lock.extend()
+        elif method == "page.logs":
+            # A tab's console belongs to the run that holds its current lock, even during handback.
+            raise RequestError("locked", f"Reading logs requires the current lock for tab {tab_id}.")
         elif held is not None and method in LOCKED_METHODS:
             raise _locked(tab_id, held)
 
