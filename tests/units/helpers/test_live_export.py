@@ -404,6 +404,30 @@ def test_quit_counts_only_steps_added_after_the_last_export(tmp_path, monkeypatc
     asyncio.run(journey())
 
 
+def test_quit_warns_again_after_a_command_resumes_the_session(tmp_path, monkeypatch):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch)
+        tui, app = _tui(ctrl, monkeypatch)
+
+        _submit(tui, "/quit")
+        assert app.exited is False
+        assert "2 trajectory step(s) are not exported" in _messages(tui)
+
+        _submit(tui, "/export")
+        await app.finish()
+        _record_keyword(ctrl, monkeypatch)
+        _submit(tui, "/quit")
+
+        warning = _messages(tui)
+        assert app.exited is False
+        assert warning.count("trajectory step(s) are not exported") == 2
+        _submit(tui, "/quit")
+        assert app.exited is True
+
+    asyncio.run(journey())
+
+
 def test_failed_export_keeps_the_quit_warning(tmp_path, monkeypatch):
     async def journey():
         ctrl = _controller(tmp_path, {"press_element": lambda element: None})
