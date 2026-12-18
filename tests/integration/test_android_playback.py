@@ -44,5 +44,7 @@ def test_android_receipt(tmp_path, emulator):
         with pytest.raises(OpticsError, match="E0207"):
             optics.assert_speech("declined", timeout="1", last="10")
     finally:
-        adb(emulator, "shell", "rm", "-f", folder + "/receipt.wav")
-        optics.quit()
+        try:
+            adb(emulator, "shell", "rm", "-f", folder + "/receipt.wav")
+        finally:
+            optics.quit()

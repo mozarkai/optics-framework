@@ -1770,7 +1770,7 @@ description = "HTTP/2-based RPC framework"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"google-vision\" or extra == \"vision\" or extra == \"all\" or extra == \"android-playback\""
+markers = "extra == \"google-vision\" or extra == \"vision\" or extra == \"all\" or extra == \"android-playback\" or extra == \"audio\""
 files = [
     {file = "grpcio-1.83.0-cp310-cp310-linux_armv7l.whl", hash = "sha256:fba099b716e73512d61b97f71ea3c31a72abb36904036e316bf4dd148ca8dcc8"},
     {file = "grpcio-1.83.0-cp310-cp310-macosx_11_0_universal2.whl", hash = "sha256:6755ed67cc3e454d51ae9f6e1915b80d3942fa4de956ef48dacd45ab7f40b727"},
@@ -6985,7 +6985,7 @@ android-playback = ["grpcio", "protobuf"]
 anthropic = ["anthropic"]
 appium = ["appium-python-client"]
 apple-vision = ["pyobjc-framework-vision"]
-audio = ["faster-whisper", "kokoro-onnx", "sounddevice"]
+audio = ["faster-whisper", "grpcio", "kokoro-onnx", "protobuf", "sounddevice"]
 ble = ["airhand"]
 easyocr = ["easyocr"]
 faster-whisper = ["faster-whisper"]
@@ -7011,4 +7011,4 @@ windows-ocr = ["winrt-Windows.Globalization", "winrt-Windows.Graphics.Imaging", 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "9359d244caa812590c862908fd62c6efd6e44bc622c750bc9b782a9691fdfce3"
+content-hash = "c6947521ff1b5875bcfe31c015f2aac898a5ea21de7279222b86f3665868abc4"
