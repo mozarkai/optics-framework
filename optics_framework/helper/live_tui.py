@@ -1112,8 +1112,6 @@ class LiveTUI:
 
     def _auto_init_device(self, serial: str, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
-        if not self.controller.supports_adb_hotplug():
-            return
         if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
             self._info(f"New device detected: {serial} — run /device to switch when ready")
             app.invalidate()
