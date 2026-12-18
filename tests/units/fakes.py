@@ -117,6 +117,7 @@ class Phone:
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
         self.holds, self.drags, self.scripts = [], [], []
+        self.alert, self.answered = None, []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -256,7 +257,11 @@ class PhoneDriver(DriverInterface):
         return AppiumScreen(source)
 
     def read_alert(self):
-        return None
+        return self.phone.alert
+
+    def answer_alert(self, button):
+        self.phone.answered.append(button)
+        self.phone.alert = None
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
