@@ -20,17 +20,14 @@ public final class CheckoutActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        Button checkout = new Button(this);
-        File receipt = new File(getExternalFilesDir(null), "receipt.wav");
-        if (receipt.isFile()) {
-            checkout.setText("Play receipt");
-            checkout.setOnClickListener(button -> {
-                if (player == null) player = MediaPlayer.create(this, Uri.fromFile(receipt));
-                player.start();
-            });
-            setContentView(checkout);
+        if (getIntent().getBooleanExtra("playReceipt", false)) {
+            File receipt = new File(getExternalFilesDir(null), "receipt.wav");
+            player = MediaPlayer.create(this, Uri.fromFile(receipt));
+            if (player == null) throw new IllegalStateException("Cannot play receipt.wav");
+            player.start();
             return;
         }
+        Button checkout = new Button(this);
         checkout.setText("Open checkout");
         checkout.setOnClickListener(button -> {
             WebView.setWebContentsDebuggingEnabled(true);
