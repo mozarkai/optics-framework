@@ -672,6 +672,8 @@ class LiveTUI:
             return
         if text.split()[0].lower() != "/device":
             self._discard_armed = None
+        # A command means the user is staying: the next quit warns again about what it would drop.
+        self._quit_armed = False
         if self._stopping:
             return
         if self._exit_when_idle:
