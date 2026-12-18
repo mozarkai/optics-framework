@@ -35,13 +35,9 @@
     };
   }
 
+  // At the first entry back does nothing. navigation.canGoBack counts only this origin's entries, so it cannot say.
   function historyBack() {
-    const canGoBack = window.navigation && 'canGoBack' in window.navigation
-      ? window.navigation.canGoBack
-      : history.length > 1;
-    if (!canGoBack) return { wentBack: false };
     history.back();
-    return { wentBack: true };
   }
 
   function normalizeSpace(text) {

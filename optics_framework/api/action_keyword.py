@@ -25,6 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
@@ -184,12 +185,9 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
     available_texts = [
         el.get("text") for el in interactive if isinstance(el, dict) and el.get("text")
     ]
-    raise OpticsError(
-        Code.E0201,
-        message=(
-            f"Option '{option}' not found in dropdown '{dropdown_element}'. "
-            f"Available options: {available_texts}"
-        ),
+    raise ElementNotFound(
+        option,
+        hint=f"Available options in '{dropdown_element}': {available_texts}",
     )
 
 
@@ -331,7 +329,9 @@ class ActionKeyword:
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
+        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
+            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -344,7 +344,7 @@ class ActionKeyword:
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
         self._heals = HealRecord()
-        self._heal_popup_stop: Optional[OpticsError] = None
+        self._heal_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
@@ -395,18 +395,21 @@ class ActionKeyword:
                 keyword_catalog=self._heal_catalog,
                 curate=True,
                 guide=HEAL_GUIDE,
+                decider=self._decider,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         started = time.time()
-        with changing_screen():
+        with changing_screen(), keyword_outcome.apart():
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
         if trajectory.collecting():
             trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
-        stop, self._heal_popup_stop = self._heal_popup_stop, None
+        stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
+        if result.ok:
+            keyword_outcome.clear_found(healed=True)
         self._log_heal_outcome(result, func_name, element, intent_args, value)
         return result.ok
 
@@ -496,8 +499,9 @@ class ActionKeyword:
                 self.ai_self_heal_enabled = original_enabled
             return KeywordExecResult(ok=True)
         except OpticsError as exc:
-            if exc.code in _POPUP_STOPS:
-                self._heal_popup_stop = exc
+            # The action ran, or part of it did, or the device is gone: another turn would repeat it or fail the same way.
+            if exc.code in (*_POPUP_STOPS, Code.E0405, Code.E0106) or isinstance(exc, PartlyActed):
+                self._heal_stop = exc
                 raise
             return KeywordExecResult(ok=False, message=str(exc.message))
         except Exception as exc:  # noqa: BLE001 - never crash the heal loop
@@ -815,12 +819,14 @@ class ActionKeyword:
             else:
                 self.driver.press_element(located, 1)
 
-        try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
-        except OpticsError as e:
-            internal_logger.debug(f"Popup target '{target}' not found: {e}")
+        # The popup's target is not the step's element, so its lookups and errors belong to no step.
+        with keyword_outcome.apart():
+            try:
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
+            except OpticsError as e:
+                internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
 
     def _popup_while_waiting(self) -> Callable[[], None]:
@@ -1062,6 +1068,7 @@ class ActionKeyword:
         except Exception as e:
             if fallback.advances(e) and fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
         if result:
@@ -1645,9 +1652,10 @@ class ActionKeyword:
         ``online``, whether it picks up where it stopped, such as syncing a saved order.
 
         Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
-        were when the session ends), Playwright sessions in every browser, and Selenium sessions in Chrome. Other
-        drivers and browsers raise E0105. A phone can take a few seconds to reconnect after ``online``, so check the
-        app with an assertion that waits.
+        were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome, and the
+        chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
+        E0105. A phone can take a few seconds to reconnect after ``online``, so check the app with an assertion
+        that waits.
 
         :param state: offline or online.
         :param event_name: The event triggering the change.
@@ -1655,6 +1663,48 @@ class ActionKeyword:
         wanted = _choice(state, "state", _NETWORK_STATES)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
         self.driver.set_network(wanted, event_name=event_name)
+
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """
+        Answer the app's fetch and XHR requests to ``url`` with a made-up response, as a tester who needs the
+        server to fail or to return data that it does not have.
+
+        The request does not reach the server. The mock stays on every tab of the session until ``Clear Mocks``
+        or the end of the session; on Playwright with case isolation, until the end of the case. A later mock of
+        the same ``url`` replaces it, and the newest mock that fits a request answers it. Supported on Playwright
+        sessions (matching the initial request URL; responses returned by a service worker, including cached
+        responses, are not mocked, and a service worker's own network requests are mocked only on Chromium) and
+        the chrome driver, where a request still reaches the server from a frame of another site, through a
+        service worker, and from a popup before the run moves to it. Other drivers raise E0105.
+
+        :param url: The requests to answer, written as the ``url`` of Wait For Response.
+        :param status: The status of the response.
+        :param body: The body of the response.
+        :param content_type: The Content-Type header of the response.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        header = str(content_type).strip()
+        if not header or any(ord(ch) < 32 or ord(ch) == 127 for ch in header):
+            raise OpticsError(Code.E0403, message="content_type must be a single-line HTTP header value")
+        self.driver.mock_response(url, _bounded(status, "status", 100, 599), str(body), header)
+
+    def clear_mocks(self) -> None:
+        """
+        Remove every mock of Mock Response, so each request reaches its server again.
+        """
+        self.driver.clear_mocks()
+
+    def use_virtual_authenticator(self) -> None:
+        """
+        Create and use passkeys with a made-up device, as a person who approves each passkey prompt with a
+        fingerprint.
+
+        From this step on, the session's tabs register a passkey and sign in with it, and no system dialog
+        opens. A passkey stays in the tab that made it and ends with the session. Supported on the chrome
+        driver; other drivers raise E0105.
+        """
+        self.driver.use_virtual_authenticator()
 
     def get_clipboard_text(self) -> str:
         """
@@ -1786,7 +1836,8 @@ class ActionKeyword:
             return script, args
 
         try:
-            parsed = json.loads(script_or_json)
+            # The runner and the SDK replace ${name} in this param before the keyword gets it, so a key may hold a secret.
+            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403, show_key=False)
             if not isinstance(parsed, dict):
                 return script, args
 

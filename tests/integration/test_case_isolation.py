@@ -52,11 +52,12 @@ def _project(path, driver, capabilities, cases, modules, server=None):
 
 
 def _run_and_fail(path, runner):
+    project = str(path)
     if runner == "pytest":
         with pytest.raises(OpticsError, match="Pytest execution failed"):
-            run_project(str(path), runner=runner, use_printer=False)
+            run_project(project, runner=runner, use_printer=False)
     else:
-        assert run_project(str(path), runner=runner, use_printer=False) is False
+        assert run_project(project, runner=runner, use_printer=False) is False
 
 
 def _cases(path):
@@ -89,7 +90,7 @@ def test_case_browser_is_fresh_and_hooks_share_it(tmp_path, request, checkout, r
             ("Open", "Assert Equality", "${login}", "demo-seed"),
         ]
     else:
-        server = request.getfixturevalue("server_url")
+        server = request.getfixturevalue("server_url")  # NOSONAR only the selenium rows start a WebDriver server
         capabilities = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
         seed_check = []
     _project(tmp_path, driver, capabilities, [

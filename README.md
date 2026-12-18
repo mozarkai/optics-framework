@@ -84,7 +84,7 @@ pip install "optics-framework[appium,easyocr]"
 | Kind | Extras |
 |---|---|
 | **Drivers** | `appium` · `selenium` · `playwright` · `ble` |
-| **OCR** | `apple-vision` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
+| **OCR** | `apple-vision` · `windows-ocr` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
 | **AI** | `gemini` · `openai` · `anthropic` |
 | **MCP server** | `mcp` |
 | **Bundles** | `mobile` · `web` · `vision` · `llm` · `all` |
@@ -156,7 +156,7 @@ Each keyword that acts on an element tries these ways in order and stops at the 
 |---|---|---|
 | 1 | XPath | Queries the accessibility tree through the driver |
 | 2 | Text | Finds the visible text, CSS or class in the page source |
-| 3 | OCR | Reads the screenshot with Apple Vision, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
+| 3 | OCR | Reads the screenshot with Apple Vision, Windows OCR, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
 | 4 | Image | Matches a reference picture of the element on the screenshot |
 | 5 | AI self-heal (optional) | An LLM reads the screen and recovers with the same keywords |
 
@@ -326,7 +326,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 
 | Kind | Keywords |
 |---|---|
-| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Set Network · Get Text · Sleep · Execute Script |
+| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Set Network · Mock Response · Clear Mocks · Use Virtual Authenticator · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
@@ -361,7 +361,7 @@ Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://
 git clone git@github.com:mozarkai/optics-framework.git
 cd optics-framework
 pipx install poetry
-poetry install --with dev,test
+poetry install --with dev,test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
 poetry run pytest
 poetry run pre-commit run --all-files
 ```

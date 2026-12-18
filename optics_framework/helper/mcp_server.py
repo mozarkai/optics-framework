@@ -21,11 +21,13 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 import cv2
+import uvicorn
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from starlette.routing import Match, Route
 
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES
+from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES, _humanize_keyword
 from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
@@ -62,6 +64,7 @@ from optics_framework.common import session_owners
 from optics_framework.common.http_guard import (
     acting_as,
     allowed_hosts,
+    check_http_guards,
     cors_origins,
     current_caller,
     http_guards,
@@ -73,6 +76,8 @@ from optics_framework.common.logging_config import (
     drain_console_logs,
     internal_logger,
 )
+from optics_framework.common.server_metrics import METRICS_PATH, request_timer, serve_metrics
+from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, max_sessions, probe_endpoints
 from optics_framework.common.screen_snapshot import (
     diff,
     Row,
@@ -133,6 +138,7 @@ def _sized_camera(capabilities: dict[str, Any], settings: dict[str, Any] | None 
 
 try:
     from fastmcp import FastMCP
+    from fastmcp import settings as fastmcp_settings
     from fastmcp.exceptions import ToolError
     from fastmcp.server.dependencies import get_context, get_http_headers, get_http_request
     from fastmcp.tools import Tool, ToolResult
@@ -141,7 +147,7 @@ try:
 
     _FASTMCP_IMPORT_ERROR: ImportError | None = None
 except ImportError as _e:  # pragma: no cover - exercised only without the extra
-    FastMCP = None  # type: ignore[assignment,misc]
+    FastMCP = fastmcp_settings = None  # type: ignore[assignment,misc]
     ToolError = RuntimeError  # type: ignore[assignment,misc]
     Tool = ToolResult = Image = TextContent = ToolAnnotations = get_context = get_http_headers = get_http_request = None  # type: ignore[assignment,misc]
     _FASTMCP_IMPORT_ERROR = _e
@@ -174,7 +180,8 @@ SERVER_INSTRUCTIONS = (
     "`driver=\"playwright\"`, `app=\"<url>\"`; a remote browser's endpoint goes in `url`. "
     "Device: `driver=\"appium\"` with `url` and `capabilities`. For the mobile site, add "
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
-    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
+    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. On a Mac `\"background\": true` in "
+    "`capabilities` keeps the app, or a headed Chromium or Chrome, behind the user's windows. "
     "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
     "2. `driver=\"chrome\"` drives the user's own signed-in Chrome, Brave or Edge. To sign in on the web, ask the "
     "user whether to use it. If yes, read `optics://browser-profiles`, ask which row to use and pass its `selector` "
@@ -1066,7 +1073,7 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     steps = []
     for n, s in enumerate(session.steps, 1):
         calls = s.prepared.calls if s.prepared else ()
-        keyword = ", ".join(expose_api._humanize_keyword(c.keyword) for c in calls) or "Check"
+        keyword = ", ".join(_humanize_keyword(c.keyword) for c in calls) or "Check"
         steps.append({"n": n, "verb": _TOOLS[s.action.verb][0], "keyword": keyword, "ok": s.ok,
                       "verified": s.verdict.verified})
     modules_csv, elements_csv = session.recorder.csv()
@@ -1087,7 +1094,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = slot.session.expand_refs(slug, request_params)
+                request_params = await slot.session.expand_refs(slug, request_params)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
@@ -1277,9 +1284,18 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
     if slot.sounds:
         head.append(f"sound through {', '.join(slot.sounds)}: run_keyword {', '.join(sorted(sounds - unsupported))}")
     if not device.app:
-        return await _first_look(sid, head)
+        return await _first_look(sid, [*head, *_session_notes(sid)])
     shown = await _act(Action("open", target=device.app, text=device.app), "full", sid)
-    return _reply([*head, shown.content[0].text], is_error=shown.is_error)
+    return _reply([*head, *_session_notes(sid), shown.content[0].text], is_error=shown.is_error)
+
+
+def _session_notes(sid: str) -> list[str]:
+    """What each driver learned when its session started, such as an app that stays behind other windows."""
+    session = expose_api.session_manager.get_session(sid)
+    if session is None or session.driver is None:
+        # The session ended when its app did not open, or it has no device.
+        return []
+    return [note for driver in session.driver.instances for note in driver.session_notes()]
 
 
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
@@ -1376,7 +1392,7 @@ def _add_keyword_tools(mcp: "FastMCP") -> set[str]:
         hints = _annotations(destructive=True) if name in _DESTRUCTIVE_KEYWORDS else _annotations(
             read_only=is_read_only(name), idempotent=is_idempotent(name),
         )
-        description = inspect.getdoc(fn) or expose_api._humanize_keyword(name)
+        description = inspect.getdoc(fn) or _humanize_keyword(name)
         wrapper = _make_keyword_tool(name, keyword_params(fn))
         mcp.add_tool(Tool.from_function(wrapper, description=description, annotations=hints))
         reflected.add(name)
@@ -1517,7 +1533,10 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
-        strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
+        decision_models: Annotated[dict[str, Any] | None, Field(description=(
+            'A smaller model for a closed choice: {"features": {"recording_cleanup": {"engine": <llm_provider>, "model": "..."}}}.'
+        ))] = None,
+        strict_element_match: Annotated[bool, Field(description="Exact text matches only.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
         fallbacks_while_waiting: Annotated[bool, Field(description="End a locator's wait once a later one shows.")] = True,
         audio_sources: Annotated[list[str | dict[str, dict[str, Any]]], Field(
@@ -1542,7 +1561,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         }
         fields = {
             "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
-            "llm_model": llm_model or None, "strict_element_match": strict_element_match,
+            "llm_model": llm_model or None, "decision_models": decision_models or {}, "strict_element_match": strict_element_match,
             "ocr_while_waiting": ocr_while_waiting, "fallbacks_while_waiting": fallbacks_while_waiting,
         }
         return await _start_each(own, devices, engines, fields)
@@ -1712,6 +1731,38 @@ def _add_core_tools(mcp: "FastMCP", core: list[tuple[Callable[..., Any], Any, st
         mcp.add_tool(tool)
 
 
+def _serve_http(mcp: "FastMCP", transport: str, host: str, port: int) -> None:
+    """Serve MCP with the probes and ``/metrics`` of ``optics serve``; a SIGTERM drains as it does there."""
+    try:
+        timeout_s = drain_timeout_s()
+        expose_api.session_manager.limit = max_sessions()
+    except ValueError as e:
+        raise SystemExit(f"optics mcp: {e}") from e
+    mcp_route = Route(fastmcp_settings.streamable_http_path, endpoint=serve_metrics)
+    # fastmcp matches MCP's path first, so a route whose path it takes would never answer, and an open probe path
+    # there would let anyone reach MCP without the token.
+    routes = {
+        path: endpoint for path, endpoint in {**probe_endpoints(expose_api.server_state), METRICS_PATH: serve_metrics}.items()
+        if mcp_route.matches({"type": "http", "path": path, "method": "GET"})[0] is Match.NONE
+    }
+    for path, endpoint in routes.items():
+        mcp.custom_route(path, methods=["GET"], include_in_schema=False)(endpoint)
+    app = mcp.http_app(
+        transport=transport,
+        # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
+        host_origin_protection="auto", allowed_hosts=allowed_hosts() or None, allowed_origins=cors_origins() or None,
+        # Only the probes skip the token. A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
+        middleware=[request_timer(), *http_guards(open_paths=frozenset(routes) - {METRICS_PATH},
+                                                  expose_headers=("mcp-session-id",))],
+    )
+    # fastmcp's own uvicorn settings, under a server whose first SIGTERM waits for the open sessions
+    config = uvicorn.Config(
+        app, host=host, port=port, lifespan="on", timeout_graceful_shutdown=2, ws="websockets-sansio",
+        log_level=fastmcp_settings.log_level.lower(),
+    )
+    DrainingServer(config, expose_api.server_state, timeout_s).run()
+
+
 def run_mcp_server(
     transport: str = "stdio", host: str = "127.0.0.1", port: int = 8090, toolset: str | None = None,
 ) -> None:
@@ -1735,16 +1786,9 @@ def run_mcp_server(
         if transport == "stdio":
             mcp.run(transport="stdio")
         else:
+            check_http_guards()
             warn_if_exposed("optics mcp", host)
-            mcp.run(
-                transport=transport, host=host, port=port,
-                # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
-                host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
-                allowed_origins=cors_origins() or None,
-                # No path skips the token: fastmcp serves no probe, and its path setting can put MCP at "/".
-                # A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
-                middleware=http_guards(open_paths=frozenset(), expose_headers=("mcp-session-id",)),
-            )
+            _serve_http(mcp, transport, host, port)
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
         for sid, slot in _STATES.items():
@@ -1754,6 +1798,8 @@ def run_mcp_server(
         _ENDED.clear()
         expose_api.session_manager.terminate_all()
         expose_api.server_reads_allowed = False
+        expose_api.server_state.draining = False
+        expose_api.session_manager.limit = 0
     if transport == "stdio" and not drain_console_logs():
         # The listener is stuck writing to an unread stderr while holding the stdout
         # buffer lock, so a normal interpreter shutdown would hang or abort.

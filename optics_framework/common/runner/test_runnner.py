@@ -15,6 +15,7 @@ from collections import Counter
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
+from optics_framework.api.flow_control import StepFailed
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
 from optics_framework.common.runner.keyword_register import keyword_not_found, suggest_keyword
@@ -53,13 +54,14 @@ from optics_framework.common.events import (
     Event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    bind_params, check_dry_run_args, defined_variables, dry_run_args, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder,
+    dry_run_value, names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments,
+    step_candidates, undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -272,7 +274,8 @@ async def queue_event(event: Event, event_manager) -> None:
     recorder = test_context.repeat_recorder.get()
     if recorder is not None:
         recorder.event(event)
-    internal_logger.debug(f"Queueing event: {event.model_dump()}")
+    if internal_logger.isEnabledFor(logging.DEBUG):
+        internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
 
@@ -377,6 +380,7 @@ class TestRunner(Runner):
         self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
+        self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -542,6 +546,8 @@ class TestRunner(Runner):
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
+        warning: Optional[str] = None,
+        rescued: dict[str, str] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -564,7 +570,9 @@ class TestRunner(Runner):
                    else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **(rescued or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
             },
             args=args,
@@ -698,6 +706,7 @@ class TestRunner(Runner):
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
+        self.locator_health.add(outcome.locators, self._device)
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -710,6 +719,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
+            rescued=locator_health.step_extra(outcome.locators),
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -1088,40 +1098,59 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
+        self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
-        for name in defined_variables(method, keyword_node.params):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._hold_placeholders(defined_variables(method, keyword_node.params))
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
-        for name in dry_run_names(method, value):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._check_params(
+            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        )
+        if undefined:
+            raise undefined[0]
+        refuse_store_as_without_value(method, store_as)
+        check_dry_run_args(method, args)
+        others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
+        self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
             self._dry_run_steps(module, path)
 
+    def _hold_placeholders(self, names: list[str]) -> None:
+        for name in names:
+            self.elements.store(name, dry_run_placeholder(name))
+
     def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
-        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
+        """Check the steps of a module a step always runs, in its place, so later steps know the names they define.
+
+        A step that fails fails with the run's ``StepFailed``: the path to it, as "Inner › Sleep: …", with its own error as the cause.
+        """
         if module_name in path:
             raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
         steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
         if not steps:
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         for keyword, params in steps:
-            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
-                self._dry_run_steps(keyword, (*path, module_name))
-            else:
-                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            try:
+                if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
+                    self._dry_run_steps(keyword, (*path, module_name))
+                else:
+                    self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            except OpticsError as e:
+                raise StepFailed.inside(module_name, keyword, e) from e
 
     def _names_the_project_may_define(self) -> Counter[str]:
         """How many steps may define each name, counted once per dry run over every module.
@@ -1138,9 +1167,9 @@ class TestRunner(Runner):
             )
         return self._project_names
 
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
+    def _check_params(self, name: str, method: Callable, candidates: List[List[Any]]) -> None:
         """Bind every combination of values a run may try, so a step that cannot run fails in dry_run too."""
-        for combo in fallback.combinations(step_candidates(method, params, self.elements)):
+        for combo in fallback.combinations(candidates):
             bind_params(name, method, *step_arguments(method, combo, self.elements))
 
     async def _dry_run_step(
@@ -1162,7 +1191,7 @@ class TestRunner(Runner):
         self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
         try:
-            self._dry_run_keyword(keyword_node, keyword_result)
+            warning = self._dry_run_warned(keyword_node, keyword_result)
         except (ValueError, OpticsError) as e:
             explanation = explain(e)
             reason = explanation.summary
@@ -1194,9 +1223,21 @@ class TestRunner(Runner):
             start_time=start_time,
             end_time=time.time(),
             elapsed=time.time() - start_time,
+            warning=warning or None,
         )
+        keyword_result.warning = warning
         self._update_status(keyword_result, "PASS", 0.0, test_case_result.name)
         return True
+
+    def _dry_run_warned(self, keyword_node: KeywordNode, keyword_result: Any) -> str:
+        """Dry-run the step, and return what its checks warn of, masked."""
+        warnings: list[str] = []
+        collecting = test_context.dry_run_warnings.set(warnings)
+        try:
+            self._dry_run_keyword(keyword_node, keyword_result)
+        finally:
+            test_context.dry_run_warnings.reset(collecting)
+        return mask_secrets(" ".join(warnings))
 
     async def execute_test_case(self, test_case: str) -> TestCaseResult:
         return await self._process_test_case(test_case, dry_run=False)
@@ -1225,7 +1266,7 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             self._write_failed_steps_elements()
-            self._log_popup_summary()
+            self._log_summaries()
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
@@ -1236,8 +1277,8 @@ class TestRunner(Runner):
         if self.popup_run.stop:
             guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
 
-    def _log_popup_summary(self) -> None:
-        for line in self.popup_run.summary_lines():
+    def _log_summaries(self) -> None:
+        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
             execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:
@@ -1356,21 +1397,21 @@ class PytestRunner(TestRunner):
     async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         if cases is not None:
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
-        result = await self._run_pytest(list(self._cases), dry_run=False)
+        exit_code = await self._run_pytest(list(self._cases), dry_run=False)
         reported_failure = (
             test_context.repeat_recorder.get() is not None
             and any(case.status not in ("PASS", "NOT_RUN") for case in self.result_printer.test_state.values())
         )
-        if not result and not reported_failure:
+        failed_only = exit_code == pytest.ExitCode.TESTS_FAILED and reported_failure
+        if exit_code != pytest.ExitCode.OK and not failed_only:
             raise RuntimeError(_PYTEST_FAILED)
 
     async def dry_run_all(self) -> None:
-        result = await self._run_pytest(list(self._cases), dry_run=True)
-        if not result:
+        if await self._run_pytest(list(self._cases), dry_run=True) != pytest.ExitCode.OK:
             raise RuntimeError(_PYTEST_FAILED)
 
-    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
-        """Run a test suite using pytest, generating test files and handling results; returns True if all tests passed, False otherwise."""
+    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> int:
+        """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
         self._guard = SetupGuard()
         self._stop = None
         use_secrets(self.elements.secrets)
@@ -1437,7 +1478,7 @@ def runner():
                             self._active_future.cancel()
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            self._log_popup_summary()
+            self._log_summaries()
         if self._stop is not None:
             raise self._stop
 
@@ -1458,4 +1499,4 @@ def runner():
             ),
             self.event_manager,
         )
-        return result == 0
+        return int(result)

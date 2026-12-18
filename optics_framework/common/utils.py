@@ -1,10 +1,9 @@
 from datetime import datetime
 import difflib
 import hashlib
-from fuzzywuzzy import fuzz
+import importlib
 import re
 import os
-import cv2
 import json
 import base64
 import threading
@@ -21,13 +20,32 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
+from functools import lru_cache
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.text_match import close_label, holds_words, same_label
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
+
+
+class LazyModule:
+    """A module imported on first attribute access, so a command that never uses it does not pay for the import."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._module: Any = None
+
+    def __getattr__(self, attribute: str) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attribute)
+
+
+# OpenCV costs more than a tenth of a second to import, and the CLI imports this module for every command.
+cv2 = LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
@@ -59,11 +77,15 @@ def var_refs(text: str) -> Iterator[VarRef]:
         pos = close + 1
 
 
-def substitute_vars(text: str, value: Callable[[VarRef], str]) -> str:
-    """Replace each ``${name}`` in ``text`` with ``value(ref)``."""
+def substitute_vars(text: str, value: Callable[[VarRef], str], *, unescape: bool = False) -> str:
+    """Replace each ``${name}`` in ``text`` with ``value(ref)``. An escaped ``$${name}`` reaches ``value`` too, with its
+    ``$`` kept, unless ``unescape`` writes it as the literal ``${name}``."""
     parts, pos = [], 0
     for ref in var_refs(text):
-        parts += (text[pos:ref.start], value(ref))
+        if unescape and ref.escaped:
+            parts += (text[pos:ref.start - 1], text[ref.start:ref.end])
+        else:
+            parts += (text[pos:ref.start], value(ref))
         pos = ref.end
     parts.append(text[pos:])
     return "".join(parts)
@@ -86,6 +108,43 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+_RECEIVER = object()
+
+
+def _stops_unwrap(function: Any) -> bool:
+    return hasattr(function, "__signature__") or isinstance(function, types.MethodType)
+
+
+@lru_cache(maxsize=1024)
+def _function_signature(function: types.FunctionType, bound: bool) -> Optional[inspect.Signature]:
+    return _read_signature(types.MethodType(function, _RECEIVER) if bound else function)
+
+
+def _read_signature(method: Callable) -> Optional[inspect.Signature]:
+    try:
+        return inspect.signature(method)
+    except (TypeError, ValueError):
+        return None
+
+
+def cached_signature(method: Callable) -> Optional[inspect.Signature]:
+    """``inspect.signature(method)``, remembered per plain function and whether it is bound.
+
+    One step asks for the same keyword's signature several times, and each read walks every wrapper.
+    The cache key is never the bound method or its wrapper: they hold the instance, so the cache would keep
+    a whole session alive. Builtins, partials and other callables are read uncached.
+    """
+    try:
+        target = inspect.unwrap(method, stop=_stops_unwrap)
+    except ValueError:
+        return None
+    if isinstance(target, types.MethodType) and isinstance(target.__func__, types.FunctionType):
+        return _function_signature(target.__func__, True)
+    if isinstance(target, types.FunctionType):
+        return _function_signature(target, False)
+    return _read_signature(method)
+
+
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]
@@ -99,7 +158,8 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    names = list(inspect.signature(method).parameters) if raw else []
+    signature = cached_signature(method) if raw else None
+    names = list(signature.parameters) if signature else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0
     for param in params:
@@ -131,28 +191,15 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
 
 def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
     """``values`` with each ``${name}`` that ``elements`` holds replaced as the runner does; any other ``${...}`` stays as written."""
+    def known(ref: VarRef) -> str:
+        held = elements.get_element(ref.name.strip())
+        return str(held[0]) if held else f"${{{ref.name}}}"
     found: list[str] = []
     for value in values:
         name = whole_var_name(value)
         held = elements.get_element(name) if name else None
-        found.extend(held or [_with_known_inline(elements, value)])
+        found.extend(held or [substitute_vars(value, known, unescape=True)])
     return found
-
-
-def _with_known_inline(elements: ElementStore, text: str) -> str:
-    parts, pos = [], 0
-    for ref in var_refs(text):
-        if ref.escaped:
-            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
-            pos = ref.end
-            continue
-        held = elements.get_element(ref.name.strip())
-        if not held:
-            continue
-        parts += (text[pos:ref.start], str(held[0]))
-        pos = ref.end
-    parts.append(text[pos:])
-    return "".join(parts)
 
 
 def unescape_vars(method: Any, params: list) -> list:
@@ -183,10 +230,15 @@ def require_store_name(name: str) -> None:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
 
 
+def nothing_to_store(name: str) -> OpticsError:
+    """The error of a ``store_as`` on a keyword with no value, raised by a run and by a dry run alike."""
+    return OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+
+
 def store_result(elements: ElementStore, name: str, result: Any) -> str:
     require_store_name(name)
     if result is None:
-        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+        raise nothing_to_store(name)
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
@@ -581,8 +633,7 @@ _absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
 
 @contextmanager
 def absence_check() -> Iterator[None]:
-    """Inside, compare_text takes no near spelling: a check that a text is gone must not see it in another text,
-    such as ``Account Found`` in ``Account Not Found``."""
+    """Inside, a text takes no typo: a check that a text is gone must not see it in a text spelled close to it."""
     token = _absence_check.set(True)
     try:
         yield
@@ -590,53 +641,24 @@ def absence_check() -> Iterator[None]:
         _absence_check.reset(token)
 
 
+def close_text(have: str, wanted: str) -> bool:
+    """``close_label`` outside an absence check."""
+    return not _absence_check.get() and close_label(have, wanted)
+
+
 def compare_text(given_text, target_text, strict: bool = False):
-    """
-    Compare two text values using exact, partial, and fuzzy matching.
-    Returns True if the texts match closely enough, otherwise False.
-
-    strict=True restricts the comparison to an exact match only -- no partial/substring
-    or fuzzy fallback -- for presence/assertion checks where a false positive is unacceptable.
-    """
-    # Normalize both texts (case insensitive, strip whitespace)
-    given_text = given_text.strip().lower()
-    target_text = target_text.strip().lower()
-
-    # Check if either of the strings is empty and return False if so
-    if not given_text or not target_text:
-        internal_logger.debug(f"One or both texts are empty: given_text='{given_text}', target_text='{target_text}'")
+    """Whether ``given_text`` shows ``target_text``: the same text ignoring case, else, unless ``strict``,
+    the same label once normalized, its words whole and side by side, or, outside an absence check, the label with typos."""
+    given, target = given_text.strip().lower(), target_text.strip().lower()
+    if not given or not target:
         return False
-
-    # 1. Exact Match (return immediately)
-    if given_text == target_text:
-        internal_logger.debug(f"Exact match found: '{given_text}' == '{target_text}'")
-        internal_logger.debug(f'Exact match found for text: {given_text}')
+    if given == target:
         return True
-
     if strict:
-        internal_logger.debug(f"Strict match required; no exact match for '{given_text}' and '{target_text}'.")
         return False
-
-    # 2. Partial Match (substring, return immediately)
-    if target_text in given_text:
-        internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
-        internal_logger.debug(f'Partial match found for text: {target_text}')
+    if same_label(given_text, target_text) or holds_words(given_text, target_text):
         return True
-
-    if _absence_check.get():
-        return False
-
-    # 3. Fuzzy Match (only if exact and partial checks fail)
-    fuzzy_match_score = fuzz.ratio(given_text, target_text)
-    internal_logger.debug(f"Fuzzy match score for '{given_text}' and '{target_text}': {fuzzy_match_score}")
-    if fuzzy_match_score >= 80:  # Threshold for "close enough"
-        internal_logger.debug(f"Fuzzy match found: score {fuzzy_match_score}")
-        internal_logger.debug(f"Fuzzy match found for text: {given_text}, matched text '{target_text}' with fuzzy score {fuzzy_match_score} ")
-        return True
-
-    # If no matches found, return False
-    internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
-    return False
+    return close_text(given_text, target_text)
 
 
 _stamp_lock = threading.Lock()
@@ -1009,6 +1031,32 @@ def save_interactable_elements(elements, output_dir):
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
+
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
+    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
+    repeated: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj and not repeated:
+                repeated.append(key)
+            obj[key] = value
+        return obj
+    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
+    parsed = json.loads(text, object_pairs_hook=once, **options)
+    if repeated:
+        key = f"'{repeated[0]}'" if show_key else "a key"
+        raise OpticsError(code, message=(
+            f"{name}: {key} is written twice in one object; only the last would be read. "
+            "Rename one, or merge them into one entry."
+        ))
+    return parsed
+
+
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
     env_config = os.environ.get("TEST_SESSION_ENV_VARIABLES")
@@ -1016,16 +1064,30 @@ def load_config(default_config: dict) -> dict:
         return default_config
 
     try:
-        # Expect proper JSON in the env var
-        incoming = json.loads(env_config)
-        if not isinstance(incoming, dict):
-            internal_logger.info("Failed to load config from env: top-level JSON must be an object")
-            return default_config
-        merged = {**default_config, **incoming}
-        return merged
-    except Exception as e:
-        internal_logger.info(f"Failed to load config from env: {e}")
-        return default_config
+        incoming = parse_json(env_config, "TEST_SESSION_ENV_VARIABLES")
+    except json.JSONDecodeError as e:
+        # The decoder's msg and position only: CI often puts credentials in this variable.
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not JSON: {e.msg} at line {e.lineno} column {e.colno}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        )) from None
+    except ValueError:
+        # Only an integer past Python's digit limit gets here; its text holds no part of the value.
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads. "
+            "Write it as a JSON string, or unset the variable to run on the generated config."
+        )) from None
+    except RecursionError:
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads. "
+            "Flatten it, or unset the variable to run on the generated config."
+        )) from None
+    if not isinstance(incoming, dict):
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        ))
+    return {**default_config, **incoming}
 
 def parse_special_key(text: str) -> Optional[SpecialKey]:
     """Check if the input text represents a single special key in <key> format."""
@@ -1627,6 +1689,6 @@ def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]
     The order decides which test case runs first and which of two definitions wins, so it
     must not depend on the file system, which lists a folder in its own order.
     """
-    for root, dirs, files in os.walk(folder_path):
+    for root, dirs, files in os.walk(folder_path):  # NOSONAR serve refuses a remote caller's project_path before any walk
         dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
         yield root, dirs, sorted(files)

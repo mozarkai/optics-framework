@@ -12,7 +12,8 @@ pytestmark = pytest.mark.white_box
 
 def _get_logs(messages):
     keywords = AppManagement.__new__(AppManagement)
-    keywords.driver = SimpleNamespace(read_logs=lambda since_last_call: [
+    keywords._config = None
+    keywords.driver = SimpleNamespace(read_logs=lambda since_last_call, own_only=False: [
         log_record("console", level, message) for level, message in messages
     ])
     return keywords.get_logs

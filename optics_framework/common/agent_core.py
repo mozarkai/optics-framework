@@ -9,7 +9,7 @@ import math
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +69,7 @@ VALUE_PARAMS = {
     **TYPED_VALUE_PARAMS,
     "assert_text": "expected",
     "set_clipboard_text": "text",
+    "handle_dialogs": "text",
     "speak": "speech",
     "send_tones": "digits",
     "dial": "number",
@@ -550,7 +551,7 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
             if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
-                    "use one only in a locator, or in a value to type, speak, dial, copy or assert"
+                    "use one only in a locator, or in a value to type, speak, dial, copy, answer a prompt with or assert"
                 )
 
 
@@ -888,11 +889,30 @@ class AgentSession:
     async def _read(self, max_rows: int = 80, query: str = "", png: bytes | None = None) -> Snapshot | None:
         if self.refs.latest is None:
             self._focus = Focus()  # a keyword run outside this session cleared the screen and may have moved focus
+        elements = await self._elements(png)
+        return None if elements is None else self.refs.snapshot(elements, max_rows=max_rows, query=query)
+
+    async def _elements(self, png: bytes | None = None) -> list[dict] | None:
         try:
-            elements = await self.read(png)
+            return await self.read(png)
         except OpticsError as exc:
             raise as_fail(exc) from exc
-        return None if elements is None else self.refs.snapshot(elements, max_rows=max_rows, query=query)
+
+    async def _moved(self, targets: Iterable[tuple[Row, Ladder]]) -> bool:
+        """True, with a new read as the last screen, when a row that no locator names is no longer where its locators look."""
+        placed = [row.ref for row, _ in targets if self.refs.found_by_place(row.ref)]
+        if not placed:
+            return False
+        elements = await self._elements()
+        if elements is None:
+            raise Fail("other", UNREADABLE)
+        # A page that only shifted keeps its rows at their locators, so the refs of the caller stay as they are.
+        now = RefTable()
+        now.snapshot(elements)
+        if all(self.refs.same_place(ref, now) for ref in placed):
+            return False
+        self.refs.snapshot(elements)
+        return True
 
     async def _after(self, p: Prepared, typed: str, error: Fail | None, before: Snapshot | None) -> Snapshot | None:
         """The screen an action left: one read after an error, a typing or a read that changed nothing, else settled."""
@@ -951,9 +971,21 @@ class AgentSession:
         self._fresh = len(self.steps)
         return snap
 
-    def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
+    async def _prepared(self, action: Action, known: Collection[str] | None) -> tuple[Snapshot | None, Prepared]:
+        """The screen that the caller saw, and ``action`` prepared on the screen that its rows are on now."""
+        read_now = self.refs.latest is None
+        before = await self._read() if read_now else self.refs.latest
+        p = prepare(action, self.refs, self.keywords, known)
+        if not read_now and await self._moved(p.targets.values()):
+            # A moved ref is stale on the new screen, or has its new locators there.
+            p = prepare(action, self.refs, self.keywords, known)
+        return before, p
+
+    async def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
         """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
-        expanded = _expand(keyword, params, self.refs)[0]
+        expanded, targets = _expand(keyword, params, self.refs)
+        if await self._moved(targets.values()):
+            expanded = _expand(keyword, params, self.refs)[0]
         rest, kept = _without_store_as(expanded)
         _check_store_as(kept, self._initial_elements)
         _check_var_slots([Call(keyword, rest)], self.recorder.existing)
@@ -1040,17 +1072,17 @@ class AgentSession:
 
         A lost session still raises, after its step is recorded, so a trajectory keeps the action that lost it.
         """
-        before = self.refs.latest or await self._read()
         # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
         known = None if self.elements is None else self._known_element_names()
-        p = prepare(action, self.refs, self.keywords, known)
+        before, p = await self._prepared(action, known)
+        screen = self.refs.latest
         for call in p.calls:
             _check_store_as(_without_store_as(call.params)[1], self._initial_elements)
         key = self._guard_loop(p)
         named = None
         if p.tried:
-            named = (p.row, before, ("",) if p.row else p.tried)
-        into = self._focus.into(named, lambda: before)
+            named = (p.row, screen, ("",) if p.row else p.tried)
+        into = self._focus.into(named, lambda: screen)
         secret = self._mask_if_secret(p, into)
         with trajectory.collecting_heals() as heals:
             result, strategy, error, resolved = await self._run_calls(p)
