@@ -9,7 +9,7 @@ import math
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,10 +18,13 @@ from optics_framework.common.audio_recorder import SessionAudio
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
+from optics_framework.common.http_secrets import LEARNED_SECRET_MIN_LENGTH
 from optics_framework.common.logging_config import (
+    SENSITIVE_PREFIX,
     is_secret_name,
     is_secret_value,
     register_config_secret,
+    session_secrets,
 )
 from optics_framework.common.runner.step_params import new_names, public_params, split_params_by_signature
 from optics_framework.common.screen_snapshot import (
@@ -34,6 +37,7 @@ from optics_framework.common.screen_snapshot import (
     Snapshot,
     TargetError,
     Verdict,
+    css_id_value,
     element_name,
     is_secret,
     ladder,
@@ -734,6 +738,85 @@ def _title(keyword: str) -> str:
     return " ".join(word.capitalize() for word in keyword.split("_") if word)
 
 
+def saved_as_secret(text: str, secrets: Collection[str], *, literal: bool = False) -> bool:
+    """Keep whole references for replay. Only this session's values count, and only long ones inside other text."""
+    if not literal and whole_var_name(text):
+        return False
+    if text.startswith(SENSITIVE_PREFIX) or text in secrets:
+        return True
+    return any(len(secret) >= LEARNED_SECRET_MIN_LENGTH and secret in text for secret in secrets)
+
+
+def secret_params(
+    keyword: str, values: Mapping[str, Value], secrets: Collection[str], reference: Callable[[str], str],
+    escaped: Collection[str] = (),
+) -> dict[str, str]:
+    """Substitutions for a recorded call. A locator can coincide with an ordinary cookie value and must still work."""
+    return {
+        name: reference(str(value)) for name, value in values.items()
+        if name != utils.STORE_AS and name not in element_params(keyword)
+        and saved_as_secret(str(value), secrets, literal=name in escaped)
+    }
+
+
+@dataclass
+class _RecordedCall:
+    number: int
+    keyword: str
+    values: dict[str, str] = field(default_factory=dict)
+    escaped: dict[str, str] = field(default_factory=dict)
+
+    def literal(self, name: str, value: str, replay: str) -> None:
+        # Match secrets against the original even when replay needs an extra dollar.
+        self.values[name] = value
+        if replay != value:
+            self.escaped[name] = replay
+
+    @property
+    def replay(self) -> dict[str, str]:
+        return {**self.values, **self.escaped}
+
+
+def _sensitive_reference(name: str, secrets: Collection[str]) -> bool:
+    """The rendered reference can match a token even when its bare name is safe."""
+    return saved_as_secret(name, secrets) or saved_as_secret(_var(name), secrets, literal=True)
+
+
+def _safe_aliases(taken: set[str], count: int, secrets: Collection[str]) -> Iterator[str]:
+    """Bound the search even when every generated reference is sensitive."""
+    limit = min(len(taken) + count, 16 ** (LEARNED_SECRET_MIN_LENGTH - 2) - 1)
+    for i in range(1, limit + 1):
+        name = f"v{i:x}"
+        if name not in taken and not _sensitive_reference(name, secrets):
+            yield name
+
+
+def _replacement_note(name: str) -> str:
+    return (
+        f"replace {REDACTED} for {name} before running: "
+        f"write it as @:value or set it with Read Data,{_var(name)},ENV:NAME"
+    )
+
+
+def _locator_secrets(secrets: Collection[str]) -> set[str]:
+    """Match a secret as written and as the locator builders quote it for replay."""
+    forms = set(secrets)
+    for value in secrets:
+        if len(value) >= LEARNED_SECRET_MIN_LENGTH:
+            forms.add(css_id_value(value))
+            forms.add(utils.xpath_concat_value(value))
+    return forms
+
+
+def _export_value(value: str, aliases: Mapping[str, str]) -> str:
+    """Rename only real element references, leaving escaped literals alone."""
+    def rename(ref: utils.VarRef) -> str:
+        name = ref.name.strip()
+        return _var(aliases[name] if not ref.escaped and name in aliases else ref.name)
+
+    return substitute_vars(value, rename) if aliases else value
+
+
 class Recorder:
     """Successful steps as CSV-runner rows by step number; ``elements`` keep real values and the CSV redacts secrets."""
 
@@ -742,16 +825,16 @@ class Recorder:
         self.existing = {} if existing is None else existing
         self.elements: dict[str, list[str]] = {}
         self.secrets: set[str] = set()
-        self._rows: list[tuple[int, str, list[str]]] = []
+        self._rows: list[_RecordedCall] = []
         self._notes: list[tuple[int, str]] = []
 
     @property
     def steps(self) -> list[tuple[str, list[str]]]:
-        return [(keyword, tokens) for _, keyword, tokens in self._rows]
+        return [(r.keyword, runner_params(self.keywords.get(r.keyword), r.replay)) for r in self._rows]
 
     @property
     def notes(self) -> list[str]:
-        return list(dict.fromkeys(note for _, note in self._notes))
+        return list(dict.fromkeys(note for _, note in self._notes)) + [_replacement_note(n) for n in sorted(self.secrets)]
 
     def _literal(self, value: str) -> str:
         """``value`` with each ``${name}`` that names no element escaped, so a replay types it as written."""
@@ -776,20 +859,16 @@ class Recorder:
         for call in p.calls:
             if call.keyword in DIAGNOSTIC_KEYWORDS and "store_as" not in call.params:
                 continue
-            values: dict[str, str] = {}
+            row = _RecordedCall(n, call.keyword)
             for name, value in call.params.items():
                 if name in p.targets:
-                    values[name] = _var(self._element(n, *p.targets[name]))
+                    row.values[name] = _var(self._element(n, *p.targets[name]))
                 elif secret and name == VALUE_PARAMS.get(call.keyword):
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
-                    self._notes.append((n, (
-                        f"replace {REDACTED} for {held} before running: "
-                        f"write it as @:value or set it with Read Data,{_var(held)},ENV:NAME"
-                    )))
-                    values[name] = _var(held)
+                    row.values[name] = _var(held)
                 else:
-                    values[name] = self._literal(value)
-            self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
+                    row.literal(name, value, self._literal(value))
+            self._rows.append(row)
 
     def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
         """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""
@@ -799,26 +878,73 @@ class Recorder:
         self._notes += [(n, note) for note in notes]
         if items:
             values = {"elements": self._literal("|".join(items)), "rule": "all"}
-            self._rows.append((n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values)))
+            self._rows.append(_RecordedCall(n, "assert_presence", values))
 
     def keep(self, numbers: Collection[int]) -> None:
         """Keep only the rows of steps ``numbers`` and the elements they still use."""
-        self._rows = [r for r in self._rows if r[0] in numbers]
+        self._rows = [r for r in self._rows if r.number in numbers]
         self._notes = [note for note in self._notes if note[0] in numbers]
-        used = {name.strip() for _, _, tokens in self._rows for token in tokens for name in (ref.name for ref in var_refs(token))}
+        used = {ref.name.strip() for r in self._rows for token in r.replay.values() for ref in var_refs(token)}
         self.elements = {name: values for name, values in self.elements.items() if name in used}
         self.secrets &= used
 
-    def csv(self) -> tuple[str, str]:
-        """The modules CSV (one module, ``recorded``) and the elements CSV, secret values ``<redacted>``."""
-        modules = [["recorded", _title(keyword), *tokens] for _, keyword, tokens in self._rows]
-        elements = [[name, *([REDACTED] if name in self.secrets else values)] for name, values in self.elements.items()]
+    def csv(self, secrets: Collection[str] = ()) -> tuple[str, str]:
+        return self.export(secrets)[:2]
+
+    def export(self, secrets: Collection[str]) -> tuple[str, str, list[str]]:
+        """Apply secrets learned even after a step ran, without changing the elements a running session can use."""
+        exported = self.elements.copy()
+        held = self.secrets.copy()
+
+        def reference(value: str) -> str:
+            return _var(secret_element(exported, held, "", value, self.existing))
+
+        rows = []
+        for row in self._rows:
+            moved = secret_params(row.keyword, row.values, secrets, reference, row.escaped)
+            rows.append((row.keyword, {**row.replay, **moved}))
+
+        elements, aliases, notes = self._export_elements(exported, held, secrets)
+        if exported and not elements:
+            return "", "", notes
+        modules = []
+        for keyword, params in rows:
+            values = {key: _export_value(v, aliases) for key, v in params.items()}
+            modules.append(["recorded", _title(keyword), *runner_params(self.keywords.get(keyword), values)])
         id_width = max([1, *(len(r) - 1 for r in elements)])
         param_width = max([2, *(len(r) - 2 for r in modules)])
         return (
             _write_csv(["module_name", "module_step", *(f"param_{i}" for i in range(1, param_width + 1))], modules),
             _write_csv(["Element_Name", "Element_ID", *(f"Element_ID_{i}" for i in range(2, id_width + 1))], elements),
+            notes,
         )
+
+    def _export_elements(
+        self, exported: dict[str, list[str]], held: set[str], secrets: Collection[str],
+    ) -> tuple[list[list[str]], dict[str, str], list[str]]:
+        # A generated name can contain the label of the very locator we are hiding.
+        taken = {*self.existing, *exported, *secrets}
+        names = _safe_aliases(taken, len(exported), secrets)
+        locator_secrets = _locator_secrets(secrets)
+        notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
+        elements = []
+        aliases = {}
+        for name, values in exported.items():
+            safe = [] if name in held else [v for v in values if not saved_as_secret(v, locator_secrets, literal=True)]
+            if _sensitive_reference(name, secrets) or (name not in held and not safe):
+                alias = next(names, None)
+                if alias is None:
+                    return [], {}, ["Recording withheld because no safe element name was available."]
+                aliases[name] = alias
+            shown = aliases.get(name, name)
+            elements.append([shown, *(safe or [REDACTED])])
+            if name in held:
+                notes.append(_replacement_note(shown))
+            elif not safe:
+                notes.append(f"Replace the redacted locator for {shown} before running.")
+            elif len(safe) < len(values):
+                notes.append(f"Check the remaining locators for {shown} before running. A sensitive locator was removed.")
+        return elements, aliases, notes
 
 
 Field = tuple[Row | None, Snapshot | None, tuple[str, ...]]
@@ -853,8 +979,10 @@ def typed_secret(field: Field, value: str, elements: Collection[str] = ()) -> bo
 
 
 def mask_typed_secret(value: str) -> None:
-    """Mask ``value`` in every log line from now on; called before the keyword that types it can log it."""
-    register_config_secret("secret", value)
+    """Mask ``value`` before the keyword that types it can log it."""
+    # A token already masked by its session should not become a secret of every other session.
+    if value not in session_secrets():
+        register_config_secret("secret", value)
 
 
 def secret_hint(field: Field) -> str:
