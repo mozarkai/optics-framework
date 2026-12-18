@@ -91,7 +91,7 @@ class BatchExecutor(Executor):
             await self._publish_result(runner, event)
             raise
         except Exception as e:
-            await event_manager.publish_event(_execution_event(session.session_id, EventStatus.FAIL, EXECUTION_FAILED, e))
+            await self._publish_result(runner, _execution_event(session.session_id, EventStatus.FAIL, EXECUTION_FAILED, e))
             raise
         else:
             await self._publish_result(runner, _execution_event(session.session_id, status, message))

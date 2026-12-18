@@ -1,12 +1,16 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import pytest
 
+from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
+from optics_framework.common.execution import BatchExecutor
 from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.models import ModuleData
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
+from optics_framework.helper.execute import build_linked_list
 from tests.units.fakes import FakeSession, RecordingEvents, elements
 
 RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR,
@@ -53,6 +57,31 @@ def cards(count):
 
 
 class TestRunAll:
+    async def test_a_failed_case_iterator_reports_health_for_completed_steps(self, driverless_session):
+        def press_element(element):
+            if element == "//v0":
+                raise OpticsError(Code.E0201, message="miss")
+            keyword_outcome.looked(object(), True)
+
+        session = driverless_session(cards(2))
+        session.modules = ModuleData(modules={"M": [("Press Element", ["${card}"])]})
+        session.test_cases = build_linked_list({"T": ["M"]}, session.modules)
+        events = RecordingEvents()
+        runner = _TestRunner(session, {"press_element": press_element}, NullResultPrinter(), events,
+                             popup_run=PopupRun(), heals=HealRecord())
+
+        async def cases():
+            yield session.test_cases
+            raise RuntimeError("case feed stopped")
+
+        executor = BatchExecutor(session.test_cases, events, cases())
+        with pytest.raises(RuntimeError, match="case feed stopped"):
+            await executor.execute(session, runner)
+        event, = [event for event in events.events if event.entity_type == "execution"]
+        assert event.status == FAIL
+        assert "case feed stopped" in event.message
+        assert "${card} passed on '//v1'" in event.extra["locator_health"]
+
     async def test_every_locator_of_an_element_not_found(self):
         press = Locators(Code.X0201)
         runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
