@@ -299,7 +299,8 @@ elements_sources:
         controller.teardown()
 
 
-def test_android_poll_distinguishes_a_session_handoff_from_unplugging_every_phone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_live_can_discover_a_new_phone_during_a_switch_and_after_a_failed_rebuild(tmp_path, monkeypatch, fails):
     (tmp_path / "config.yaml").write_text("""
 driver_sources:
   - appium: {enabled: true, capabilities: {platformName: Android, deviceName: Pixel}}
@@ -311,15 +312,27 @@ elements_sources:
     polls = []
 
     def rebuild(*args, **kwargs):
-        polls.append(controller.list_android_devices())
+        with monkeypatch.context() as patch:
+            listing = "List of devices attached\nsecond device\nthird device\n"
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listing))
+            polls.append(controller.list_android_devices())
+        if fails:
+            raise RuntimeError("server unavailable")
         return create(*args, **kwargs)
 
     try:
         monkeypatch.setattr(controller.manager, "create_session", rebuild)
-        controller.switch_device("second")
+        if fails:
+            with pytest.raises(RuntimeError, match="server unavailable"):
+                controller.switch_device("second")
+        else:
+            controller.switch_device("second")
         with monkeypatch.context() as patch:
+            listing = "List of devices attached\nsecond device\n"
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listing))
+            assert controller.list_devices("Android") == [("second", "android")]
             patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout="List of devices attached\n"))
-            polls.append(controller.list_android_devices())
-        assert polls == [None, []]
+            assert controller.list_android_devices() == []
+        assert polls == [["second", "third"]]
     finally:
         controller.teardown()

@@ -381,6 +381,7 @@ class LiveController:
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to create live session")
         self.session: Session = session
+        self._handoff_discovery: Callable[[str | None], list[tuple[str, str]]] | None = None
 
         self.keyword_map: Dict[str, Callable[..., Any]] = {}
         self._action_keyword: Optional[ActionKeyword] = None
@@ -1231,12 +1232,16 @@ class LiveController:
         """List available mobile devices through the session's driver."""
         return self._discover_devices(platform) or []
 
-    def _discover_devices(self, platform: str | None) -> List[Tuple[str, str]] | None:
+    def _discovery_provider(self) -> Callable[[str | None], list[tuple[str, str]]] | None:
         driver = self.session.driver
         active = driver.active_instance if driver is not None else None
-        if self.device is not None or active is None or not active.supports("discover_devices"):
-            return None
-        return active.discover_devices(platform)
+        if active is None:
+            return self._handoff_discovery
+        return active.discover_devices if active.supports("discover_devices") else None
+
+    def _discover_devices(self, platform: str | None) -> List[Tuple[str, str]] | None:
+        discover = self._discovery_provider() if self.device is None else None
+        return discover(platform) if discover is not None else None
 
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""
@@ -1255,6 +1260,9 @@ class LiveController:
             caps["udid"] = udid
             caps["deviceName"] = udid
         existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
+        # Host discovery needs no live connection. Keep it available to the monitor and
+        # the picker until a replacement session exists, including after a failed switch.
+        self._handoff_discovery = self._discovery_provider()
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
@@ -1268,6 +1276,7 @@ class LiveController:
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
         self.session = session
+        self._handoff_discovery = None
         self._build_registry()
         self.active_target_label = udid
 
