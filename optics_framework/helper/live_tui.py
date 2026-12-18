@@ -259,6 +259,7 @@ class LiveTUI:
         self._discard_armed: Optional[str] = None
         self._known_devices: List[str] = []
         self._device_monitor_running = False
+        self._device_monitor_task = None
 
         self._nl_mode = False
         self._nl_running = False
@@ -1002,6 +1003,8 @@ class LiveTUI:
                 failed = True
                 self._info(f"Device switch failed: {exc}")
             finally:
+                # The capabilities may already name the new platform even when the rebuild failed.
+                self._refresh_device_monitor()
                 self._finish_command(failed, launch=launch)
 
         get_app().create_background_task(task())
@@ -1151,7 +1154,16 @@ class LiveTUI:
                     continue
                 self._handle_connected_devices(devices, app)
 
-        app.create_background_task(_monitor())
+        self._device_monitor_task = app.create_background_task(_monitor())
+
+    def _stop_device_monitor(self) -> None:
+        """Stop the hot-plug monitor, cancelling a poll that is already in flight."""
+        self._device_monitor_running = False
+        task = self._device_monitor_task
+        self._device_monitor_task = None
+        cancel = getattr(task, "cancel", None)
+        if callable(cancel):
+            cancel()
 
     def _refresh_device_monitor(self) -> None:
         """Start or stop the Android hot-plug monitor so it follows the platform the session is on now."""
@@ -1161,7 +1173,7 @@ class LiveTUI:
         if supported:
             self._start_device_monitor()
             return
-        self._device_monitor_running = False
+        self._stop_device_monitor()
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
