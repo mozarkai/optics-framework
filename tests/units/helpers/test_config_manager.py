@@ -86,8 +86,17 @@ class TestConfigureOpensAConfigWithABadValue:
 def test_a_project_yaml_that_nests_too_deep_is_refused_not_skipped(tmp_path, levels):
     path = tmp_path / "api.yaml"
     path.write_text("x: " + "[" * levels + "]" * levels + "\n", encoding="utf-8")
+    name = str(path)
 
     with pytest.raises(ProjectYamlError, match="nests too deep") as refused:
-        load_project_yaml(str(path))
+        load_project_yaml(name)
     assert refused.value.code == Code.E0501
     assert isinstance(refused.value, yaml.YAMLError)
+
+
+def test_the_editor_refuses_a_config_that_nests_too_deep_instead_of_opening_defaults(tmp_path):
+    (tmp_path / "config.yaml").write_text("x: " + "[" * 1000 + "]" * 1000 + "\n", encoding="utf-8")
+    folder = str(tmp_path)
+
+    with pytest.raises(ProjectYamlError, match="nests too deep"):
+        config_manager._load_project_config(folder)

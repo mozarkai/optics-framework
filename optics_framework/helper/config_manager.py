@@ -10,7 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, ListView, ListItem, Static
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, config_from, load_project_yaml, parse_yaml
+from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, ProjectYamlError, config_from, load_project_yaml, parse_yaml
 from optics_framework.common.error import OpticsError
 
 _CONFIG_LIST_ID = "#config-list"
@@ -33,6 +33,8 @@ def _load_project_config(folder: str) -> ProjectConfig:
         return ProjectConfig(Config(), {}, None)
     try:
         data = load_project_yaml(path) or {}
+    except ProjectYamlError:
+        raise  # saving defaults would overwrite a file the loader refuses to read
     except (yaml.YAMLError, OSError):
         return ProjectConfig(Config(), {}, None)
     if not isinstance(data, dict):
