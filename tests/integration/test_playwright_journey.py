@@ -1618,8 +1618,9 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_its_first_page(tmp_path, engine, fixture_port):
+    # The click waits for the new tab's navigation too. Keep the driver's full timeout on busy CI hosts.
+    config = _browser_config(engine).replace("        element_timeout_ms: 3000\n", "")
     project = _project(tmp_path, [
-        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
         "Press Element,Open hop tab",
         "Assert Presence,Hop start page",
         "Press Element,Go to partner",
@@ -1631,7 +1632,7 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
         "Go Back",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ], config=_browser_config(engine))
+    ], config=config, launch_url=f"http://127.0.0.1:{fixture_port}/tools.html")
     assert run_project(project, use_printer=False) is True
 
 
