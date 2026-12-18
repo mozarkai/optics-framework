@@ -57,8 +57,7 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "start_appium_session", "initialise_setup", "get_driver_session_id", "get_interactive_elements",
     "execute_main_script",
 }
-# Reads for debugging: they change nothing on the screen, and a second call can return other lines because
-# since_last_call moves a cursor, so they are not idempotent; a replayed suite needs one only when it stores its result.
+# Diagnostic reads leave the screen unchanged but can advance a log cursor.
 DIAGNOSTIC_KEYWORDS = frozenset({"get_logs"})
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
@@ -291,6 +290,15 @@ def is_read_only(keyword: str) -> bool:
 
 def is_idempotent(keyword: str) -> bool:
     return is_read_only(keyword) and keyword not in DIAGNOSTIC_KEYWORDS
+
+
+def recorded_params(
+    keyword: str, params: list[str], *, stores_result: bool, advances_log_cursor: bool,
+) -> list[str] | None:
+    """An unstored read only needs to replay its cursor advance, which happens before filtering."""
+    if keyword not in DIAGNOSTIC_KEYWORDS or stores_result:
+        return params
+    return ["since_last_call=true"] if advances_log_cursor else None
 
 
 def _waits_for_change(p: "Prepared") -> bool:
@@ -772,10 +780,8 @@ class Recorder:
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
-        """Record the calls of step ``n``, except diagnostic reads that store nothing; with ``secret``, the value they write goes into a secret element."""
+        """Record replayable calls of step ``n``, keeping secret values in secret elements."""
         for call in p.calls:
-            if call.keyword in DIAGNOSTIC_KEYWORDS and "store_as" not in call.params:
-                continue
             values: dict[str, str] = {}
             for name, value in call.params.items():
                 if name in p.targets:
@@ -789,7 +795,13 @@ class Recorder:
                     values[name] = _var(held)
                 else:
                     values[name] = self._literal(value)
-            self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
+            params = recorded_params(
+                call.keyword, runner_params(self.keywords.get(call.keyword), values),
+                stores_result=utils.STORE_AS in call.params,
+                advances_log_cursor=utils.to_bool(call.params.get("since_last_call")),
+            )
+            if params is not None:
+                self._rows.append((n, call.keyword, params))
 
     def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
         """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""

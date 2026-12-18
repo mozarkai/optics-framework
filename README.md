@@ -100,7 +100,7 @@ pip install "optics-framework[appium,easyocr]"
 ## Four ways to create a test
 
 1. **Write it.** Elements, modules and test cases are plain CSV or YAML files. The same keywords are also a Python library and a Robot Framework library.
-2. **Record it.** Run keywords one at a time in `optics live` next to your device. Each step that works is recorded, and `/save` writes the recording into your suite as a module.
+2. **Record it.** Run keywords one at a time in `optics live` next to your device. Use `/save` to write successful steps into your suite as a module. A plain `Get Logs` shows diagnostics without adding a step. A read with `store_as=logs` keeps its filters. Without a store, an incremental read saves only `since_last_call=true` so replay advances the log cursor.
 3. **Describe it.** Press <kbd>Ctrl</kbd>+<kbd>N</kbd> in `optics live` and describe the flow. An AI model (Gemini, Claude, OpenAI or a local model) drives the device one step at a time, then keeps only the steps that mattered.
 4. **Delegate it.** Run `optics mcp install` to register the MCP server with Claude Code, or add `optics mcp` to any MCP client. Your agent looks, taps, types and checks through the tools. When it is done, it gets the steps it ran as a suite.
 
