@@ -319,12 +319,13 @@ def test_monitor_handles_new_connections_after_startup(monkeypatch, initial_fail
     async def journey():
         ctrl, tui, app = session(monkeypatch)
         first_poll = ["first", "second"]
-        polls = iter([first_poll, ["first", "second"], ["first", "second", "third"]])
+        polls = iter([first_poll, ["first", "second"], None, ["first", "second", "third"]])
 
         def devices():
-            result = next(polls, None)
-            if result is None:
-                raise asyncio.CancelledError
+            try:
+                result = next(polls)
+            except StopIteration as exc:
+                raise asyncio.CancelledError from exc
             if initial_failure and result is first_poll:
                 raise subprocess.TimeoutExpired("adb", 10)
             return result

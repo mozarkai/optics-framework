@@ -297,3 +297,29 @@ elements_sources:
                 assert controller.list_android_devices() == ["one"]
     finally:
         controller.teardown()
+
+
+def test_android_poll_distinguishes_a_session_handoff_from_unplugging_every_phone(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("""
+driver_sources:
+  - appium: {enabled: true, capabilities: {platformName: Android, deviceName: Pixel}}
+elements_sources:
+  - appium_find_element: {enabled: true}
+""")
+    controller = LiveController(str(tmp_path))
+    create = controller.manager.create_session
+    polls = []
+
+    def rebuild(*args, **kwargs):
+        polls.append(controller.list_android_devices())
+        return create(*args, **kwargs)
+
+    try:
+        monkeypatch.setattr(controller.manager, "create_session", rebuild)
+        controller.switch_device("second")
+        with monkeypatch.context() as patch:
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout="List of devices attached\n"))
+            polls.append(controller.list_android_devices())
+        assert polls == [None, []]
+    finally:
+        controller.teardown()

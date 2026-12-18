@@ -1222,17 +1222,21 @@ class LiveController:
         caps = self._enabled_driver_caps() or {}
         return str(caps.get("platformName", "")).lower() == "android"
 
-    def list_android_devices(self) -> List[str]:
-        """Available Android device serials for the hot-plug monitor."""
-        return [serial for serial, _ in self.list_devices("android")]
+    def list_android_devices(self) -> List[str] | None:
+        """Preserve the monitor's last observation while a device switch rebuilds the session."""
+        devices = self._discover_devices("android")
+        return None if devices is None else [serial for serial, _ in devices]
 
     def list_devices(self, platform: str | None = None) -> List[Tuple[str, str]]:
         """List available mobile devices through the session's driver."""
-        if self.device is not None:
-            return []
+        return self._discover_devices(platform) or []
+
+    def _discover_devices(self, platform: str | None) -> List[Tuple[str, str]] | None:
         driver = self.session.driver
         active = driver.active_instance if driver is not None else None
-        return active.discover_devices(platform) if active is not None and active.supports("discover_devices") else []
+        if self.device is not None or active is None or not active.supports("discover_devices"):
+            return None
+        return active.discover_devices(platform)
 
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""
