@@ -96,9 +96,13 @@ class TestValidateProject:
         ("T,M\nU,M", "M,Evaluate,y,1,a,b", "fail",
          "Evaluate cannot take these params: too many positional arguments (test case T, module M); "
          "1 more test case(s) fail"),
+        # The byte that is not UTF-8 sits past the first 8 KB, which is all the encoding check reads.
+        ("T,M", "M,Evaluate,y,1\n" * 600 + "M,Evaluate,y,\udcff", "fail",
+         "optics dry_run cannot read a project file that is not UTF-8"),
         ("", "", None, None),
     ], ids=["steps that run", "a module that is not defined", "a keyword that does not exist",
-            "a name that is not defined", "too many params, in two test cases", "a new project with no test case"])
+            "a name that is not defined", "too many params, in two test cases", "a steps file that is not UTF-8",
+            "a new project with no test case"])
     def test_the_steps_are_checked_as_optics_dry_run_checks_them(self, tmp_path, test_cases, modules, status, detail):
         reports = tmp_path / "demo" / "reports"
         folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG + f"json_log: true\njson_path: '{reports / 'logs.json'}'\n"
@@ -106,7 +110,7 @@ class TestValidateProject:
         reports.mkdir()
         with open(os.path.join(folder, "test_cases.csv"), "w", encoding="utf-8") as fh:
             fh.write(f"test_case,test_step\n{test_cases}\n")
-        with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(f"module_name,module_step,param_1,param_2,param_3,param_4\n{modules}\n")
         logs_before = _file_logs()
         rows = {row.name: row for row in doctor.validate_project(folder)}
