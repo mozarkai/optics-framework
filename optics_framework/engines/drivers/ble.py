@@ -1035,7 +1035,7 @@ def _dongle_key(written: str) -> str:
 
 def _dongle_name(written: str) -> str:
     key = written_key(written)
-    return key.value if isinstance(key, utils.SpecialKey) else written.lower()
+    return key.value if isinstance(key, utils.SpecialKey) else (key or written).lower()
 
 
 def _key(text: str) -> str:
