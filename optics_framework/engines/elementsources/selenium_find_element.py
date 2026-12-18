@@ -2,6 +2,7 @@ from typing import Any, Optional, List, Tuple
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.common.page_masking import masked_page
 
@@ -33,7 +34,11 @@ class SeleniumFindElement(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        return utils.bboxes_from_webelements(lambda element: selenium_locator.find(self.driver, element), elements)
+        return utils.bboxes_from_webelements(
+            lambda element: selenium_locator.find(self.driver, element),
+            elements,
+            on_error=raise_if_session_dead,
+        )
 
     def get_bbox_for_element(
         self, element: Any

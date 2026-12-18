@@ -5,6 +5,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers import playwright_locator
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
@@ -74,12 +75,15 @@ class PlaywrightFindElement(ElementSourceInterface):
         result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
         self._require_page()
         for element in elements:
+            handle = None
             try:
-                handle = playwright_locator.find(self.driver, element, exact=utils.strict_element_match(self.driver))
-            except Exception:
+                handle = playwright_locator.find(
+                    self.driver, element, exact=utils.strict_element_match(self.driver)
+                )
+                result.append(self.get_bbox_for_element(handle))
+            except Exception as exc:
+                raise_if_session_dead(exc)
                 result.append(None)
-                continue
-            result.append(self.get_bbox_for_element(handle))
         return result
 
     def get_bbox_for_element(

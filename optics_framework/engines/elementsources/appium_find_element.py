@@ -117,7 +117,9 @@ class AppiumFindElement(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        return utils.bboxes_from_webelements(self.locate, elements)
+        return utils.bboxes_from_webelements(
+            self.locate, elements, on_error=raise_if_session_dead
+        )
 
     def get_bbox_for_element(
         self, element: Any
