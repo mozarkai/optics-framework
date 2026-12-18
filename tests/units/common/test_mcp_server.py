@@ -816,3 +816,18 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def test_recording_avoids_references_that_are_themselves_session_secrets(desktop, monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    answer, = _calls(_answer("Bearer session-fixture-2330"))
+    assert not answer.is_error
+    elements.secrets.update({"session-fixture-2330", "${secret_value}", "${v1}"})
+    steps = _steps_of(S1)
+    assert all(secret not in json.dumps(steps) for secret in elements.secrets)
+    assert "${v2}" in steps["modules_csv"]
+    assert "v2,<redacted>" in steps["elements_csv"]
+    assert any("${v2}" in note for note in steps["notes"])
