@@ -121,7 +121,7 @@ vision = [
 	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 llm = ["google-genai", "openai", "anthropic"]
-audio = ["faster-whisper", "sounddevice", "kokoro-onnx"]
+audio = ["faster-whisper", "sounddevice", "kokoro-onnx", "grpcio", "protobuf"]
 all = [
 	"appium-python-client", "selenium", "playwright", "websockets", "airhand", "tnz", "ebcdic",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
