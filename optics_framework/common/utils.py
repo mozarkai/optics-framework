@@ -2,6 +2,7 @@ from datetime import datetime
 import difflib
 import hashlib
 import importlib
+import math
 import re
 import os
 import json
@@ -1619,11 +1620,12 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 
 
 def env_number(name: str, default: float) -> float:
-    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    """Read a finite environment number, clamp it to zero, or use the default for invalid input."""
     try:
-        return max(float(os.environ.get(name, "") or default), 0.0)
+        value = float(os.environ.get(name, "") or default)
     except ValueError:
         return default
+    return max(value, 0.0) if math.isfinite(value) else default
 
 
 def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
