@@ -1155,11 +1155,13 @@ class LiveTUI:
 
     def _refresh_device_monitor(self) -> None:
         """Start or stop the Android hot-plug monitor so it follows the platform the session is on now."""
-        if self.controller.supports_adb_hotplug():
+        supported = self.controller.supports_adb_hotplug()
+        if supported == self._device_monitor_running:
+            return
+        if supported:
             self._start_device_monitor()
             return
         self._device_monitor_running = False
-        self._known_devices = []
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
