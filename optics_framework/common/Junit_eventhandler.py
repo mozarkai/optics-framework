@@ -1,21 +1,25 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
+import copy
 import json
+import re
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import List, Dict, NamedTuple, Optional
-import xml.dom.minidom  #nosec B408
+from typing import Callable, List, Dict, NamedTuple, Optional
 import time
 from datetime import datetime
-import logging
 import threading
 from optics_framework.common.logging_config import (
     internal_logger, execution_logger, mask_secrets, mask_secret_values, on_shutdown,
 )
+from optics_framework.common import locator_health
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
-from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
+from optics_framework.common.error_detection import (
+    ON_SCREEN_ERROR_CASE,
+    describe_detected_error,
+    is_incomplete_error_check_case,
+)
 from optics_framework.common.models import CaseKind, TestCaseNode
-
 
 
 class JUnitHandlerRegistry:
@@ -36,7 +40,7 @@ class JUnitHandlerRegistry:
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
             json_log_path = self._get_json_log_path(config)
-            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
+            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=suite_name(config))
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
@@ -111,40 +115,28 @@ def get_junit_handler_registry() -> JUnitHandlerRegistry:
     """Get the global JUnitHandlerRegistry instance."""
     return _junit_handler_registry
 
-# Legacy support - will be deprecated
-junit_handler = None
-
-class LogCaptureBuffer(logging.Handler):
-    """
-    Custom log handler to capture logs emitted during keyword execution.
-    """
-    def __init__(self):
-        super().__init__()
-        self.records = []
-
-    def emit(self, record):
-        self.records.append(record)
-
-    def clear(self):
-        self.records.clear()
-
-    def get_records(self):
-        return self.records
-
 
 _MASKED_EVENT_FIELDS = ("message", "args", "logs")
 
+
+class PlannedModule(NamedTuple):
+    name: str
+    keywords: List[str]
+    device: Optional[str] = None
+
+
 # A test case's modules in order, each with its keywords in order.
-CasePlan = List[tuple[str, List[str]]]
+CasePlan = List[PlannedModule]
 
 
 class PlannedCase(NamedTuple):
     name: str
     kind: str
     steps: CasePlan
+    repeat: dict[str, str] | None = None
 
 
-def _suite_name(config: Config) -> str | None:
+def suite_name(config: Config) -> str | None:
     """The project's name, else its folder's name; names the test suite and each test case's class."""
     if config.name:
         return config.name
@@ -159,6 +151,14 @@ def _iso_time(epoch: float) -> str:
 
 def _robot_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%Y%m%d %H:%M:%S.%f")[:-3]
+
+
+def _device(device: str | None) -> Dict[str, str]:
+    return {"device": device} if device else {}
+
+
+def _moved_from(device: str | None) -> Dict[str, str]:
+    return {"moved_from": device} if device else {}
 
 
 def _set_step_result(element: ET.Element, event: Event) -> None:
@@ -189,19 +189,50 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
+def _add_warning(element: ET.Element, event: Event) -> None:
+    """Note what a dry run found on a step that passed, which fails a run only when the run reaches it."""
+    if event.extra and event.extra.get("warning"):
+        ET.SubElement(element, "warning").text = event.extra["warning"]
+
+
+def _add_fallback(element: ET.Element, event: Event) -> None:
+    """Mark a keyword that passed on a later value of an element, with the values that missed and the seconds each took."""
+    rescues = locator_health.rescues(event.extra)
+    if not rescues:
+        return
+    element.set("fallback", "true")
+    for rescue in rescues:
+        named = {"element": rescue["element"]} if rescue["element"] else {}
+        passed = ET.SubElement(
+            element, "fallback", **named, locator=rescue["locator"], position=str(rescue["position"]), of=str(rescue["of"]))
+        for miss in rescue["missed"]:
+            ET.SubElement(
+                passed, "missed", locator=miss["locator"], position=str(miss["position"]), code=miss["code"], time=f"{miss['seconds']:.3f}")
+
+
+def _add_lookups(element: ET.Element, event: Event) -> None:
+    """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
+    if not event.extra or "lookup_times" not in event.extra:
+        return
+    for strategy, seconds in json.loads(event.extra["lookup_times"]).items():
+        ET.SubElement(element, "lookup", strategy=strategy, time=f"{seconds:.3f}")
+
+
 class JUnitEventHandler(EventSubscriber):
-    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
+    def __init__(
+        self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None, per_device: bool = False,
+    ):
+        """With ``per_device``, each session id is a device of a pool run, and its test suite is named after it."""
         self.output_path = output_path
         self.json_output_path = json_output_path
         self.suite_name = suite_name
+        self.per_device = per_device
         self.testsuites = ET.Element("testsuites")
         self.session_suites: Dict[str, ET.Element] = {}
         self.testcase_cases: Dict[str, ET.Element] = {}
         self.start_times: Dict[str, float] = {}
-        self.module_names: Dict[str, str] = {}
         self.module_elements: Dict[str, ET.Element] = {}
         self.active_keyword_elements: Dict[str, ET.Element] = {}  # Per keyword_id for update during execution
-        self.keyword_log_buffers: Dict[str, LogCaptureBuffer] = {}
         self.json_events: List[Dict] = []
         self.run_plans: Dict[str, List[PlannedCase]] = {}
         self.started_names: Dict[str, set[str]] = {}
@@ -217,6 +248,8 @@ class JUnitEventHandler(EventSubscriber):
         With ``start_error`` the run could not start: each test case is reported as an error with that message and code.
         """
         self.run_plans[session_id] = list(plan)
+        # In plan order, so the report lists its suites the same way on every run.
+        self._session_suite(session_id)
         if start_error:
             self.start_errors[session_id] = (start_error, start_code)
 
@@ -246,14 +279,20 @@ class JUnitEventHandler(EventSubscriber):
         if session_suite is None:
             session_suite = ET.SubElement(
                 self.testsuites, "testsuite",
-                name=self._classname(session_id), id=session_id,
+                name=self._classname(session_id), id=session_id, **self._device_of(session_id),
                 tests="0", failures="0", errors="0", skipped="0", time="0"
             )
             self.session_suites[session_id] = session_suite
         return session_suite
 
     def _classname(self, session_id: str) -> str:
+        if self._device_of(session_id):
+            return f"{self.suite_name} on {session_id}"
         return self.suite_name or f"session_{session_id}"
+
+    def _device_of(self, session_id: str) -> Dict[str, str]:
+        # A pool run's test cases that no device took sit in a suite with no device.
+        return _device(session_id) if self.per_device else {}
 
     def _handle_test_case_event(self, event: Event, session_suite: ET.Element, session_id: str) -> None:
         event_time = getattr(event, 'timestamp', time.time())
@@ -261,14 +300,19 @@ class JUnitEventHandler(EventSubscriber):
             f"Handling test_case event: id={event.entity_id}, status={event.status}, timestamp={event_time}")
         if event.status == EventStatus.NOT_RUN and event.entity_id not in self.testcase_cases:
             self.started_names.setdefault(session_id, set()).add(event.name)
-            self._add_not_run(session_suite, session_id, self._planned(session_id, event.name), event.message)
+            planned = self._planned(session_id, event.name)
+            repeat = _repeat(event)
+            if repeat and planned.repeat is None:
+                planned = planned._replace(kind=event.extra.get("kind", ""), repeat=repeat)
+            self._add_not_run(session_suite, session_id, planned, event.message)
         elif event.status == EventStatus.RUNNING:
             timestamp = _iso_time(event.start_time or event_time)
             session_suite.attrib.setdefault("timestamp", timestamp)
             testcase = ET.SubElement(
                 session_suite, "testcase",
                 name=event.name, id=event.entity_id, classname=self._classname(session_id),
-                **_kind(event.extra.get("kind")), time="0", timestamp=timestamp,
+                **_kind(event.extra.get("kind")), **_moved_from(event.extra.get("moved_from")), time="0", timestamp=timestamp,
+                **_repeat(event),
             )
             self.testcase_cases[event.entity_id] = testcase
             self.start_times[event.entity_id] = event_time
@@ -290,15 +334,14 @@ class JUnitEventHandler(EventSubscriber):
             # cleanup
             del self.testcase_cases[event.entity_id]
             del self.start_times[event.entity_id]
-            if event.entity_id in self.module_names:
-                del self.module_names[event.entity_id]
 
     def _handle_module_event(self, event: Event) -> None:
         testcase = self.testcase_cases.get(event.parent_id or "")
         if testcase is None:
             return
         if event.status in (EventStatus.RUNNING, EventStatus.NOT_RUN):
-            self.module_elements[event.entity_id] = ET.SubElement(testcase, "kw", name=event.name, type="setup")
+            self.module_elements[event.entity_id] = ET.SubElement(
+                testcase, "kw", name=event.name, type="setup", **_device(event.extra.get("device")))
         module_kw = self.module_elements.get(event.entity_id)
         if module_kw is not None:
             _set_step_result(module_kw, event)
@@ -310,11 +353,14 @@ class JUnitEventHandler(EventSubscriber):
 
         kw_element = self.active_keyword_elements.pop(event.entity_id, None)
         if kw_element is None:
-            kw_element = ET.SubElement(module_kw, "kw", name=event.name)
+            kw_element = ET.SubElement(module_kw, "kw", name=event.name, **_device(event.extra.get("device")))
         if event.status == EventStatus.RUNNING:
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
+        _add_warning(kw_element, event)
+        _add_fallback(kw_element, event)
+        _add_lookups(kw_element, event)
 
         if event.args:
             args_element = ET.SubElement(kw_element, "arguments")
@@ -328,17 +374,18 @@ class JUnitEventHandler(EventSubscriber):
 
     def _update_testcase_status(self, testcase: ET.Element, event: Event, testsuite: ET.Element) -> None:
         testcase.set("status", event.status.value)
-        code = {"code": event.code} if event.code else {}
-        body = "\n".join(part for part in (event.message, event.extra.get("hint")) if part)
+        device = event.extra.get("device")
+        named = {**({"code": event.code} if event.code else {}), **_device(device)}
+        body = "\n".join(part for part in (event.message, event.extra.get("hint"), device and f"Device: {device}") if part)
         if event.status == EventStatus.FAIL:
             failure = ET.SubElement(
-                testcase, "failure", message=event.message, type="Failure", **code)
+                testcase, "failure", message=event.message, type="Failure", **named)
             failure.text = body
             testsuite.set("failures", str(
                 int(testsuite.get("failures", "0")) + 1))
         elif event.status == EventStatus.ERROR:
             error = ET.SubElement(
-                testcase, "error", message=event.message, type="Error", **code)
+                testcase, "error", message=event.message, type="Error", **named)
             error.text = body
             testsuite.set("errors", str(int(testsuite.get("errors", "0")) + 1))
         elif event.status == EventStatus.SKIPPED:
@@ -370,7 +417,8 @@ class JUnitEventHandler(EventSubscriber):
         )
         for err in detected:
             msg = describe_detected_error(err)
-            failure = ET.SubElement(testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"])
+            failure = ET.SubElement(
+                testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"], **_device(err.get("device")))
             failure.text = msg
         session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
         session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(detected)))
@@ -390,11 +438,18 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
+            # Mask around each clean-up, since removing colour codes, joining surrogate pairs or replacing what XML
+            # cannot hold can each turn text into a secret.
             _mask_tree(self.testsuites)
-            # Convert ElementTree to string
-            rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
-            reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
-            pretty_xml = reparsed.toprettyxml(indent="  ")
+            _map_tree_text(self.testsuites, _readable)
+            _mask_tree(self.testsuites)
+            _map_tree_text(self.testsuites, _xml_chars)
+            _mask_tree(self.testsuites)
+            report = copy.deepcopy(self.testsuites)
+            ET.indent(report, space="  ")
+            # ElementTree escapes tabs, newlines and carriage returns in attributes but leaves a carriage return raw in
+            # text, which XML parsing would read back as a newline.
+            pretty_xml = ET.tostring(report, encoding="unicode", xml_declaration=True).replace("\r", "&#13;")
 
             with open(self.output_path, "w", encoding="utf-8") as f:
                 f.write(pretty_xml)
@@ -408,11 +463,13 @@ class JUnitEventHandler(EventSubscriber):
         self.flush()
 
     def _move_detection_last(self) -> None:
-        """Put the on-screen error test case after the test cases, which may still have been queued when it was added."""
+        """Put the on-screen error test cases after the test cases, which may still have been queued when they were added."""
         for suite in self.session_suites.values():
-            for testcase in suite.findall(f"testcase[@name='{ON_SCREEN_ERROR_CASE}']"):
-                suite.remove(testcase)
-                suite.append(testcase)
+            for testcase in suite.findall("testcase"):
+                name = testcase.get("name", "")
+                if name == ON_SCREEN_ERROR_CASE or is_incomplete_error_check_case(name):
+                    suite.remove(testcase)
+                    suite.append(testcase)
 
     def _mark_unfinished(self) -> None:
         for session_id, suite in self.session_suites.items():
@@ -426,13 +483,14 @@ class JUnitEventHandler(EventSubscriber):
 
     def _end_with_error(self, testcase: ET.Element, suite: ET.Element, session_id: str) -> None:
         """Give an error to a test case that started but has no result."""
-        for kw in testcase.iter("kw"):
-            if kw.get("status") == EventStatus.RUNNING.value:
-                kw.set("status", EventStatus.ERROR.value)
-                kw.set("code", Code.E0706.value)
+        running = [kw for kw in testcase.iter("kw") if kw.get("status") == EventStatus.RUNNING.value]
+        for kw in running:
+            kw.set("status", EventStatus.ERROR.value)
+            kw.set("code", Code.E0706.value)
         unfinished = Event(
             entity_type=EntityType.TEST_CASE, entity_id=testcase.get("id", ""), name=testcase.get("name", ""),
             status=EventStatus.ERROR, message="The run ended before this test case reported a result.", code=Code.E0706,
+            extra=_device(running[-1].get("device") if running else None),
         )
         self._handle_test_case_event(unfinished, suite, session_id)
 
@@ -450,7 +508,7 @@ class JUnitEventHandler(EventSubscriber):
         status = EventStatus.ERROR if start_error else EventStatus.NOT_RUN
         testcase = ET.SubElement(
             suite, "testcase", name=case.name, classname=self._classname(session_id), **_kind(case.kind),
-            time="0", status=status.value,
+            time="0", status=status.value, **(case.repeat or {}),
         )
         _add_not_run_steps(testcase, case.steps)
         if start_error:
@@ -476,9 +534,9 @@ def run_plan(test_cases: Optional[TestCaseNode]) -> List[PlannedCase]:
             while keyword:
                 keywords.append(keyword.name)
                 keyword = keyword.next
-            modules.append((module.name, keywords))
+            modules.append(PlannedModule(module.name, keywords, module.device))
             module = module.next
-        plan.append(PlannedCase(case.name, case.kind.value, modules))
+        plan.append(PlannedCase(case.name, case.kind.value, modules, case.repeat_attributes()))
         case = case.next
     return plan
 
@@ -487,26 +545,59 @@ def _kind(kind: str | None) -> Dict[str, str]:
     return {"kind": kind} if kind else {}
 
 
+def _repeat(event: Event) -> dict[str, str]:
+    return {key: event.extra[key] for key in ("logical_case", "repeat_index") if key in event.extra}
+
+
 def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
     """Add the planned modules and keywords a test case did not reach, after the ones it ran, as NOT_RUN."""
     ran = testcase.findall("kw")
     if ran and len(ran) <= len(case_plan):
-        last = ran[-1]
-        for keyword in case_plan[len(ran) - 1][1][len(last.findall("kw")):]:
-            ET.SubElement(last, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
-    for module, keywords in case_plan[len(ran):]:
-        module_kw = ET.SubElement(testcase, "kw", name=module, type="setup", status=EventStatus.NOT_RUN.value)
-        for keyword in keywords:
-            ET.SubElement(module_kw, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
+        last, planned = ran[-1], case_plan[len(ran) - 1]
+        for keyword in planned.keywords[len(last.findall("kw")):]:
+            ET.SubElement(last, "kw", name=keyword, **_device(planned.device), status=EventStatus.NOT_RUN.value)
+    for module in case_plan[len(ran):]:
+        module_kw = ET.SubElement(testcase, "kw", name=module.name, type="setup", **_device(module.device), status=EventStatus.NOT_RUN.value)
+        for keyword in module.keywords:
+            ET.SubElement(module_kw, "kw", name=keyword, **_device(module.device), status=EventStatus.NOT_RUN.value)
 
 
 def _mask_tree(root: ET.Element) -> None:
-    """Mask secrets in the report's text and messages, but not in its names, ids and times."""
+    """Mask secrets in the report's text, messages, heal summaries and fallback locators, but not in its names, ids and times."""
     for element in root.iter():
         if element.text:
             element.text = mask_secrets(element.text)
-        if "message" in element.attrib:
-            element.set("message", mask_secrets(element.attrib["message"]))
+        for key in ("message", "summary", "locator"):
+            if key in element.attrib:
+                element.set(key, mask_secrets(element.attrib[key]))
+
+
+_TERMINAL_COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_NOT_XML = dict.fromkeys(
+    [*range(0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF], "\ufffd"
+)
+
+
+def _readable(text: str) -> str:
+    """The text without colour codes, with each surrogate pair joined into the character it encodes."""
+    joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return _TERMINAL_COLOUR.sub("", joined)
+
+
+def _xml_chars(text: str) -> str:
+    """Each character XML 1.0 cannot hold shown as U+FFFD; one of them would leave the whole report unwritten."""
+    return text.translate(_NOT_XML)
+
+
+def _map_tree_text(root: ET.Element, change: Callable[[str], str]) -> None:
+    """Apply ``change`` to every text and attribute of the report."""
+    for element in root.iter():
+        if element.text:
+            element.text = change(element.text)
+        if element.tail:
+            element.tail = change(element.tail)
+        for key, value in element.attrib.items():
+            element.set(key, change(value))
 
 
 def _masked_event(event: dict) -> dict:

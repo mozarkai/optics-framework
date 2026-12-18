@@ -1,11 +1,4 @@
-"""Platform profiles for the Appium driver.
-
-Each device family (Android, iOS, TV) differs in options class, app-id capability
-names, and keycode delivery. This module holds those differences as data
-(PlatformProfile) so the driver stays free of platform branching logic.
-
-Adding a new TV: register a PlatformProfile, update config defaults, ship a sample.
-"""
+"""Platform profiles for the Appium driver (options class, app-id caps, keycode delivery)."""
 from __future__ import annotations
 
 import functools
@@ -18,11 +11,10 @@ from appium.options.common.base import AppiumOptions
 
 from optics_framework.common.error import OpticsError, Code
 
-# --- canonical platform keys (normalized `platformName`) --------------------
 ANDROID = "android"
 IOS = "ios"
-TIZEN = "tizentv"   # Samsung Tizen TV  (platformName: TizenTV)
-WEBOS = "lgtv"      # LG webOS TV       (platformName: LGTV)
+TIZEN = "tizentv"
+WEBOS = "lgtv"
 
 MAC = "mac"
 WINDOWS = "windows"
@@ -36,7 +28,6 @@ DESKTOP = (MAC, WINDOWS, LINUX)
 #: Platforms with a pointer and a native element tree.
 POINTER = MOBILE + DESKTOP
 
-# --- keycode delivery strategies --------------------------------------------
 KEYCODE_ANDROID_INT = "android_int"   # driver.press_keycode(int(code))
 KEYCODE_RC_NAMED = "rc_named"         # driver.execute_script("<vendor>: pressKey", {...})
 KEYCODE_CHORD = "chord"               # driver.execute_script("xa11y: chord", {"keys": "cmd+s"})
@@ -121,25 +112,8 @@ def get_profile(platform_name: Any) -> PlatformProfile | None:
     return PROFILES.get(normalize_platform(platform_name))
 
 
-def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
-    """The capabilities as the Appium server reads them: each key in appium:options moves up with the appium: prefix."""
-    options = caps.get("appium:options")
-    if not isinstance(options, dict):
-        return caps
-    rest = {k: v for k, v in caps.items() if k != "appium:options"}
-    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
-
-
 def supported_platforms() -> str:
     return ", ".join(p.label for p in PROFILES.values())
-
-
-SESSION_ID_CAPS = ("existingSessionId", "sessionId", "appium:existingSessionId", "appium:sessionId")
-
-
-def session_to_attach(caps: dict[str, Any]) -> str | None:
-    """The session id the capabilities name: the driver attaches to it before it checks for an app."""
-    return next((str(caps[k]) for k in SESSION_ID_CAPS if caps.get(k) and isinstance(caps[k], (str, int, float))), None)
 
 
 def session_app(caps: dict[str, Any]) -> str | None:
@@ -165,7 +139,6 @@ def require_app_at_start(caps: dict[str, Any]) -> None:
         )
 
 
-# --- the capability decorator -----------------------------------------------
 def supported_on(*platforms: str) -> Callable:
     """Guard: raises E0105 if called on an unsupported platform."""
     allowed = frozenset(normalize_platform(p) for p in platforms)
@@ -173,7 +146,7 @@ def supported_on(*platforms: str) -> Callable:
     def decorator(fn: Callable) -> Callable:
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
-            platform = self._active_platform()  # provided by the Appium driver
+            platform = self._active_platform()
             if platform and platform not in allowed:
                 label = PROFILES[platform].label if platform in PROFILES else platform
                 raise OpticsError(
@@ -189,7 +162,6 @@ def supported_on(*platforms: str) -> Callable:
     return decorator
 
 
-# --- the profiles ------------------------------------------------------------
 register_profile(PlatformProfile(
     name=ANDROID,
     label="Android",

@@ -1,4 +1,6 @@
 import tempfile
+import weakref
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +20,52 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     assert caught.value.code == Code.E0601
     assert list((tmp_path / "temp").iterdir()) == []
 
+    # dry_run (open_devices=False) also refuses an unknown driver name with E0601.
+    with pytest.raises(OpticsError) as dry_caught:
+        manager.create_session(config, None, None, None, None, open_devices=False)
+    assert dry_caught.value.code == Code.E0601
+
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+
+
+def test_a_terminated_session_frees_its_engines_while_a_caller_still_holds_them(tmp_path):
+    manager = SessionManager()
+    config = Config(image_detection=[{"templatematch": {"enabled": True}}], execution_output_path=str(tmp_path))
+    session_id = manager.create_session(config, None, None, None, None)
+    held = manager.get_session(session_id).optics.get_image_detection()
+    engine = weakref.ref(held.instances[0])
+
+    manager.terminate_session(session_id)
+
+    assert engine() is None
+
+
+@pytest.mark.parametrize("driver_fails", [False, True])
+def test_terminating_session_delivers_pending_events_once(monkeypatch, driver_fails):
+    manager = SessionManager()
+    session_id = manager.create_session(Config(), None, None, None, None)
+    session = manager.get_session(session_id)
+    assert session is not None
+
+    def terminate_driver():
+        session.event_sdk.all_events.append({"eventName": "Driver closed"})
+        if driver_fails:
+            raise RuntimeError("driver lost its connection")
+
+    session.driver = SimpleNamespace(terminate=terminate_driver)
+    delivered = []
+
+    def send_batch(events):
+        delivered.extend(events)
+        return True
+
+    monkeypatch.setattr(session.event_sdk, "send_batch_events", send_batch)
+    session.event_sdk.all_events.append({"eventName": "Step completed"})
+
+    manager.terminate_session(session_id)
+    manager.terminate_session(session_id)
+
+    assert delivered == [{"eventName": "Step completed"}, {"eventName": "Driver closed"}]
+    assert manager.get_session(session_id) is None

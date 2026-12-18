@@ -1,11 +1,13 @@
 import time
 from typing import Optional
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.caller_policy import refuse_local_resource
+from optics_framework.common.caller_policy import refuse_local_resource, refuse_private_navigation, refuse_unscoped_logs
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.session_logs import LogRecord, check_log_options, select_logs
+from optics_framework.common.strategies import StrategyManager, changing_screen
 
 _WINDOW_POLL_S = 0.25
 
@@ -38,16 +40,24 @@ class AppManagement:
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config
+        self._event_sdk = builder.event_sdk
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
             # Optionally raise an exception if this should halt execution
             # raise ValueError(f"Driver '{builder.driver_config}' could not be initialized.")
             return
         text_detection = builder.get_text_detection()
-        screen = StrategyManager(builder.get_element_source(), text_detection, builder.get_image_detection(), annotate_assertions=False)
-        read = screen.get_interactive_elements if screen.sees_screen and text_detection is not None else None
+        sources = builder.get_element_source()
+        image_detection = builder.get_image_detection()
         for driver in self.driver.instances:
-            driver.attach_screen(read)
+            owned = InstanceFallback([source for source in sources.instances if getattr(source, "driver", None) is driver])
+            screen = StrategyManager(owned, text_detection, image_detection, annotate_assertions=False)
+
+            def read(screen=screen):
+                with changing_screen():
+                    return screen.get_interactive_elements()
+
+            driver.attach_screen(read if screen.sees_screen and text_detection is not None else None)
 
     def initialise_setup(self) -> None:
         """
@@ -70,6 +80,7 @@ class AppManagement:
         :param event_name: The event triggering the app launch, if any.
         """
         refuse_local_resource(self._config, app_identifier)
+        refuse_private_navigation(self._config, app_identifier)
         return self.driver.launch_app(
             app_identifier=app_identifier,
             app_activity=app_activity,
@@ -96,16 +107,17 @@ class AppManagement:
         :param event_name: The event triggering the app start, if any.
         """
         refuse_local_resource(self._config, app_name)
+        refuse_private_navigation(self._config, app_name)
         self.driver.launch_other_app(app_name=app_name, event_name=event_name)
 
     def close_and_terminate_app(self) -> None:
         """
-        Tears down the active driver session and flushes all pending events.
+        Tears down the active driver session.
 
         Behaviour depends on the configured driver: WebDriver-based drivers
         (Appium, Selenium) call quit(); Playwright closes the page, context,
-        and browser; BLE releases held input and closes the serial port. All variants flush pending
-        EventSDK events and release the driver reference.
+        and browser; BLE releases held input and closes the serial port. Pending
+        EventSDK events are flushed when the owning Optics session ends.
         """
         self.driver.terminate()
 
@@ -154,7 +166,7 @@ class AppManagement:
             time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self._event_sdk.capture_event(event_name)
 
     def close_window(self, title: Optional[str] = None, event_name: Optional[str] = None) -> None:
         """
@@ -171,4 +183,28 @@ class AppManagement:
                 raise _no_window(title, titles)
         self.driver.close_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self._event_sdk.capture_event(event_name)
+
+    def get_logs(
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str | int = 100,
+    ) -> list[LogRecord]:
+        """
+        Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
+        and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
+        and frame) and, for an Electron app, its main-process output as source main at level info, and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
+        session names, a crash included; the iOS system log holds every app on the device, so filter it with
+        contains. A driver that keeps no logs refuses the keyword. A remote caller (optics serve, HTTP MCP) gets only the
+        lines of its own app or browser, so it is refused the iOS logs, logcat when the session names no app, and the
+        console of a browser it adopted rather than started.
+
+        :param level: The lowest level to return: error, warning, info or all.
+        :param since_last_call: Only lines that arrived after the last Get Logs that set it. Lines that read filters out are not returned later.
+        :param contains: Only lines that hold this text, ignoring case.
+        :param max_lines: At most this many lines, the newest.
+        :return: The lines, oldest first, as {timestamp, level, source, message}.
+        """
+        since = utils.to_bool(since_last_call)
+        # Refused before the read, which moves the since_last_call cursor past lines this call would not return.
+        check_log_options(level, max_lines)
+        own_only = refuse_unscoped_logs(self._config, self.driver)
+        return select_logs(self.driver.read_logs(since, own_only=own_only), level, contains, max_lines, since)

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Orders feed</title>
+</head>
+<body>
+  <h1>Orders feed</h1>
+  <button onclick="load('/api/orders', 'orders')">Load orders</button>
+  <button onclick="load('/api/orders?ticket=s3cret-ticket-4f1d', 'my orders')">Load my orders</button>
+  <button onclick="load('/api/fail', 'broken')">Load broken</button>
+  <button onclick="load('/api/slow', 'slow')">Load slow</button>
+  <button onclick="load('/api/legacy', 'legacy')">Load legacy</button>
+  <label>Search <input oninput="releaseOrder()"></label>
+  <p id="outcome"></p>
+  <script>
+    function load(url, label) {
+      return fetch(url).then(() => {
+        document.getElementById('outcome').textContent = 'Loaded ' + label;
+      });
+    }
+    function releaseOrder() {
+      return fetch('/api/release').then(() => window.heldOrder).then(() => load('/api/ordered/fresh', 'fresh'));
+    }
+    load('/api/orders', 'on arrival');
+  </script>
+</body>
+</html>

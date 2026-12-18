@@ -32,15 +32,6 @@ class EntityType(StrEnum):
     POPUP = "popup"
 
 
-class CommandType(str, Enum):
-    """Possible command types."""
-    RETRY = "Retry"
-    ADD = "Add"
-    SKIP = "Skip"
-    PAUSE = "Pause"
-    RESUME = "Resume"
-
-
 class Event(BaseModel):
     """Structure for an event."""
     entity_type: str = Field(...,
@@ -66,17 +57,13 @@ class Event(BaseModel):
 
 def redact_event(event: Event) -> Event:
     """``event`` with the current context's secrets masked; the event task and subscribers run without them."""
-    return event.model_copy(update={field: mask_secret_values(getattr(event, field)) for field in ("message", "extra", "args", "logs")})
-
-
-class Command(BaseModel):
-    """Structure for a command."""
-    command: CommandType = Field(..., description="Type of command")
-    entity_id: str = Field(..., description="ID of the entity to act on")
-    params: List[str] = Field(
-        default_factory=list, description="Optional parameters for the command")
-    parent_id: Optional[str] = Field(
-        default=None, description="ID of the parent entity, if applicable")
+    # lookup_times holds only strategy names and numbers, and fallback is masked before json.dumps
+    # (locator_health.step_extra). Masking inside either JSON would break it: a PIN can be digits of a time.
+    extra = {key: value if key in ("lookup_times", "fallback") else mask_secret_values(value) for key, value in event.extra.items()}
+    return event.model_copy(update={
+        "extra": extra,
+        **{field: mask_secret_values(getattr(event, field)) for field in ("message", "args", "logs")},
+    })
 
 
 class EventSubscriber(ABC):
@@ -87,10 +74,9 @@ class EventSubscriber(ABC):
 
 
 class EventManager:
-    """Centralized manager for events and commands."""
+    """Centralized manager for events."""
     def __init__(self):
         self.event_queue: asyncio.Queue[Event] = asyncio.Queue()
-        self.command_queue: asyncio.Queue[Command] = asyncio.Queue()
         self.subscribers: Dict[str, EventSubscriber] = {}
         self._running = False
         self._process_task = None
@@ -120,8 +106,8 @@ class EventManager:
         while self._running:
             try:
                 event = await self.event_queue.get()
-                internal_logger.debug(
-                    f"Processing event: {event.model_dump()}")
+                if internal_logger.isEnabledFor(logging.DEBUG):
+                    internal_logger.debug(f"Processing event: {event.model_dump()}")
                 for subscriber_id, subscriber in self.subscribers.items():
                     internal_logger.debug(
                         f"Dispatching to subscriber {subscriber_id}: {subscriber}")
@@ -141,19 +127,11 @@ class EventManager:
     async def publish_event(self, event: Event):
         """Publish an event to the queue."""
         event = redact_event(event)
-        internal_logger.debug(f"Publishing event: {event.model_dump()}")
+        if internal_logger.isEnabledFor(logging.DEBUG):
+            internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
         # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
         await asyncio.sleep(0)
-
-    async def publish_command(self, command: CommandType, entity_id: str, params: Optional[List[str]] = None, parent_id: Optional[str] = None):
-        """Publish a command to the queue."""
-        if params is None:
-            params = []
-        cmd = Command(command=command, entity_id=entity_id,
-                      params=params, parent_id=parent_id)
-        internal_logger.debug(f"Publishing command: {cmd.model_dump()}")
-        await self.command_queue.put(cmd)
 
     def subscribe(self, subscriber_id: str, subscriber: EventSubscriber):
         """Register a subscriber to receive events."""
@@ -164,12 +142,6 @@ class EventManager:
         """Remove a subscriber."""
         self.subscribers.pop(subscriber_id, None)
         internal_logger.debug(f"Unsubscribed {subscriber_id}")
-
-    async def get_command(self) -> Optional[Command]:
-        """Retrieve the next command from the queue, if available."""
-        if not self.command_queue.empty():
-            return await self.command_queue.get()
-        return None
 
     def dump_state(self):
         """Log the current state of the EventManager."""

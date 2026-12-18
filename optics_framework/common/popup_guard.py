@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupRule
@@ -68,6 +69,7 @@ class PopupIO:
     screenshot: Callable[[], Any]
     save_image: Callable[[Any, str], Optional[str]]
     save_text: Callable[[str, str], Optional[str]]
+    key: Optional[Callable[[str], None]] = None
 
 
 class PopupEvent(BaseModel):
@@ -167,11 +169,12 @@ class PopupGuard:
         rules = [r for r in self._rules() if r.check == "before_every_step"]
         return self._inspect(rules, "before_every_step") if rules else NO_POPUP
 
-    def on_failure(self) -> Outcome:
-        """Try every rule after the lookup failed. The page source is read again, because a popup may have come up
-        during the lookup."""
+    def on_failure(self, waiting: bool = False) -> Outcome:
+        """Try every rule after the lookup failed, or while it still ``waiting``. The page source is read again, because
+        a popup may have come up during the lookup. While it waits, a screen no rule matches is left to the check after
+        the wait, with no event: a dialog with no rule may be what the look waits for."""
         self._screen = None
-        return self._inspect(list(self._rules()), "on_failure", may_be_unknown=True)
+        return self._inspect(list(self._rules()), "on_failure", may_be_unknown=not waiting, quiet=waiting)
 
     def _read(self) -> PopupScreen:
         if self._screen is None:
@@ -190,7 +193,7 @@ class PopupGuard:
             self._screen = screen
         return self._screen
 
-    def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False) -> Outcome:
+    def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False, quiet: bool = False) -> Outcome:
         screen = self._read()
         being_dismissed = False
         for rule in rules:
@@ -203,7 +206,8 @@ class PopupGuard:
                 return self._handle(rule, screen, check, matched)
         if may_be_unknown and not being_dismissed and screen.has_dialog():
             return self._unknown(screen, check)
-        self._event(check, Verdict.NONE.value, screen=screen)
+        if not quiet:
+            self._event(check, Verdict.NONE.value, screen=screen)
         return NO_POPUP
 
     def _handle(self, rule: PopupRule, screen: PopupScreen, check: str, matched: List[str]) -> Outcome:
@@ -238,7 +242,7 @@ class PopupGuard:
         self._screen = None
         stop, described = rule.then == "stop_run", acted or self._describe(rule)
         seen = replace(seen, action=described)
-        if acted is None or not self._gone(rule):
+        if acted is None or not self._gone(rule, screen.chained_page_id()):
             return end(
                 Verdict.STOP, Code.E0408, f"Popup '{rule.name}' is still on screen after '{described}'", stop_run=stop,
                 evidence=replace(seen, images=[before, self._save(self._io.screenshot(), "after")], source=True, gone=False),
@@ -266,6 +270,10 @@ class PopupGuard:
                 self._io.back()
             elif action.type == "alert":
                 self._io.alert(action.target or "")
+            elif action.type == "key":
+                if self._io.key is None:
+                    return None
+                self._io.key(action.target or "")
             else:
                 return None
         except Exception as e:  # noqa: BLE001 - an action that fails leaves the popup up and the caller reports that
@@ -279,14 +287,17 @@ class PopupGuard:
         so a step of the module is not stopped by the popup the module is there to dismiss, and the rule cannot start itself."""
         step, counts = self._step, self._step_counts
         self._running.add(rule.name)
+        working = test_context.popup_working.set(True)
         try:
-            self._io.run_module(rule.action.target or "")
+            with keyword_outcome.apart():
+                self._io.run_module(rule.action.target or "")
         except Exception as e:  # noqa: BLE001 - a module that fails leaves the popup up and the caller reports that
             if getattr(e, "code", None) == Code.E0601:
                 raise ModuleUnavailable from e
             internal_logger.info("Popup guard: '%s' module failed: %s", rule.name, e)
             return None
         finally:
+            test_context.popup_working.reset(working)
             self._running.discard(rule.name)
             self._step, self._step_counts, self._screen = step, counts, None
         return self._describe(rule)
@@ -306,18 +317,27 @@ class PopupGuard:
         self._io.tap_at(*point)
         return True
 
-    def _gone(self, rule: PopupRule) -> bool:
-        """True once a readable screen no longer matches the rule; waits up to ``GONE_TIMEOUT`` for that."""
+    def _gone(self, rule: PopupRule, before_page: Optional[str] = None) -> bool:
+        """True once a readable screen no longer matches the rule, or a chained-page driver moves to another screen."""
         deadline = self._clock() + GONE_TIMEOUT
         while True:
             self._screen = None
             screen = self._read()
-            if screen.readable and screen.matches(rule.detect) is None:
+            if screen.readable and self._dismissed(screen, rule, before_page):
                 self._screen = None
                 return True
             if self._clock() >= deadline:
                 return False
             self._sleep(GONE_POLL)
+
+    @staticmethod
+    def _dismissed(screen: PopupScreen, rule: PopupRule, before_page: Optional[str]) -> bool:
+        if screen.matches(rule.detect) is None:
+            return True
+        if before_page is None:
+            return False
+        after_page = screen.chained_page_id()
+        return bool(after_page and after_page != before_page)
 
     @staticmethod
     def _describe(rule: PopupRule) -> str:

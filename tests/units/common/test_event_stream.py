@@ -1,11 +1,10 @@
 import asyncio
 import io
-import sys
 
-import pytest
-
+from optics_framework.common import locator_health
 from optics_framework.common.events import Event, EventStatus
-from optics_framework.common.runner.event_stream import EventStreamPrinter, OutputMode, output_mode_for
+from optics_framework.common.keyword_outcome import LocatorUse, Missed
+from optics_framework.common.runner.event_stream import EventStreamPrinter, OutputMode
 
 
 class _Stream(io.StringIO):
@@ -26,19 +25,20 @@ class _Stream(io.StringIO):
         return super().write(text)
 
 
-@pytest.mark.parametrize(("output", "use_printer", "tty", "expected"), [
-    (None, True, True, OutputMode.TREE),
-    (None, True, False, OutputMode.PLAIN),
-    (None, False, True, OutputMode.NONE),
-    (OutputMode.JSONL, False, True, OutputMode.JSONL),
-])
-def test_the_mode_follows_the_terminal_unless_chosen(monkeypatch, output, use_printer, tty, expected):
-    monkeypatch.setattr(sys, "stdout", _Stream(tty=tty))
-    assert output_mode_for(output, use_printer) is expected
-
-
 def test_a_name_the_stream_cannot_encode_gets_a_replacement():
     stream = _Stream(encoding="cp1252")
     printer = EventStreamPrinter(OutputMode.PLAIN, stream)
     asyncio.run(printer.on_event(Event(entity_type="keyword", entity_id="k", name="Tap ✓", status=EventStatus.PASS)))
     assert 'keyword "Tap ?"' in stream.getvalue()
+
+
+def test_plain_stream_appends_fallback_rescue_details():
+    stream = _Stream()
+    printer = EventStreamPrinter(OutputMode.PLAIN, stream)
+    rescued = locator_health.step_extra([
+        LocatorUse("sign_in", "css=#new", 2, 2, (Missed("css=#old", 1, "E0201", 1.5),)),
+    ])
+    asyncio.run(printer.on_event(Event(
+        entity_type="keyword", entity_id="k", name="Press Element", status=EventStatus.PASS, extra=rescued,
+    )))
+    assert "${sign_in} passed on 'css=#new' (locator 2 of 2) after 'css=#old' missed (1.5s)" in stream.getvalue()

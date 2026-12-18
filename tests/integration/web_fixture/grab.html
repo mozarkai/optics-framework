@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Grab</title></head>
+<body>
+  <button id="grab">Grab</button>
+  <p id="zone">Drop zone</p>
+  <p id="buttons"></p>
+  <script>
+    // Pressing Grab takes the drop zone away, so a drag onto it fails after the press.
+    const say = (text) => { document.getElementById("buttons").textContent += text + " "; };
+    document.getElementById("grab").addEventListener("mousedown", () => { document.getElementById("zone").remove(); say("down"); });
+    document.addEventListener("mouseup", () => say("up"));
+  </script>
+</body>
+</html>

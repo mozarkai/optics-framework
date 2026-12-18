@@ -17,7 +17,6 @@ _CONFIG_LIST_ID = "#config-list"
 
 
 def _project_config_path(folder: str) -> str:
-    """Absolute path to a project's ``config.yaml``."""
     return os.path.join(folder, "config.yaml")
 
 
@@ -28,12 +27,7 @@ class ProjectConfig(NamedTuple):
 
 
 def _load_project_config(folder: str) -> ProjectConfig:
-    """Read ``<folder>/config.yaml`` for editing.
-
-    A missing or malformed file yields the built-in defaults (every source
-    present but disabled). A field ``Config`` refuses is kept as written in
-    ``refused`` and named in ``warning``, so the editor still opens on the
-    file the user came to fix."""
+    """Read ``<folder>/config.yaml`` for editing, keeping invalid fields in ``refused`` so the editor can open to fix them."""
     path = _project_config_path(folder)
     if not os.path.exists(path):
         return ProjectConfig(Config(), {}, None)
@@ -46,14 +40,23 @@ def _load_project_config(folder: str) -> ProjectConfig:
     try:
         return ProjectConfig(config_from(data), {}, None)
     except OpticsError as error:
-        refused = {key: value for key, value in data.items() if not _accepted(key, value)}
+        refused = _refused_fields(data)
         kept = {key: value for key, value in data.items() if key not in refused}
         return ProjectConfig(Config(**kept), refused, f"{error.code.value} in {path}: {error.message}")
 
 
-def _accepted(key: str, value: Any) -> bool:
+def _refused_fields(data: dict[str, Any]) -> dict[str, Any]:
+    refused = {key: value for key, value in data.items() if not _accepted({key: value})}
+    kept = {key: value for key, value in data.items() if key not in refused}
+    if "devices" in kept and not _accepted(kept):
+        # Each kept field is valid alone, so the devices block is what clashes with a driver enabled beside it.
+        refused["devices"] = kept["devices"]
+    return refused
+
+
+def _accepted(fields: dict[str, Any]) -> bool:
     try:
-        config_from({key: value})
+        config_from(fields)
     except OpticsError:
         return False
     return True
@@ -65,8 +68,6 @@ def _warn(warning: str | None) -> None:
 
 
 class QuitConfirmScreen(ModalScreen[bool]):
-    """Modal screen to confirm quitting without saving."""
-
     BINDINGS = [
         ("y", "confirm_yes", "Yes"),
         ("n", "confirm_no", "No"),
@@ -95,8 +96,6 @@ class QuitConfirmScreen(ModalScreen[bool]):
 
 
 class ErrorScreen(ModalScreen[None]):
-    """Modal screen to display error messages."""
-
     def __init__(self, message: str):
         super().__init__()
         self.message = message
@@ -114,11 +113,7 @@ class ErrorScreen(ModalScreen[None]):
 
 
 class ProjectConfigTUI(App):
-    """A Textual-based UI for editing a PROJECT's ``config.yaml``.
-
-    Unlike the old global-file editor, this reads and writes the project's own
-    ``config.yaml`` — the file the runner actually loads — so edits here take
-    effect on the next ``optics execute``/``dry_run``."""
+    """Textual editor for a project's ``config.yaml``."""
 
     TITLE = "optics configure"
 
@@ -208,14 +203,12 @@ class ProjectConfigTUI(App):
             self.notify(self.warning, severity="warning", timeout=15, markup=False)
 
     def get_value(self, key: str) -> str:
-        """Fetch and format the current config value.
-
-        Dependency-list keys show their enabled source names (e.g.
-        ``['appium']``) instead of the full nested structure — the part a
-        user is actually tuning."""
+        """Format a config field for display, showing only enabled source names for dependency lists."""
         if key in self.refused:
             return f"{self.refused[key]} (not valid)"
         value = getattr(self.config, key)
+        if key == "devices":
+            return str(list(value))
         if key in ConfigHandler.DEPENDENCY_KEYS and isinstance(value, list):
             enabled = [
                 name for item in value
@@ -274,7 +267,10 @@ class ProjectConfigTUI(App):
                 # Each entry must be keyed by the actual source name (e.g. "appium"),
                 # not the literal "name" — otherwise every source collapses to one
                 # unresolvable key.
-                self._set(key, [{source: DependencyConfig(enabled=True)} for source in parsed])
+                sources = [{source: DependencyConfig(enabled=True)} for source in parsed]
+                # The whole config is checked, so a driver enabled beside a devices block is refused before a save.
+                config_from({**self.config.model_dump(), key: sources})
+                self._set(key, sources)
             else:
                 value = parse_yaml(new_value, key) if isinstance(current_value, (dict, list)) else new_value
                 self._set(key, getattr(config_from({**self.config.model_dump(), key: value}), key))
@@ -302,9 +298,12 @@ class ProjectConfigTUI(App):
         # NOTE: rewriting config.yaml via yaml.safe_dump loses any YAML comments
         # the user wrote. This is acceptable for the --edit power-user path; the
         # beginner path (`optics configure`) writes a freshly rendered config.
-        safe_fs.write_text(
-            self.config_path, yaml.safe_dump(self.config.model_dump() | self.refused, default_flow_style=False)
-        )
+        saved = self.config.model_dump(exclude={"devices"})
+        if self.config.devices:
+            saved["devices"] = {
+                identifier: entry.model_dump(exclude_none=True) for identifier, entry in self.config.devices.items()
+            }
+        safe_fs.write_text(self.config_path, yaml.safe_dump(saved | self.refused, default_flow_style=False))
 
     async def action_quit(self) -> None:
         self.push_screen(QuitConfirmScreen(), self.handle_quit)
@@ -315,17 +314,7 @@ class ProjectConfigTUI(App):
 
 
 def configure(folder: str | None = None, edit: bool = False) -> None:
-    """Edit a project's ``config.yaml``.
-
-    ``edit=False`` (the default, beginner path) confirms before overwriting an
-    existing ``config.yaml`` — BEFORE any question is asked, so declining
-    wastes no answers — then walks the user through
-    :func:`prompt_project_config`, writes the rendered result and prints next
-    steps.
-
-    ``edit=True`` launches the full-field Textual editor on the project's
-    ``config.yaml`` for power users.
-    """
+    """Edit ``config.yaml`` via guided Q&A (confirming before overwrite) or the Textual editor (``edit=True``)."""
     target = folder if folder is not None else os.getcwd()
 
     if edit:
@@ -343,8 +332,11 @@ def configure(folder: str | None = None, edit: bool = False) -> None:
 
     config_path = _project_config_path(target)
     if os.path.exists(config_path):
-        _warn(_load_project_config(target).warning)
-        if not Confirm.ask(f"{config_path} already exists. Overwrite it?", default=False):
+        existing = _load_project_config(target)
+        _warn(existing.warning)
+        devices = existing.refused.get("devices") or existing.config.devices
+        lost = f" with its devices block ({', '.join(map(str, devices))}), which this command does not write" if devices else ""
+        if not Confirm.ask(f"{config_path} already exists{lost}. Overwrite it?", default=False):
             print("Aborted; existing config left unchanged.")
             return
 

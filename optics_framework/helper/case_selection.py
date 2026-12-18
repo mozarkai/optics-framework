@@ -1,10 +1,4 @@
-"""Choosing which test cases a run executes, by name.
-
-A selection is an ``include`` and/or ``exclude`` list of name patterns. Names
-compare case-insensitively with surrounding whitespace trimmed and inner runs
-collapsed, and ``*`` / ``?`` are wildcards; every other character is literal.
-Test cases the caller marks as not selectable (setup/teardown) are always kept.
-"""
+"""Select test cases and devices by case-insensitive ``*``/``?`` wildcard include/exclude patterns."""
 import difflib
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -71,12 +65,7 @@ def select_test_cases[T](
     exclude: Iterable[str] | None,
     selectable: Collection[str],
 ) -> dict[str, T]:
-    """Return ``test_cases`` narrowed to the selection, preserving order.
-
-    Only names in ``selectable`` are filtered; the rest are always kept. Every
-    pattern must match at least one selectable test case and the result must
-    keep at least one, otherwise ``OpticsError(E0702)`` explains why.
-    """
+    """Filter ``selectable`` entries in ``test_cases`` in order; non-selectable cases stay and unmatched patterns raise E0702."""
     include_patterns = _parse(include)
     exclude_patterns = _parse(exclude)
     if not include_patterns and not exclude_patterns:
@@ -161,3 +150,17 @@ def _available(names: Sequence[str]) -> str:
     if len(names) > _MAX_LISTED_NAMES:
         listed.append(f"  ... and {len(names) - _MAX_LISTED_NAMES} more")
     return "\n".join(["Available test cases:", *listed])
+
+
+def select_devices(devices: Sequence[str], patterns: Iterable[str]) -> list[str]:
+    """The devices that ``patterns`` name, in the order of ``devices``; a pattern that names none raises E0503."""
+    parsed = []
+    for text in patterns:
+        if not normalize_name(text):
+            raise OpticsError(Code.E0503, message="A device given to --on must not be empty.")
+        parsed.append(NamePattern(text, normalize_name(text)))
+    problems = [f"--on '{pattern.text}' matches no device.{_suggestion(pattern, devices)}"
+                for pattern in parsed if not any(pattern.matches(device) for device in devices)]
+    if problems:
+        raise OpticsError(Code.E0503, message="\n".join([*problems, "", f"config.yaml has {', '.join(devices)}."]))
+    return [device for device in devices if any(pattern.matches(device) for pattern in parsed)]

@@ -1,0 +1,9 @@
+test_case,test_step
+Mainframe Suite Setup,Connect And Sign On
+Account Balance Inquiry,Open Account Inquiry
+Account Balance Inquiry,Verify Account 1001 Balance
+Account Balance Inquiry,Return To Main Menu
+Invalid Account Check,Open Account Inquiry
+Invalid Account Check,Verify Unknown Account Rejected
+Invalid Account Check,Return To Main Menu
+Mainframe Suite Teardown,Sign Off Mainframe

@@ -4,10 +4,14 @@
 <body>
   <h1>Tools</h1>
   <button onclick="window.open('help.html')">Open help</button>
+  <a href="hop.html" target="_blank">Open hop tab</a>
+  <a href="hop.html?router" target="_blank">Open routed tab</a>
   <button onclick="document.getElementById('answer').textContent = confirm('Delete the draft?') ? 'Deleted' : 'Kept'">Delete</button>
   <p id="answer"></p>
+  <button onclick="document.getElementById('answer').textContent = 'Got ' + prompt('Password?')">Ask</button>
   <label>Attachment <input id="attachment" type="file" multiple onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')"></label>
   <button onclick="document.getElementById('attachment').click()">Choose photo</button>
+  <label>Change avatar <input id="avatar" type="file" style="display: none" onchange="document.getElementById('files').textContent = 'Avatar: ' + this.files[0].name"></label>
   <p id="files"></p>
   <button onclick="exportDraft()">Export</button>
   <script>

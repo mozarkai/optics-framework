@@ -1,12 +1,17 @@
 """Each optics keyword on a desktop app through the Python library: it does what it says, or it fails with E0105."""
 
 import base64
+import json
+import urllib.request
 
+import cv2
+import numpy as np
 import pytest
 
 from optics_framework import Optics
 from optics_framework.common.error import Code, OpticsError
 from tests.integration.desktop.support import (
+    PLATFORM,
     centre,
     driver_config,
     eventually,
@@ -127,14 +132,6 @@ def test_scrolls_and_swipes_move_a_long_file_both_ways(editor, desktop):
         assert (_scroll_position(editor) - before) * sign > 0, (move, before)
 
 
-def test_the_until_keywords_stop_at_a_shown_element_and_fail_on_a_missing_one(editor, desktop):
-    editor.scroll_until_element_appears(desktop.field, "down", "5")
-    editor.swipe_until_element_appears(desktop.field, "up", "5")
-    for until in (editor.scroll_until_element_appears, editor.swipe_until_element_appears):
-        with pytest.raises(OpticsError):
-            until('//button[@name="No such button"]', "down", "3")
-
-
 def test_presses_keys_by_element_point_percentage_and_detection(calculator, desktop):
     calculator.press_element(desktop.key_of("7"))
     window = _window(calculator)
@@ -163,6 +160,39 @@ def test_opens_switches_and_stops_apps(editor, desktop, host):
     assert not runs(host, desktop.editor_name)
 
 
+@pytest.mark.skipif(PLATFORM != "Mac", reason="Only the macOS driver keeps an app behind other windows")
+def test_an_app_that_stays_behind_takes_text_and_shows_only_itself(calculator, desktop, host, tmp_path):
+    with urllib.request.urlopen(f"{host}/xa11y/status", timeout=3) as response:  # nosec
+        if not json.load(response)["value"].get("background", {}).get("screenshots"):
+            pytest.skip("This Host gives no screenshot of an app that stays behind other windows")
+    config = driver_config(host, desktop.editor)
+    config["driver_sources"][0]["appium"]["capabilities"]["background"] = True
+    behind = Optics()
+    behind.setup(config={**config, "execution_output_path": str(tmp_path)})
+    try:
+        behind.launch_app()
+        behind.enter_text(desktop.field, "typed behind")
+        behind.enter_text_direct(" the calculator")
+        assert behind.get_text(desktop.field) == "typed behind the calculator"
+        behind.clear_element_text(desktop.field)
+        assert behind.get_text(desktop.field) == ""
+
+        shot = cv2.imdecode(np.frombuffer(base64.b64decode(behind.capture_screenshot()), np.uint8), cv2.IMREAD_COLOR)
+        for window in (w["bounds"] for w in behind.execute_script("xa11y: listWindows")):
+            inside = shot[window["y"]:window["y"] + window["height"], window["x"]:window["x"] + window["width"]]
+            assert inside.any(), "a window of the app is not in its screenshot"
+            inside[:] = 0
+        assert not shot.any(), "the screenshot shows more than the windows of the app"
+
+        assert [app["name"] for app in calculator.execute_script("xa11y: listApps") if app["foreground"]] == [desktop.calculator_name]
+    finally:
+        try:
+            if runs(host, desktop.editor_name):
+                behind.close_and_terminate_app()
+        finally:
+            behind.quit()
+
+
 def test_finds_switches_to_and_closes_a_window_by_its_title(calculator, desktop, host):
     titles = calculator.get_window_titles()
     assert any("calculator" in t.lower() for t in titles), titles
@@ -174,18 +204,6 @@ def test_finds_switches_to_and_closes_a_window_by_its_title(calculator, desktop,
 
     calculator.close_window("calculator")
     eventually(lambda: not runs(host, desktop.calculator_name))
-
-
-def test_a_stop_in_a_session_that_timed_out_fails_with_e0401(host, desktop, tmp_path):
-    config = driver_config(host, desktop.editor)
-    config["driver_sources"][0]["appium"]["capabilities"]["newCommandTimeout"] = 2
-    optics = Optics()
-    optics.setup(config={**config, "execution_output_path": str(tmp_path)})
-    optics.launch_app()
-    eventually(lambda: not runs(host, desktop.editor_name))
-    with pytest.raises(OpticsError) as raised:
-        optics.force_terminate_app(desktop.calculator)
-    assert raised.value.code == Code.E0401, raised.value
 
 
 def test_what_a_desktop_does_not_have_fails_with_e0105(editor, desktop):

@@ -1,6 +1,6 @@
 """One pass over a document that answers XPath uniqueness probes without rescanning it."""
 from bisect import bisect_left
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import Any
 
 Conditions = tuple[tuple[str, str], ...]
@@ -22,7 +22,8 @@ class XPathIndex:
         "_by_tag", "_by_tag_attr", "_derived", "_doc_pos", "_multi_cache", "_siblings", "xpath_cache",
     )
 
-    def __init__(self, root: Any, attributes: Iterable[str]):
+    def __init__(self, root: Any, attributes: Iterable[str], skip: Container[Any] = ()):
+        """``skip`` holds nodes that no probe can match (they keep their sibling positions)."""
         attributes = tuple(attributes)
         self._by_tag: dict[str, list[Any]] = {}
         self._by_tag_attr: dict[tuple[str, str, str], list[Any]] = {}
@@ -38,6 +39,8 @@ class XPathIndex:
             if "{" in tag:
                 # A namespaced tag ("{uri}local") is not valid XPath, so every probe built
                 # from one fails to parse; unindexed, its probes stay empty as they did.
+                continue
+            if node in skip:
                 continue
             self._doc_pos[node] = position
             self._by_tag.setdefault(tag, []).append(node)

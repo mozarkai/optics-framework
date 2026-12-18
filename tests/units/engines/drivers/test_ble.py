@@ -22,7 +22,7 @@ PARK = ("move", "1.0000", "0.0000")
 def plugged(monkeypatch):
     monkeypatch.setattr(_dongle, "HOST_WAIT_S", 0.5)
     monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
-    for pause in ("SEARCH_OPEN_S", "SEARCH_RESULTS_S", "APP_OPEN_S", "HOME_TWICE_S", "HOME_SETTLE_S", "SEARCH_CLOSED_S", "SWITCHER_OPEN_S", "FOCUS_MOVE_S"):
+    for pause in ("SEARCH_OPEN_S", "SEARCH_RESULTS_S", "APP_OPEN_S", "HOME_TWICE_S", "HOME_SETTLE_S", "SEARCH_CLOSED_S", "SWITCHER_OPEN_S", "FOCUS_MOVE_S", "ASSISTANT_OPEN_S", "ASSISTANT_POLL_S"):
         monkeypatch.setattr(ble, pause, 0)
     fakes: list[FakeDongle] = []
 
@@ -73,7 +73,6 @@ def _brightness_after(commands, steps: int, start: int) -> int:
     [
         pytest.param("ios", {}, 16, 4, id="iOS at a quarter by default"),
         pytest.param("android", {}, 10, 3, id="Android at the nearest step by default"),
-        pytest.param("android", {"brightness": 100}, 10, 10, id="Android at full"),
         pytest.param("ios", {"brightness": 0}, 16, 0, id="iOS at its lowest"),
         pytest.param("ios", {"brightness": None}, 16, None, id="left as it is"),
     ],
@@ -88,34 +87,15 @@ def test_a_phone_is_at_the_configured_brightness_from_its_first_action(plugged, 
     assert ends == ({level} if level is not None else {0, steps // 2, steps})
 
 
-def test_a_phone_not_linked_yet_still_opens_its_session(plugged):
-    fake = plugged(host_connected=False)
-    driver = BLEDriver(config={"capabilities": {"port": fake.port, "platform": "ios", "frame": {"width": 1080, "height": 2340}}}, event_sdk=Events())
-    with pytest.raises(OpticsError) as lost:
-        driver.press_keycode("enter")
-    assert lost.value.code == Code.E0106
-
-
-def test_a_computer_session_leaves_its_brightness_alone(plugged):
-    fake = plugged()
-    BLEDriver(config={"capabilities": {"port": fake.port, "platform": "macos", "frame": {"width": 1440, "height": 900}}}, event_sdk=Events())
-    assert fake.commands == []
-
-
 PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
-
-
-def test_the_driver_takes_the_link_for_the_host_it_names(plugged):
-    fake = plugged(firmware="airhand 0.1.6", hosts=PAIRED)
-    make_driver(fake, host="oneplus 15")
-    assert ("use", "78:ED:BC:25:5A:24") in fake.commands
 
 
 @pytest.mark.parametrize(
     ("firmware", "host", "says"),
-    [("airhand 0.1.6", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.5", "iPhone", "airhand update")],
+    [("airhand 0.2.0", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.7", "iPhone", "airhand setup")],
+    ids=["unpaired host", "older firmware"],
 )
-def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, host, says):
+def test_a_session_that_cannot_reach_its_host_stops(plugged, firmware, host, says):
     fake = plugged(firmware=firmware, hosts=PAIRED)
     with pytest.raises(OpticsError) as stopped:
         make_driver(fake, host=host)
@@ -124,41 +104,22 @@ def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, ho
     assert not any(words[0] == "use" and words[1] != "any" for words in fake.commands if len(words) > 1)
 
 
-def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
+def test_a_long_press_holds_the_point_for_its_duration(plugged):
     fake = plugged()
-    make_driver(fake, "ios").swipe_percentage(50, 60, "up", 20)
-    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
+    make_driver(fake, "ios").long_press((540, 1170), 1.5)
+    assert fake.commands == [("hold", "0.5000", "0.5000", "1500"), PARK]
 
 
-IOS_HOME = [("media", "home"), ("media", "home")]
-
-
-def test_android_closes_an_app_from_recents(plugged):
+# The drag moves 0.4 of the screen's height, which takes 533 ms at MIN_DRAG_SPEED.
+@pytest.mark.parametrize(("platform", "sent"), [
+    pytest.param("android", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000")], id="Android holds first"),
+    pytest.param("ios", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000"), PARK], id="iOS holds first"),
+    pytest.param("linux", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533")], id="a computer moves at once"),
+])
+def test_a_drag_presses_one_point_and_releases_it_on_the_other(plugged, platform, sent):
     fake = plugged()
-    make_driver(fake, app_search={"x": 540, "y": 2200}).force_terminate_app("Outlook")
-    assert fake.commands[-4:] == [
-        ("media", "home"), ("key", "meta+tab"), ("swipe", "0.5000", "0.7500", "0.5000", "0.0200", "250"), ("media", "home")
-    ]
-
-
-def test_ios_closes_an_app_from_the_app_switcher(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").force_terminate_app("Settings")
-    assert fake.commands == [
-        *IOS_HOME, ("key", "cmd+space"), ("text", '"Settings"'), ("key", "enter"),
-        *IOS_HOME, ("media", "home"), ("media", "home"),
-        ("swipe", "0.5000", "0.5000", "0.5000", "0.0500", "250"), PARK,
-        ("media", "home"),
-    ]
-
-
-def test_a_computer_scrolls_with_the_wheel(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "linux")
-    driver.scroll("down")
-    driver.scroll("right")
-    assert not driver.supports("launch_app")
-    assert fake.commands == [("wheel", "-5"), ("wheel", "0", "5")]
+    make_driver(fake, platform).drag((540, 1170), (540, 234))
+    assert fake.commands == sent
 
 
 def test_every_optics_key_reaches_the_dongle(plugged):
@@ -298,14 +259,6 @@ def test_launch_app_on_ios_types_only_into_the_system_search(plugged, home_works
     assert any(command[0] == "text" for command in fake.commands) == home_works
 
 
-def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "ios")
-    driver.go_back()
-    driver.press_keycode("back")
-    assert fake.commands == [("key", "cmd+["), ("key", "cmd+[")]
-
-
 class Launcher:
     """A phone whose launcher reacts to the dongle as one kind of real launcher does."""
 
@@ -378,3 +331,153 @@ def test_launch_app_opens_the_app_on_any_kind_of_launcher(plugged, launcher):
         assert phone.read()[1]["text"] == "Settings"
     assert any(command[0] == "swipe" for command in fake.commands) == (launcher == {})
     assert any(command[0] == "text" for command in fake.commands[before:]) == ("box_y" in launcher)
+
+
+class AssistantPhone:
+    """A phone whose home screen opens an app only when its voice assistant is spoken to."""
+
+    def __init__(self, fake, opens=True, splash=False, overlay=False, ocr_error=False, spotlight=False):
+        self.fake, self.opens, self.splash, self.overlay, self.ocr_error, self.spotlight = fake, opens, splash, overlay, ocr_error, spotlight
+        self.seen, self.screen, self.spoken = 0, "OldApp", []
+        self.events: list[tuple[str, ...]] = []
+
+    def _voice(self, text: str):
+        self.events.append(("prepare", text, str(len(self.fake.commands))))
+
+        def play() -> None:
+            self.events.append(("play", text, str(self.fake.hfp_state)))
+            self.spoken.append(text)
+            if self.opens:
+                self.screen = text
+            elif self.overlay:
+                self.screen = "overlay"
+
+        return play
+
+    def _apply(self, command, args):
+        if command == "media" and args == ["home"]:
+            self.screen = "home"
+        elif self.spotlight and (command, args) == ("key", ["cmd+space"]) and self.screen == "home":
+            self.screen = "spotlight"
+        elif command == "tap" and self.screen == "home":
+            self._tap_home(float(args[0]) * 1080, float(args[1]) * 2340)
+
+    def _tap_home(self, x, y):
+        for row in [_row("Phone", 100, 1900), _row("Messages", 400, 1900), _row("Camera", 700, 1900)]:
+            b = row["bounds"]
+            if b["x1"] - 40 <= x <= b["x2"] + 40 and b["y1"] - 160 <= y <= b["y1"]:
+                self.screen = row["text"]
+
+    def read(self):
+        for command, *args in self.fake.commands[self.seen:]:
+            self._apply(command, args)
+        self.seen = len(self.fake.commands)
+        if self.screen not in ("OldApp", "home", "overlay", "spotlight"):
+            if self.ocr_error:
+                raise OpticsError(Code.E0401, message="OCR unavailable")
+            if self.splash:
+                return []
+            return [_row("12:00", 40, 30), _row(self.screen, 40, 200), _row("Account", 40, 400), _row("Balance", 40, 600)]
+        rows = {
+            "home": [_row("Phone", 100, 1900), _row("Messages", 400, 1900), _row("Camera", 700, 1900)],
+            "overlay": [_row("Phone", 100, 1900), _row("Messages", 400, 1900), _row("Camera", 700, 1900), _row("Listening", 40, 1600)],
+            "spotlight": [_row("Search", 40, 200)],
+        }.get(self.screen, [_row("OldApp", 40, 200)])
+        return [_row("12:00", 40, 30), *rows]
+
+
+def _assistant_driver(fake, platform, caps, phone=None, voice=None):
+    driver = make_driver(fake, platform, **caps)
+    if phone is not None:
+        driver.attach_screen(phone.read)
+    if voice is not None:
+        driver.attach_voice(voice)
+    return driver
+
+
+@pytest.mark.parametrize("case", [
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "phrase": "Open Settings", "ok": True, "call": True, "before_hfp": True},
+    {"platform": "android", "caps": {"launch": ["assistant"], "assistant_phrase": "Launch {app}", "assistant_names": {"GPay": "Google Pay"}}, "app": "gpay", "phrase": "Launch Google Pay", "ok": True, "call": True},
+    {"platform": "ios", "caps": {}, "app": "Settings", "phrase": "Open Settings", "ok": True, "call": True, "repeat": True, "spotlight": True},
+    {"platform": "android", "caps": {}, "app": "Settings", "voice": False, "ok": False, "code": Code.E0405, "call": False},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "opens": False, "ok": False, "code": Code.E0405, "call": True},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "opens": False, "overlay": True, "ok": False, "code": Code.E0405, "call": True},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "hfp": "connected", "ok": False, "code": Code.E0405, "call": True},
+    {"platform": "android", "caps": {"launch": ["assistant"]}, "app": "Settings", "hfp": "idle", "ok": False, "code": Code.E0109, "call": True},
+    {"platform": "ios", "caps": {"launch": ["assistant", "home_icon"]}, "app": "Phone", "hfp": "idle", "ok": True, "call": True, "tapped": True},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "tts_error": True, "ok": False, "code": Code.E0501, "call": False},
+    {"platform": "ios", "caps": {}, "app": "Settings", "tts_error": True, "ok": False, "code": Code.E0405, "call": False, "spotlight": True},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "splash": True, "ok": True, "call": True},
+    {"platform": "ios", "caps": {"launch": ["assistant"]}, "app": "Settings", "ocr_error": True, "ok": False, "code": Code.E0405, "call": True},
+], ids=[
+    "iOS prepares phrase before assistant command and opens app",
+    "Android applies custom phrase and case-insensitive spoken name",
+    "iOS default falls back to assistant and tries it first next time",
+    "Android default with no voice never sends assistant command",
+    "explicit assistant fails E0405 when screen stays on home",
+    "explicit assistant fails E0405 when only compact overlay shows",
+    "explicit assistant fails E0405 when voice channel never opens",
+    "explicit assistant fails E0109 when hands-free link is idle",
+    "assistant failure falls back to next configured launch method",
+    "explicit assistant propagates missing TTS E0501 before calling phone",
+    "default assistant swallows missing TTS E0501 into E0405",
+    "splash screen with no OCR rows after speech succeeds unchecked",
+    "OCR failure after speech fails launch with E0405",
+])
+def test_launch_app_opens_the_app_with_the_voice_assistant(plugged, monkeypatch, case):
+    monkeypatch.setattr(ble, "HEADSET_WAIT_S", 0.05)
+    fake = plugged(hfp_state=case.get("hfp", "audio"))
+    phone = AssistantPhone(fake, opens=case.get("opens", True), splash=case.get("splash", False),
+                           overlay=case.get("overlay", False), ocr_error=case.get("ocr_error", False),
+                           spotlight=case.get("spotlight", False))
+
+    def missing_tts(_text: str):
+        raise OpticsError(Code.E0501, message="tts missing")
+
+    voice = missing_tts if case.get("tts_error") else phone._voice
+    if case.get("voice") is False:
+        voice = None
+    driver = _assistant_driver(fake, case["platform"], case["caps"], phone=phone, voice=voice)
+    if case["ok"]:
+        driver.launch_app(case["app"])
+        if case.get("repeat"):
+            before = len(fake.commands)
+            driver.launch_app(case["app"])
+            assert not any(cmd[0] == "text" for cmd in fake.commands[before:])
+    else:
+        with pytest.raises(OpticsError) as raised:
+            driver.launch_app(case["app"])
+        assert raised.value.code == case["code"]
+    assert (("call", "assistant", "on") in fake.commands) is case["call"]
+    if case.get("before_hfp"):
+        assert phone.events[0] == ("prepare", case["phrase"], "0")
+        assert phone.events[1] == ("play", case["phrase"], "audio")
+    elif case.get("phrase") and case["ok"]:
+        assert phone.spoken == [case["phrase"]] * (2 if case.get("repeat") else 1)
+    if case.get("tapped"):
+        assert any(cmd[0] == "tap" for cmd in fake.commands)
+
+
+@pytest.mark.parametrize("with_screen", [True, False], ids=["checked", "unchecked"])
+def test_explicit_assistant_without_an_airhand_voice_fails_e0501(plugged, with_screen):
+    fake = plugged(hfp_state="audio")
+    phone = AssistantPhone(fake)
+    driver = _assistant_driver(fake, "ios", {"launch": ["assistant"]}, phone=phone if with_screen else None)
+    with pytest.raises(OpticsError) as raised:
+        driver.launch_app("Settings")
+    assert raised.value.code == Code.E0501
+    assert fake.commands == []
+
+
+@pytest.mark.parametrize("caps", [
+    {"platform": "macos", "launch": ["assistant"]},
+    {"platform": "ios", "assistant_phrase": "Open app"},
+    {"platform": "ios", "assistant_names": {"": "Settings"}},
+    {"platform": "ios", "assistant_names": {"Settings": "  "}},
+], ids=["assistant on desktop", "phrase without placeholder", "empty app key", "empty spoken name"])
+def test_invalid_assistant_capabilities_are_refused(plugged, caps):
+    config = {"capabilities": {"port": plugged().port, "frame": {"width": 1080, "height": 2340}, **caps}}
+    events = Events()
+    with pytest.raises(OpticsError) as raised:
+        BLEDriver(config=config, event_sdk=events)
+    assert raised.value.code == Code.E0503

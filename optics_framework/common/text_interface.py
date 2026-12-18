@@ -1,7 +1,10 @@
 import hashlib
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Optional, Tuple, List
 
@@ -11,6 +14,7 @@ from optics_framework.common.text_match import find_text
 
 FRAMES_REMEMBERED = 4
 _reads_lock = threading.Lock()
+_read_deadline: ContextVar[Optional[float]] = ContextVar("read_deadline", default=None)
 
 
 def _frame_key(frame: Any) -> bytes | None:
@@ -21,22 +25,61 @@ def _frame_key(frame: Any) -> bytes | None:
     return digest.digest()
 
 
+def _engine_lock(engine: Any) -> Any:
+    """The lock of one engine instance: engines are shared across steps and sessions, and their models (RapidOCR,
+    EasyOCR) are not safe to call from two threads at once. Other engines and cache hits are not held up."""
+    with _reads_lock:
+        return engine.__dict__.setdefault("_read_lock", threading.RLock())
+
+
+def read_time_left(budget_s: float) -> float:
+    """Seconds left of ``budget_s`` for the read in progress, after the time it waited for the engine's read slot."""
+    deadline = _read_deadline.get()
+    return budget_s if deadline is None else deadline - time.monotonic()
+
+
+@contextmanager
+def _read_slot(engine: Any):
+    """Hold ``engine``'s read lock; an engine with a read budget waits for it only within that budget."""
+    lock = _engine_lock(engine)
+    budget_s = engine._read_wait_s()
+    if budget_s is None:
+        with lock:
+            yield
+        return
+    deadline = time.monotonic() + budget_s
+    if not lock.acquire(timeout=budget_s):
+        raise engine._busy_read_error()
+    token = _read_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _read_deadline.reset(token)
+        lock.release()
+
+
 def _once_per_frame(detect_text):
     @wraps(detect_text)
     def read(self, input_data, *args, **kwargs):
         key = None if args or kwargs else _frame_key(input_data)
         if key is None:
-            return detect_text(self, input_data, *args, **kwargs)
+            with _read_slot(self):
+                return detect_text(self, input_data, *args, **kwargs)
         with _reads_lock:
             reads = self.__dict__.setdefault("_frame_reads", OrderedDict())
             if key in reads:
                 reads.move_to_end(key)
                 return reads[key]
-        result = detect_text(self, input_data)
-        with _reads_lock:
-            reads[key] = result
-            while len(reads) > FRAMES_REMEMBERED:
-                reads.popitem(last=False)
+        with _read_slot(self):
+            with _reads_lock:  # another thread may have read this frame while this one waited for the engine
+                if key in reads:
+                    reads.move_to_end(key)
+                    return reads[key]
+            result = detect_text(self, input_data)
+            with _reads_lock:  # stored before the engine is free, so a thread waiting for it finds this read
+                reads[key] = result
+                while len(reads) > FRAMES_REMEMBERED:
+                    reads.popitem(last=False)
         return result
     return read
 
@@ -55,6 +98,17 @@ class TextInterface(ABC):
     A subclass's ``detect_text`` reads a frame once: a repeated call with the same
     pixels returns the earlier result.
     """
+
+    # False for an engine that sends each frame to a remote service, so Optics never reads with it speculatively.
+    runs_locally = True
+
+    def _read_wait_s(self) -> Optional[float]:
+        """One read's budget in seconds, the wait for the engine included (see ``read_time_left``); None waits for as long as it takes."""
+        return None
+
+    def _busy_read_error(self) -> Exception:
+        """What a read raises when its budget runs out before the engine is free."""
+        return TimeoutError(f"{type(self).__name__}: the previous text read is still running.")
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -77,12 +131,8 @@ class TextInterface(ABC):
     def detect_text(
         self, input_data
     ) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
-        """
-        Detect text in the input data and return a tuple of (detected_text_str, results).
+        """Detect text in the input data and return a tuple of (detected_text_str, results).
 
         Each result is a tuple: (bbox, text, confidence) where bbox is a list of (x,y) tuples.
-
-        :param input_data: The input source (e.g., image, video frame) for detection.
-        :type input_data: Any
         """
         pass

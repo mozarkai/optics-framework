@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rows</title>
+  <style>li { height: 60px; }</style>
+</head>
+<body>
+  <ul id="rows"></ul>
+  <script>
+    // Forty rows of 60 px: several screens of them.
+    const rows = document.getElementById('rows');
+    for (let n = 1; n <= 40; n++) {
+      const row = document.createElement('li');
+      row.id = 'row-' + n;
+      row.textContent = 'Row ' + n;
+      rows.appendChild(row);
+    }
+  </script>
+</body>
+</html>

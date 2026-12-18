@@ -1,8 +1,12 @@
 """Root test configuration shared across the whole suite."""
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404
 import sys
+import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from prompt_toolkit.application import create_app_session
@@ -10,6 +14,9 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from optics_framework.common import logging_config
+from optics_framework.common.config_handler import Config
+from optics_framework.common.models import ElementData
+from optics_framework.common.session_manager import SessionManager
 from optics_framework.helper.cli import main
 from tests.mock_servers.single_server import start_server
 
@@ -26,9 +33,24 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.white_box)
 
 
+@pytest.fixture(scope="session")
+def chromium():
+    """Skip a test that drives a browser when Playwright has no Chromium; in CI a missing browser is an error."""
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    try:
+        with playwright_api.sync_playwright() as playwright:
+            playwright.chromium.launch(headless=True).close()
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"Chromium is not installed for Playwright: {e}")
+
+
 @pytest.fixture
 def cli(monkeypatch, capfd):
     """Run the optics CLI in this process, as a shell would: arguments in, exit code and output back."""
+    monkeypatch.setenv("COLUMNS", "300")
+
     def run(*args: str) -> subprocess.CompletedProcess:
         monkeypatch.setattr(sys, "argv", ["optics", *args])
         monkeypatch.setenv("OPTICS_NO_UPDATE_CHECK", "1")
@@ -59,6 +81,17 @@ def _no_secrets_from_other_tests(monkeypatch):
     logging_config._active_secrets.set(None)
 
 
+@pytest.fixture(autouse=True)
+def _reset_sse_shutdown_flag():
+    # sse-starlette 3.4.11 sets AppStatus.should_exit process-wide when any uvicorn.Server exits,
+    # cancelling later SSE streams in the same xdist worker.
+    from sse_starlette.sse import AppStatus
+
+    AppStatus.should_exit = False
+    yield
+    AppStatus.should_exit = False
+
+
 def set_home(monkeypatch, path) -> None:
     """Point the user's home directory at ``path`` on every platform.
 
@@ -69,11 +102,35 @@ def set_home(monkeypatch, path) -> None:
     monkeypatch.setenv("USERPROFILE", str(path))
 
 
+def wait_until(check: Callable[[], Any], *, timeout: float = 5.0, what: str = "condition") -> Any:
+    """Poll ``check`` until it returns a truthy value; fail with ``what`` after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            pytest.fail(f"timed out after {timeout:g}s waiting for {what}")
+        time.sleep(0.05)
+
+
 @pytest.fixture
 def pt_app_session():
     with create_pipe_input() as pipe_input:
         with create_app_session(input=pipe_input, output=DummyOutput()):
             yield
+
+
+@pytest.fixture
+def driverless_session():
+    """Makes real sessions that drive nothing, each with the elements given; they end with the test."""
+    manager = SessionManager()
+
+    def make(elements=None):
+        return manager.get_session(manager.create_session(Config(), None, None, elements or ElementData(), None))
+
+    yield make
+    manager.terminate_all()
 
 
 @pytest.fixture(scope="session")

@@ -19,6 +19,14 @@ except ImportError:
 
 # The JUnit test case and run result that report the errors found on the final screen.
 ON_SCREEN_ERROR_CASE = "on-screen-error-detection"
+ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE = "on-screen-error-check-incomplete"
+
+
+def is_incomplete_error_check_case(name: str) -> bool:
+    """True for the synthetic test case emitted when a final-screen check could not finish."""
+    return name == ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE or name.startswith(
+        f"{ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE} "
+    )
 
 # Attributes in mobile XML (Appium/XCUITest) that carry user-visible text.
 # NOTE: kept platform-neutral on purpose — these names are common across
@@ -81,14 +89,14 @@ def extract_visible_text(page_source: str) -> str:
 
 
 def describe_detected_error(error: Dict) -> str:
-    """One detected error as ``code | severity | match_string | description``, leaving out empty parts."""
-    parts = (error["error_code"], error.get("severity", ""), error.get("match_string", ""), error.get("description", ""))
+    """One detected error as ``code | severity | match_string | description``, leaving out empty parts; the device that shows it comes first."""
+    parts = (error.get("device", ""), error["error_code"], error.get("severity", ""), error.get("match_string", ""), error.get("description", ""))
     return " | ".join(filter(None, parts))
 
 
 def detect_errors_in_text(
     searchable: str,
-    error_definitions: Dict[str, Dict[str, str]],
+    error_definitions: Dict[str, Dict[str, str] | List[Dict[str, str]]],
     context_label: Optional[str] = None,
     test_case: Optional[str] = None,
 ) -> List[Dict]:
@@ -107,22 +115,26 @@ def detect_errors_in_text(
 
     ``matched_on`` is ``"match_string"`` when the ``match_string`` column
     triggered the match, or ``"code"`` when only the ``error_code`` substring
-    was present.
+    was present. A code with several definitions gives one entry per match
+    string found, or one entry, with its first definition, for the code alone.
     """
     searchable_lower = searchable.lower()
+    found: List[tuple[str, str, Dict[str, str]]] = []
+    for code, definitions in error_definitions.items():
+        if isinstance(definitions, dict):
+            definitions = [definitions]
+        by_text = [meta for meta in definitions
+                   if meta.get("match_string") and meta["match_string"].lower() in searchable_lower]
+        if by_text:
+            found.extend((code, "match_string", meta) for meta in by_text)
+        elif code and definitions and code.lower() in searchable_lower:
+            found.append((code, "code", definitions[0]))
     matched: List[Dict] = []
-    for code, meta in error_definitions.items():
-        match_string = meta.get("match_string", "")
-        matched_on: Optional[str] = None
-        if match_string and match_string.lower() in searchable_lower:
-            matched_on = "match_string"
-        elif code and code.lower() in searchable_lower:
-            matched_on = "code"
-        if matched_on:
-            entry: Dict = {"error_code": code, "matched_on": matched_on, **meta}
-            if context_label:
-                entry["detected_at"] = context_label
-            if test_case:
-                entry["test_case"] = test_case
-            matched.append(entry)
+    for code, matched_on, meta in found:
+        entry: Dict = {"error_code": code, "matched_on": matched_on, **meta}
+        if context_label:
+            entry["detected_at"] = context_label
+        if test_case:
+            entry["test_case"] = test_case
+        matched.append(entry)
     return matched

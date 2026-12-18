@@ -1,0 +1,20 @@
+module_name,module_step,param_1,param_2,param_3
+Connect And Sign On,Launch App
+Connect And Sign On,Assert Presence,FIRST NATIONAL BANK,10
+Connect And Sign On,Enter Text,${userid_field},IBMUSER
+Connect And Sign On,Enter Text,${password_field},@:SYS1
+Connect And Sign On,Press Keycode,ENTER
+Connect And Sign On,Assert Presence,SIMBANK MAIN MENU,10
+Open Account Inquiry,Press Element,${inquiry_key}
+Open Account Inquiry,Assert Presence,ACCOUNT BALANCE INQUIRY,10
+Verify Account 1001 Balance,Enter Text,${account_field},1001
+Verify Account 1001 Balance,Press Keycode,ENTER
+Verify Account 1001 Balance,Assert Text,${balance_region},1250.00,10
+Verify Unknown Account Rejected,Enter Text,${account_field},9999
+Verify Unknown Account Rejected,Press Keycode,ENTER
+Verify Unknown Account Rejected,Assert Presence,ACCOUNT NOT FOUND,10
+Return To Main Menu,Go Back
+Return To Main Menu,Assert Presence,SIMBANK MAIN MENU,10
+Sign Off Mainframe,Press Element,${exit_key}
+Sign Off Mainframe,Assert Presence,GOODBYE,10
+Sign Off Mainframe,Close And Terminate App

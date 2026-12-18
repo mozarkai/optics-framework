@@ -84,7 +84,7 @@ pip install "optics-framework[appium,easyocr]"
 | Kind | Extras |
 |---|---|
 | **Drivers** | `appium` · `selenium` · `playwright` · `ble` |
-| **OCR** | `apple-vision` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
+| **OCR** | `apple-vision` · `windows-ocr` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
 | **AI** | `gemini` · `openai` · `anthropic` |
 | **MCP server** | `mcp` |
 | **Bundles** | `mobile` · `web` · `vision` · `llm` · `all` |
@@ -156,7 +156,7 @@ Each keyword that acts on an element tries these ways in order and stops at the 
 |---|---|---|
 | 1 | XPath | Queries the accessibility tree through the driver |
 | 2 | Text | Finds the visible text, CSS or class in the page source |
-| 3 | OCR | Reads the screenshot with Apple Vision, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
+| 3 | OCR | Reads the screenshot with Apple Vision, Windows OCR, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
 | 4 | Image | Matches a reference picture of the element on the screenshot |
 | 5 | AI self-heal (optional) | An LLM reads the screen and recovers with the same keywords |
 
@@ -177,15 +177,35 @@ Each run writes to `my_test_project/execution_output/`:
 
 `optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
 
+### Isolate independent cases
+
+Set `case_isolation: true` at the top level of `config.yaml` to start each test case in a fresh session. Test Setup, the case and Test Teardown share that session. Suite Setup and Suite Teardown each get their own. The default is `false`, because many suites share state between cases on purpose, for example a sign-in in Suite Setup.
+
+| Driver | Fresh session per case |
+| --- | --- |
+| `playwright` (launched locally, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
+| `selenium` (Chrome) | A new ChromeDriver session with a temporary profile. |
+
+Other drivers, persistent profiles, attached browsers, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
+
 ## One suite, many targets
 
 | Target | Driver |
 |---|---|
 | Android, iOS | `appium` with UiAutomator2 or XCUITest |
 | Web | `playwright` or `selenium` |
+| Your own signed-in Chrome, Brave or Edge | `chrome` with `chrome_screen`, after `optics chrome setup` |
 | Android TV, Samsung Tizen, LG webOS | `appium` |
 | macOS, Linux and Windows apps (Windows is experimental) | `appium` with appium-xa11y-driver |
 | Production devices that block debugging and screenshots | `ble`: a Bluetooth dongle taps and types, and `camera_screenshot` reads the screen |
+
+BLE sessions with OCR can also dismiss known popups through `popup_rules`. Match any of
+`detect.text_contains` and tap the text in
+`action.target`. Each dismissal check captures a new screen; failed OCR reads cannot
+confirm dismissal. Low-confidence OCR noise is filtered out as an empty screen.
+Resource-ID and XPath rules do not match on BLE. Unknown-popup detection recognizes only separated top
+banners with an isolated Dismiss, Close, Not now or Maybe later control; use a named rule for
+sheets and other overlays.
 
 `config.yaml` sets the driver and how to find elements. Each section is a list in order of priority, and each entry has an `enabled` flag. Enable a second driver and it becomes a fallback.
 
@@ -209,6 +229,51 @@ text_detection:
 ```
 
 `optics configure <folder>` writes this file from a few questions. See the [configuration reference](https://optics-framework.org/docs/reference/config?ref=readme) for every key, the AI engines and self-heal.
+
+## One test, several devices
+
+A test case can use more than one device: the phone of a rider and the phone of a driver, a phone and a TV, or two browsers. Give `config.yaml` a `devices` block. Each key is a name that you choose. Each entry has its own driver and, if you need them, its own values.
+
+```yaml
+elements_sources:
+  - appium_find_element: { enabled: true }
+  - appium_page_source:  { enabled: true }
+  - appium_screenshot:   { enabled: true }
+
+devices:
+  rider:
+    driver_sources:
+      - appium:
+          enabled: true
+          url: "http://localhost:4723"
+          capabilities: { platformName: Android, automationName: UiAutomator2, udid: emulator-5554 }
+    values:
+      phone_number: "5550100"
+  driver:
+    driver_sources:
+      - appium:
+          enabled: true
+          url: "http://localhost:4723"
+          capabilities: { platformName: Android, automationName: UiAutomator2, udid: emulator-5556 }
+    values:
+      phone_number: "5550101"
+```
+
+The `device` column of `test_cases.csv` sets the device of each step:
+
+```csv
+test_case,test_step,device
+Book a ride,Sign In,rider
+Book a ride,Sign In,driver
+Book a ride,Request Ride,rider
+Book a ride,Accept Ride,driver
+```
+
+One module runs on each device. `${phone_number}` reads the value of the device that runs the step. All devices share one store, so a value that the rider's phone keeps with `store_as=booking_code` is `${booking_code}` on the driver's phone. The lines of the run and the files of a failed test case name the device.
+
+The block also works in `optics live` (`/device rider`), in Python (`optics.device("rider").press_element("Sign in")`), in Robot Framework (`Use Device    rider`), in `optics generate`, and in one start call of `optics serve` or the MCP server. A project with no block runs as before.
+
+To try it with no phone, run `optics init demo --template two_browsers`.
 
 ## Use the keywords from code
 
@@ -261,12 +326,12 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 
 | Kind | Keywords |
 |---|---|
-| **Actions** | Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Get Text · Sleep · Execute Script |
+| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Set Network · Mock Response · Clear Mocks · Use Virtual Authenticator · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
-| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
+| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
-`optics list` prints every keyword, and `optics list press_element` prints the parameters of one. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
+`optics list` prints every keyword with the columns it takes, and `optics list press_element` prints the parameters of one in full. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
 
 ## CLI
 
@@ -276,7 +341,7 @@ optics init         Make a project (--template for a sample)
 optics configure    Write or edit config.yaml
 optics doctor       Check engines, tools and project config (--check for CI)
 optics setup        Install engines (--list, --install)
-optics list         Print the keywords, or the parameters of one
+optics list         Print the keywords and their columns, or one keyword's parameters
 optics dry_run      Check a project without a device
 optics execute      Run a project (--include, --exclude)
 optics live         Run keywords one at a time on a device
@@ -296,7 +361,7 @@ Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://
 git clone git@github.com:mozarkai/optics-framework.git
 cd optics-framework
 pipx install poetry
-poetry install --with dev,test
+poetry install --with dev,test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
 poetry run pytest
 poetry run pre-commit run --all-files
 ```

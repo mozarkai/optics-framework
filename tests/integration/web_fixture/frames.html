@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frames</title></head>
+<body>
+  <h1>Order summary</h1>
+  <button onclick="document.getElementById('status').textContent = 'Top pay pressed'">Pay now</button>
+  <p id="status"></p>
+  <iframe id="checkout" title="Checkout" width="520" height="320"></iframe>
+  <script>
+    const params = new URLSearchParams(location.search), checkout = document.getElementById('checkout');
+    // One navigation: swapping a same-site load for a cross-site one mid-flight at times leaves Chromium's frame uncommitted.
+    checkout.src = params.get('checkout') || 'frame_checkout.html';
+    if (params.has('below')) checkout.style.marginTop = '3000px';
+    if (params.has('scale')) checkout.style.cssText += 'transform: scale(1.5); transform-origin: 0 0; border: 4px solid;';
+    if (params.has('tall')) checkout.height = 2000;
+    if (params.has('hidden')) checkout.style.visibility = 'hidden';
+    if (params.has('clipped')) {
+      const box = document.createElement('div');
+      box.style.cssText = 'height: 40px; overflow: hidden';
+      checkout.before(box);
+      box.append(checkout);
+    }
+  </script>
+</body>
+</html>

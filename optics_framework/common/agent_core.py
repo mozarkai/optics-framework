@@ -9,19 +9,21 @@ import math
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import step_trace, utils
+from optics_framework.common import step_trace, trajectory, utils
+from optics_framework.common.audio_recorder import SessionAudio
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import (
     is_secret_name,
+    is_secret_value,
     register_config_secret,
 )
-from optics_framework.common.runner.step_params import split_params_by_signature
+from optics_framework.common.runner.step_params import new_names, public_params, split_params_by_signature
 from optics_framework.common.screen_snapshot import (
     REDACTED,
     REF_RE,
@@ -44,7 +46,7 @@ DIRECTIONS = ("up", "down", "left", "right")
 # Keywords that pass without proving the goal was reached; a run of them is flailing.
 NON_VERIFYING_KEYWORDS = (
     "press_by_percentage", "press_by_coordinates", "swipe", "swipe_by_percentage", "swipe_from_element",
-    "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
+    "scroll", "scroll_from_element", "drag_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
 )
@@ -55,12 +57,26 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "start_appium_session", "initialise_setup", "get_driver_session_id", "get_interactive_elements",
     "execute_main_script",
 }
+# Reads for debugging: they change nothing on the screen, and a second call can return other lines because
+# since_last_call moves a cursor, so they are not idempotent; a replayed suite needs one only when it stores its result.
+DIAGNOSTIC_KEYWORDS = frozenset({"get_logs"})
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {
     "enter_text": "text", "enter_number": "number", "enter_text_direct": "text", "enter_text_using_keyboard": "text_input",
 }
-VALUE_PARAMS = {**TYPED_VALUE_PARAMS, "assert_text": "expected"}
+VALUE_PARAMS = {
+    **TYPED_VALUE_PARAMS,
+    "assert_text": "expected",
+    "set_clipboard_text": "text",
+    "handle_dialogs": "text",
+    "speak": "speech",
+    "send_tones": "digits",
+    "dial": "number",
+    "assert_sound": "sound",
+    "assert_speech": "phrases",
+    "assert_speech_means": "statement",
+}
 _FOCUSING = frozenset({"press_element", "clear_element_text", "select_dropdown_option", *TYPED_VALUE_PARAMS})
 HIDDEN_PARAMS = ("event_name", "fail", "aoi_x", "aoi_y", "aoi_width", "aoi_height")
 ADVICE = {
@@ -78,18 +94,24 @@ ADVICE = {
     "unknown_session": "Start a session.",
     "session_required": "Pass session_id with one of them.",
     "loop": "Call observe, then try a different target or approach.",
+    "not_heard": "Listen longer with a larger timeout, or read what the device said with get_speech.",
+    "no_sound": "Nothing was heard, so this is not silence. Make sure the device keeps its sound link, then try again.",
     "other": "Read the error, then try a different action.",
 }
 _CODE_KINDS = {
     "X0201": "not_found", "E0105": "unsupported", "E0101": "session_lost", "E0103": "session_lost",
     "E0106": "session_lost", "E0402": "invalid_params", "E0403": "invalid_params", "E0205": "invalid_params",
     "E0901": "invalid_params", "E0401": "silent_failure", "E0405": "silent_failure",
+    "E0207": "not_heard", "E0109": "no_sound",
 }
 _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
-_UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep"})
+# Their effect is not on the screen, so an unchanged screen is no sign that they ran in vain.
+_UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep", "speak", "send_tones", "dial", "answer_call", "end_call", "start_assistant"})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
 ELEMENT_SLOTS = ("element", "elements")
+# Keywords that act on a second element; elsewhere a param of that name is no element (Run Loop's target is a module).
+SECOND_ELEMENTS = {"drag_element": "target"}
 _TARGETED = frozenset({"tap", "type", "select"})
 _POSITION_RE = re.compile(r"@\s*\d+\s*,\s*\d+(?:\s*,\s*\d+\s*,\s*\d+)?")
 _TIMEOUT_PARAMS = ("timeout", "timeout_str")
@@ -181,6 +203,9 @@ class Step:
     key: tuple[str, str, str] | None = None
     typed: str = ""
     secret: bool = False
+    at: float = field(default_factory=time.time)
+    heals: tuple[dict[str, Any], ...] = ()
+    calls_run: int | None = None
 
     @property
     def unchanged(self) -> bool:
@@ -264,6 +289,10 @@ def is_read_only(keyword: str) -> bool:
     return keyword.startswith(_READ_ONLY_PREFIXES) or keyword == "is_element"
 
 
+def is_idempotent(keyword: str) -> bool:
+    return is_read_only(keyword) and keyword not in DIAGNOSTIC_KEYWORDS
+
+
 def _waits_for_change(p: "Prepared") -> bool:
     """Whether settling waits for the screen to change: not for reads and scripts, which usually leave it."""
     return not all(is_read_only(c.keyword) or c.keyword == "execute_script" for c in p.calls)
@@ -281,11 +310,12 @@ def _stable(last: Snapshot, snap: Snapshot | None, digest: str) -> bool:
     return snap is not None and bool(snap.all_rows) and last.digest != digest and snap.digest == last.digest
 
 
-def keyword_catalog(keywords: Keywords, coordinates: bool = False) -> dict[str, Callable[..., Any]]:
-    """The keywords an agent may call: API keywords that are not hidden or deprecated; coordinate ones on request."""
+def keyword_catalog(keywords: Keywords, coordinates: bool = False, sounds: bool = False) -> dict[str, Callable[..., Any]]:
+    """The keywords an agent may call: API keywords that are not hidden or deprecated; coordinate and sound ones on request."""
+    classes = (*KEYWORD_CLASSES, "AudioKeyword") if sounds else KEYWORD_CLASSES
     return {
         name: fn for name, fn in keywords.items()
-        if fn.__qualname__.partition(".")[0] in KEYWORD_CLASSES and name not in HIDDEN_KEYWORDS
+        if fn.__qualname__.partition(".")[0] in classes and name not in HIDDEN_KEYWORDS
         and ".. deprecated::" not in (fn.__doc__ or "") and (coordinates or name not in COORDINATE_KEYWORDS)
     }
 
@@ -304,9 +334,16 @@ def runs_on(fn: Callable[..., Any], supports: Callable[[str], bool]) -> bool:
     return not names or any(supports(name) for name in names)
 
 
+def has_sound_for(fn: Callable[..., Any], audio: SessionAudio | None) -> bool:
+    """Whether a sound keyword can run with a session's audio: Speak needs a source, a keyword that listens a source that records."""
+    if fn.__qualname__.partition(".")[0] != "AudioKeyword" or _driver_methods(fn):
+        return True
+    return audio is not None and (audio.recording is not None or not is_read_only(fn.__name__))
+
+
 def keyword_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-    return [p for p in inspect.signature(fn).parameters.values() if p.name != "self" and p.kind not in variadic]
+    return [p for p in public_params(fn) if p.name != "self" and p.kind not in variadic]
 
 
 def visible_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
@@ -321,6 +358,12 @@ def signature_line(name: str, fn: Callable[..., Any]) -> str:
 def keyword_line(keyword: str, params: Sequence[str]) -> str:
     """A keyword call as one shell-quoted line: what a prompt shows and what a line executor parses."""
     return " ".join([keyword, *map(shlex.quote, params)])
+
+
+def element_params(keyword: str) -> tuple[str, ...]:
+    """The params of ``keyword`` that name an element: a ref there becomes its locators and is recorded as ``${name}``."""
+    second = SECOND_ELEMENTS.get(keyword)
+    return (*ELEMENT_SLOTS, second) if second else ELEMENT_SLOTS
 
 
 def element_slot(spec: Sequence[inspect.Parameter]) -> str | None:
@@ -342,10 +385,18 @@ def _renamed(params: Mapping[str, Any], free: Sequence[inspect.Parameter]) -> Ma
     return {needed[0] if key == unknown[0] else key: value for key, value in params.items()}
 
 
+def _new_names(fn: Callable[..., Any], params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` under the keyword's current names; a param given by both names is a ValueError, as any bad param."""
+    try:
+        return new_names(fn, dict(params))
+    except OpticsError as exc:
+        raise ValueError(exc.message) from exc
+
+
 def _given_by_name(
     fn: Callable[..., Any], params: Mapping[str, Any], free: list[inspect.Parameter],
 ) -> dict[str, Value]:
-    params = _renamed(params, free)
+    params = _renamed(_new_names(fn, params), free)
     unknown = next((key for key in params if key not in {p.name for p in free}), None)
     if unknown is not None:
         raise ValueError(f'{fn.__name__} has no param "{unknown}"')
@@ -357,7 +408,7 @@ def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[ins
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
-        return dict(inspect.Signature(free).bind_partial(*positional, **keywords).arguments)
+        return dict(inspect.Signature(free).bind_partial(*positional, **_new_names(fn, keywords)).arguments)
     except TypeError as exc:
         raise ValueError(f"{fn.__name__}: {exc}") from exc
 
@@ -429,7 +480,7 @@ def _value(calls: Sequence[Call], table: Mapping[str, str]) -> str:
 
 
 def _is_locator(item: str) -> bool:
-    return utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
+    return utils.is_terminal_locator(item) or utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
 
 
 def _target(refs: RefTable, target: str, act_only: bool = False) -> tuple[Row, Ladder] | None:
@@ -449,11 +500,13 @@ def _clamp(timeout: str) -> str:
         return timeout
 
 
-def _expand(params: Mapping[str, Value], refs: RefTable) -> tuple[dict[str, Value], dict[str, tuple[Row, Ladder]]]:
+def _expand(
+    keyword: str, params: Mapping[str, Value], refs: RefTable,
+) -> tuple[dict[str, Value], dict[str, tuple[Row, Ladder]]]:
     out: dict[str, Value] = {}
     targets: dict[str, tuple[Row, Ladder]] = {}
     for name, value in params.items():
-        if name in ELEMENT_SLOTS and isinstance(value, str) and REF_RE.match(value.strip()):
+        if name in element_params(keyword) and isinstance(value, str) and REF_RE.match(value.strip()):
             targets[name] = _target(refs, value, act_only=True)
             out[name] = list(targets[name][1].act)
         else:
@@ -488,14 +541,33 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
                 raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(elements) or 'none'}")
 
 
-def _check_var_slots(calls: Sequence[Call]) -> None:
-    """Refuse a ``${name}`` anywhere but a locator or the text a text-entry keyword types, so no secret reaches a URL or script."""
+def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None) -> None:
+    """Refuse a ``${name}`` (with ``held``, only a name it holds) anywhere but a locator or a VALUE_PARAMS write slot."""
     for call in calls:
-        allowed = {*ELEMENT_SLOTS, TYPED_VALUE_PARAMS.get(call.keyword, "")}
+        allowed = {*element_params(call.keyword), VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
-            if name not in allowed and any(next(var_refs(str(item)), None) for item in items):
-                raise _invalid(f'{call.keyword} cannot take a ${{name}} in "{name}"; use one only in a locator or the text to type')
+            names = (ref.name.strip() for item in items for ref in var_refs(str(item)) if not ref.escaped)
+            if name not in allowed and any(held is None or found in held for found in names):
+                raise _invalid(
+                    f'{call.keyword} cannot take a ${{name}} in "{name}"; '
+                    "use one only in a locator, or in a value to type, speak, dial, copy, answer a prompt with or assert"
+                )
+
+
+def _without_store_as(params: Mapping[str, Value]) -> tuple[Mapping[str, Value], dict[str, str]]:
+    """``params`` without ``store_as``, which names a value instead of carrying one, and that param as a bare name."""
+    rest = {name: value for name, value in params.items() if name != utils.STORE_AS}
+    if utils.STORE_AS not in params:
+        return rest, {}
+    written = params[utils.STORE_AS]
+    return rest, {utils.STORE_AS: utils.store_name(written if isinstance(written, str) else "")}
+
+
+def _check_store_as(kept: Mapping[str, str], protected: Collection[str]) -> None:
+    target = kept.get(utils.STORE_AS)
+    if target and target in protected:
+        raise _invalid(f'store_as cannot overwrite the caller element "{target}"; choose another name')
 
 
 def _keyword_call(
@@ -509,15 +581,17 @@ def _keyword_call(
     element: Value | None = list(found[1].act) if found else action.target.strip() or None
     names = {action.target.strip(), *((found[0].ref, found[0].label) if found else ())} - {""}
     spec = visible_params(fn)
-    params, targets = action.params, {}
+    params, kept = action.params, {}
     if isinstance(params, Mapping):
-        # The name is put right first, so a guessed name still gets its ref expanded and its timeout capped.
-        params, targets = _expand(_renamed(params, _free_params(spec, element)), refs)
+        params, kept = _without_store_as(params)
     try:
         bound = bind(fn, params, element, drop_first=names)
     except ValueError as exc:
         listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
         raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
+    # Bound first, so a ref or a timeout given by position, or under a guessed name, is expanded or capped by its param.
+    bound, targets = _expand(action.keyword, bound, refs)
+    bound |= kept
     slot = element_slot(spec)
     if found and slot in bound:
         targets[slot] = found
@@ -625,7 +699,7 @@ def prepare(action: Action, refs: RefTable, keywords: Keywords, elements: Mappin
     else:
         calls = _CALLS[verb](action, row, element, refs)
     _check_var_slots(calls)
-    named = next((v for c in calls for n, v in c.params.items() if n in ELEMENT_SLOTS), None)
+    named = next((v for c in calls for n, v in c.params.items() if n in element_params(c.keyword)), None)
     tried: tuple[str, ...] = ()
     if verb != "scroll" and named:
         tried = tuple(named) if isinstance(named, list) else (named,)
@@ -698,8 +772,10 @@ class Recorder:
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
-        """Record the calls of step ``n``; with ``secret``, the value they write goes into a secret element."""
+        """Record the calls of step ``n``, except diagnostic reads that store nothing; with ``secret``, the value they write goes into a secret element."""
         for call in p.calls:
+            if call.keyword in DIAGNOSTIC_KEYWORDS and "store_as" not in call.params:
+                continue
             values: dict[str, str] = {}
             for name, value in call.params.items():
                 if name in p.targets:
@@ -798,9 +874,11 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
+        initial = elements if protected_elements is None else protected_elements
+        self._initial_elements: frozenset[str] = frozenset(initial or ())
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
@@ -811,11 +889,30 @@ class AgentSession:
     async def _read(self, max_rows: int = 80, query: str = "", png: bytes | None = None) -> Snapshot | None:
         if self.refs.latest is None:
             self._focus = Focus()  # a keyword run outside this session cleared the screen and may have moved focus
+        elements = await self._elements(png)
+        return None if elements is None else self.refs.snapshot(elements, max_rows=max_rows, query=query)
+
+    async def _elements(self, png: bytes | None = None) -> list[dict] | None:
         try:
-            elements = await self.read(png)
+            return await self.read(png)
         except OpticsError as exc:
             raise as_fail(exc) from exc
-        return None if elements is None else self.refs.snapshot(elements, max_rows=max_rows, query=query)
+
+    async def _moved(self, targets: Iterable[tuple[Row, Ladder]]) -> bool:
+        """True, with a new read as the last screen, when a row that no locator names is no longer where its locators look."""
+        placed = [row.ref for row, _ in targets if self.refs.found_by_place(row.ref)]
+        if not placed:
+            return False
+        elements = await self._elements()
+        if elements is None:
+            raise Fail("other", UNREADABLE)
+        # A page that only shifted keeps its rows at their locators, so the refs of the caller stay as they are.
+        now = RefTable()
+        now.snapshot(elements)
+        if all(self.refs.same_place(ref, now) for ref in placed):
+            return False
+        self.refs.snapshot(elements)
+        return True
 
     async def _after(self, p: Prepared, typed: str, error: Fail | None, before: Snapshot | None) -> Snapshot | None:
         """The screen an action left: one read after an error, a typing or a read that changed nothing, else settled."""
@@ -877,8 +974,25 @@ class AgentSession:
         self._fresh = len(self.steps)
         return snap
 
-    def expand_refs(self, params: Mapping[str, Value]) -> dict[str, Value]:
-        return _expand(params, self.refs)[0]
+    async def _prepared(self, action: Action, known: Collection[str] | None) -> tuple[Snapshot | None, Prepared]:
+        """The screen that the caller saw, and ``action`` prepared on the screen that its rows are on now."""
+        read_now = self.refs.latest is None
+        before = await self._read() if read_now else self.refs.latest
+        p = prepare(action, self.refs, self.keywords, known)
+        if not read_now and await self._moved(p.targets.values()):
+            # A moved ref is stale on the new screen, or has its new locators there.
+            p = prepare(action, self.refs, self.keywords, known)
+        return before, p
+
+    async def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
+        """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
+        expanded, targets = _expand(keyword, params, self.refs)
+        if await self._moved(targets.values()):
+            expanded = _expand(keyword, params, self.refs)[0]
+        rest, kept = _without_store_as(expanded)
+        _check_store_as(kept, self._initial_elements)
+        _check_var_slots([Call(keyword, rest)], self.recorder.existing)
+        return expanded
 
     def repeats(self, key: tuple[str, str, str] | None) -> int:
         """How many earlier steps made the same attempt and left the screen unchanged."""
@@ -897,14 +1011,51 @@ class AgentSession:
                 raise Fail("loop", f"ran {runs} times in a row without progress; not run again.")
         return key
 
-    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None]:
+    def _element_values(self, name: str) -> Sequence[str] | None:
+        """Values for ``name`` from the session's named elements, then this run's recorded ones."""
+        for store in (self.elements, self.recorder.elements, self.recorder.existing):
+            if store and (values := store.get(name)):
+                return values
+        return None
+
+    def _resolved_params(self, call: Call) -> dict[str, Value]:
+        """Resolve a whole-parameter ``${name}`` in a VALUE_PARAMS write slot before the keyword runs."""
+        slot = VALUE_PARAMS.get(call.keyword, "")
+        params = dict(call.params)
+        raw = params.get(slot)
+        if not slot or not isinstance(raw, str):
+            return params
+        name = whole_var_name(raw)
+        if name is None:
+            return params
+        values = self._element_values(name)
+        if values is None:
+            known = sorted({**(self.elements or {}), **self.recorder.elements, **self.recorder.existing})
+            raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(known) or 'none'}")
+        params[slot] = values[0]
+        return params
+
+    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, list[Call]]:
+        """Run each call with VALUE_PARAMS ``${name}`` resolved; return the calls that ran, the failing one included.
+
+        A lost session is returned like any other error, so ``act`` can record its step before it raises.
+        """
         result, strategy, error = None, None, None
+        resolved: list[Call] = []
         for call in p.calls:
-            result, won, error = await self._run(call.keyword, call.params, p.tried)
+            try:
+                params = self._resolved_params(call)
+            except Fail as unresolved:
+                return None, None, unresolved, resolved
+            resolved.append(Call(call.keyword, params))
+            try:
+                result, won, error = await self._run(call.keyword, params, p.tried)
+            except Fail as lost:
+                return result, strategy, lost, resolved
             if error is not None:
                 break
             strategy = won or strategy
-        return result, strategy, error
+        return result, strategy, error, resolved
 
     async def _poll(
         self, judge: Callable[[Snapshot], Sequence[Check]], deadline: float, snap: Snapshot | None = None,
@@ -920,7 +1071,10 @@ class AgentSession:
         return snap, checks
 
     async def act(self, action: Action) -> Step:
-        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
+        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise.
+
+        A lost session still raises, after its step is recorded, so a trajectory keeps the action that lost it.
+        """
         # prepare refuses an unknown verb inside the span; until then the span names it by a fixed label
         verb = action.verb if action.verb in VERBS else "unknown"
         with step_trace.step_span(len(self.steps) + 1, verb) as span:
@@ -929,27 +1083,44 @@ class AgentSession:
             return step
 
     async def _act(self, action: Action) -> Step:
-        before = self.refs.latest or await self._read()
-        p = prepare(action, self.refs, self.keywords, self.elements)
+        # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
+        known = None if self.elements is None else self._known_element_names()
+        before, p = await self._prepared(action, known)
+        screen = self.refs.latest
+        for call in p.calls:
+            _check_store_as(_without_store_as(call.params)[1], self._initial_elements)
         key = self._guard_loop(p)
         named = None
         if p.tried:
-            named = (p.row, before, ("",) if p.row else p.tried)
-        into = self._focus.into(named, lambda: before)
+            named = (p.row, screen, ("",) if p.row else p.tried)
+        into = self._focus.into(named, lambda: screen)
         secret = self._mask_if_secret(p, into)
-        result, strategy, error = await self._run_calls(p)
-        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+        with trajectory.collecting_heals() as heals:
+            result, strategy, error, resolved = await self._run_calls(p)
+        typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
         def judge(snap: Snapshot | None) -> Verdict:
             return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
-        after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
+        def recorded(after: Snapshot | None, verdict: Verdict, error: Fail | None) -> Step:
+            step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret,
+                        heals=tuple(heals), calls_run=len(resolved))
+            self.steps.append(step)
+            return step
+
+        if error is not None and error.kind in _FATAL_KINDS:
+            recorded(None, judge(None), error)
+            raise error
+        try:
+            after, verdict, error = await self._judged(action, p, typed, error, before, judge)
+        except Fail as lost:
+            recorded(None, judge(None), lost)
+            raise
+        step = recorded(after, verdict, error)
         if ok:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
-            self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
-        self.steps.append(step)
+            self.recorder.add(len(self.steps), p, secret, secret_hint(into))
         return step
 
     async def _judged(
@@ -969,12 +1140,37 @@ class AgentSession:
             return None, judge(None), error or unread
         return after, verdict, error
 
+    def _known_element_names(self) -> set[str]:
+        return {*(self.elements or ()), *self.recorder.elements, *self.recorder.existing}
+
     def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` types goes into a secret field; if so, mask it in the log."""
-        written = _value(p.calls, VALUE_PARAMS)
-        secret = typed_secret(into, written, self.elements or ())
+        """Whether the value ``p`` writes is a new secret to record; if so, mask it.
+
+        A whole ``${name}`` that already names an element keeps that reference in the
+        recording. Its resolved payload is still masked in logs when secret.
+        A value that goes into no field (the clipboard, Speak, tones) is secret only when marked ``@:`` or already registered.
+        Typed text and assert_text still use the focused/target field for secrecy.
+        """
+        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+        written = typed or _value(p.calls, VALUE_PARAMS)
+        if not written:
+            return False
+        known = self._known_element_names()
+        fieldless = not typed and not p.tried
+        name = whole_var_name(written)
+        if name and name in known:
+            payload = (self._element_values(name) or [written])[0]
+            if name in self.recorder.secrets or is_secret_value(payload) or (
+                not fieldless and typed_secret(into, payload, known)
+            ):
+                mask_typed_secret(utils.strip_sensitive_prefix(payload))
+            return False
+        if fieldless:
+            secret = is_secret_value(written)
+        else:
+            secret = typed_secret(into, written, known) or is_secret_value(written)
         if secret:
-            mask_typed_secret(written)
+            mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret
 
     async def _look(self, locators: list[str], deadline: float) -> list[Check]:
@@ -982,7 +1178,7 @@ class AgentSession:
         checks = []
         for item in locators:
             remaining = str(max(1, math.ceil(deadline - time.monotonic())))
-            look = {"elements": item, "timeout_str": remaining, "rule": "any", "fail": "False"}
+            look = {"elements": item, "timeout": remaining, "rule": "any", "fail": "False"}
             found, _, _ = await self._run("assert_presence", look, (item,))
             checks.append(Check(item, "present", bool(found)))
         return checks

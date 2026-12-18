@@ -1,23 +1,30 @@
 import time
 from typing import Any
 from appium.webdriver.common.appiumby import AppiumBy
-from lxml import etree  # type: ignore
 from selenium.common.exceptions import WebDriverException
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.strategies import drop_held_frames, view_held
+from optics_framework.common.page_masking import masked_page
+from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
 
 _SCROLL_INTO_VIEW_JS = "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
-_IN_VIEWPORT_JS = (
-    "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
-    "const left = v ? v.offsetLeft : 0; const top = v ? v.offsetTop : 0;"
-    "const right = left + (v ? v.width : window.innerWidth);"
-    "const bottom = top + (v ? v.height : window.innerHeight);"
-    "return r.width > 0 && r.height > 0 && r.bottom > top && r.right > left"
-    " && r.top < bottom && r.left < right;"
+# Whether the scroll moved the element, and so everything a screen held before it shows.
+_CENTER_JS = (
+    "const e = arguments[0], was = e.getBoundingClientRect();"
+    "e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
+    "const now = e.getBoundingClientRect(); return now.left !== was.left || now.top !== was.top;"
+)
+# Whether any of the matches shows as Assert Visibility on the other web drivers has it, and inside the visual
+# viewport, which zoom and the on-screen keyboard shrink. One round trip for every match.
+_ANY_SHOWN_JS = (
+    f"const v = window.visualViewport; return ({VISIBLE_RECTS_JS})(arguments[0], true).some((part) => !!part"
+    " && (!v || (part[2] > v.offsetLeft && part[0] < v.offsetLeft + v.width"
+    " && part[3] > v.offsetTop && part[1] < v.offsetTop + v.height)));"
 )
 _CENTER_IN_VIEWPORT_JS = (
     "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
@@ -56,18 +63,12 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
 
-    def __init__(self, driver: Any = None):
-        self.driver = driver
-
-    def capture(self):
-        raise NotImplementedError("AppiumWeb does not capture screenshots.")
-
     def get_interactive_elements(self, filter_config: list[str] | None = None, compact: bool = False) -> list:
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
         if not self._reads_native_screen():
             return []
         with self.driver.web_context() as driver:
-            self.tree = etree.HTML(driver.page_source)
+            self.tree, _ = masked_page(driver.page_source)
             return self._web_interactive_elements(filter_config, compact)
 
     def _inspect_nodes(
@@ -115,8 +116,13 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             if self.driver.native_ui_platform() == "ios":
                 self._await_keyboard(driver, target)
-            driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
-            self._uncover(driver, target)
+            if view_held():
+                if not driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
+                    raise ElementNotFound(element)  # in the page, but the screen must stay where it is
+            else:
+                moved = driver.execute_script(_CENTER_JS, target)
+                if self._uncover(driver, target) or moved:
+                    drop_held_frames()
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
@@ -131,15 +137,16 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             time.sleep(_SETTLE_INTERVAL_S)
 
     @staticmethod
-    def _uncover(driver: Any, target: Any) -> None:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot."""
+    def _uncover(driver: Any, target: Any) -> bool:
+        """Close the on-screen keyboard if it covers ``target`` at the end of the page; returns whether it did."""
         if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
-            return
+            return False
         driver.execute_script(_CLOSE_KEYBOARD_JS)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
         while time.monotonic() < deadline and not driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             time.sleep(_SETTLE_INTERVAL_S)
             driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
+        return True
 
     def _settled_rect(self, target: Any) -> dict:
         """Screen rect once it holds still: Chrome slides its toolbar away after a scroll ends."""
@@ -188,10 +195,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     @staticmethod
     def _is_visible(driver: Any, query: tuple[str, str]) -> bool:
-        return any(
-            match.is_displayed() and driver.execute_script(_IN_VIEWPORT_JS, match)
-            for match in driver.find_elements(*query)
-        )
+        matches = driver.find_elements(*query)
+        return bool(matches) and bool(driver.execute_script(_ANY_SHOWN_JS, matches))
 
     @staticmethod
     def _dom_query(element: str) -> tuple[str, str] | None:

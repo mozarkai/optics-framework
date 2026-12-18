@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Invite</title></head>
+<body>
+  <h1>Invite a friend</h1>
+  <button id="copy">Copy code</button>
+  <input id="code" aria-label="Invite code">
+  <button id="paste">Paste</button>
+  <p id="status"></p>
+  <script>
+    const status = document.getElementById('status');
+    const failed = (e) => { status.textContent = `Failed: ${e.name}`; };
+    document.getElementById('copy').addEventListener('click', () => {
+      navigator.clipboard.writeText('REF-2026').then(() => { status.textContent = 'Copied'; }, failed);
+    });
+    document.getElementById('paste').addEventListener('click', () => {
+      navigator.clipboard.readText().then((text) => {
+        document.getElementById('code').value = text;
+        status.textContent = 'Pasted';
+      }, failed);
+    });
+  </script>
+</body>
+</html>

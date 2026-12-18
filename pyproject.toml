@@ -31,9 +31,8 @@ typing_extensions = ">=4.13.0"
 pandas = ">=2.2.3,<4.0.0"
 pyyaml = "^6.0.2"
 lxml = ">=5.3.1,<7.0.0"
-fuzzywuzzy = "^0.18.0"
+rapidfuzz = "^3.14.5"
 opencv-python-headless = ">=4.11.0.86,<6.0.0.0"
-python-levenshtein = "^0.27.1"
 prompt-toolkit = "^3.0.50"
 rich = ">=13.9.4,<16.0.0"
 python-json-logger = ">=3.3,<5.0"
@@ -49,18 +48,28 @@ pydantic = "^2.11.2"
 scikit-image = ">=0.25.2,<0.27.0"
 uvicorn = ">=0.35,<0.43"
 jsonpath-ng = "^1.7.0"
+jsonschema = ">=4.20.0,<5.0.0"
+# Imported directly to check a schema's $refs without downloading, and to keep the bounded check's class: all come with jsonschema.
+attrs = ">=22.2.0"
+jsonschema-specifications = ">=2023.3.6"
+referencing = ">=0.28.4"
 beautifulsoup4 = "^4.12"
 packaging = ">=24"
 appium-python-client = { version = ">=6.1.2,<7.0", optional = true }
 selenium = { version = ">=4.10,<5.0", optional = true }
 playwright = { version = ">=1.40,<2.0", optional = true }
 websockets = { version = ">=13.0,<17.0", optional = true }
-airhand = { version = ">=0.1.7,<0.2", optional = true }
+airhand = { version = ">=0.2.2,<0.3", optional = true }
+tnz = { version = ">=0.6.8,<0.7", optional = true }
+ebcdic = { version = ">=2.0.1,<3.0", optional = true }
 easyocr = { version = ">=1.7,<2.0", optional = true }
 pytesseract = { version = ">=0.3.10,<0.4.0", optional = true }
 rapidocr = { version = ">=3.4,<4.0", optional = true }
 onnxruntime = { version = ">=1.20,<2.0", optional = true }
 pyobjc-framework-vision = { version = ">=10.0,<14.0", optional = true, markers = "sys_platform == 'darwin'" }
+"winrt-Windows.Media.Ocr" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Graphics.Imaging" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Globalization" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
 pillow = { version = ">=12.3,<14.0", optional = true }
 google-cloud-vision = { version = ">=3.4,<4.0", optional = true }
 google-auth = { version = ">=2.15,<3.0", optional = true }
@@ -70,6 +79,12 @@ anthropic = { version = ">=1.0,<2.0", optional = true }
 # >=3.4.2: earlier 3.4.x omit the starlette>=1.0 pin, letting the resolver keep
 # starlette 0.48 (a combo fastmcp's own code is incompatible with at runtime).
 fastmcp = { version = ">=4.0.0,<5.0.0", optional = true }
+prometheus-client = { version = ">=0.20.0,<1.0.0", optional = true }
+faster-whisper = { version = ">=1.2,<2.0", optional = true }
+sounddevice = { version = ">=0.5,<1.0", optional = true }
+# kokoro-onnx declares no support for Python 3.14 yet. It installs phonemizer and espeak-ng, which are GPL-3.0:
+# they come only with this extra, and the docs say so.
+kokoro-onnx = { version = ">=0.6.1,<0.7", optional = true, python = "<3.14" }
 
 [tool.poetry.extras]
 # Extra names match the config.yaml source keys so `optics setup --install <key>`
@@ -78,27 +93,37 @@ appium = ["appium-python-client"]
 selenium = ["selenium"]
 playwright = ["playwright", "websockets"]
 ble = ["airhand"]
+tn3270 = ["tnz", "ebcdic"]
+mainframe = ["tnz", "ebcdic"]
 easyocr = ["easyocr"]
 pytesseract = ["pytesseract", "pillow"]
 rapidocr = ["rapidocr", "onnxruntime"]
 apple-vision = ["pyobjc-framework-vision"]
+windows-ocr = ["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"]
 google-vision = ["google-cloud-vision", "google-auth"]
 gemini = ["google-genai"]
 openai = ["openai"]
 anthropic = ["anthropic"]
 mcp = ["fastmcp"]
+metrics = ["prometheus-client"]
+faster_whisper = ["faster-whisper"]
+host_sound = ["sounddevice"]
+kokoro = ["kokoro-onnx"]
 # Convenience bundles.
 mobile = ["appium-python-client"]
 web = ["selenium", "playwright", "websockets"]
 vision = [
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 llm = ["google-genai", "openai", "anthropic"]
+audio = ["faster-whisper", "sounddevice", "kokoro-onnx"]
 all = [
-	"appium-python-client", "selenium", "playwright", "websockets", "airhand",
+	"appium-python-client", "selenium", "playwright", "websockets", "airhand", "tnz", "ebcdic",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth", "google-genai", "openai", "anthropic",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 
 [tool.poetry.group.dev.dependencies]

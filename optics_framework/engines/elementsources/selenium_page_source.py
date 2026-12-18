@@ -5,6 +5,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
+from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
@@ -19,28 +20,7 @@ _INNER_TEXT_JS = (
 
 
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
-    """
-    Selenium Page Source Handler Class
-
-    This class is responsible for retrieving and interacting with the page source
-    using Selenium WebDriver.
-    """
-
     REQUIRED_DRIVER_TYPE = "selenium"
-
-    driver: Optional[Any]
-    tree: Optional[Any]
-    root: Optional[Any]
-
-    def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Selenium Page Source Handler Class.
-        Args:
-            driver: The Selenium driver instance (should be passed explicitly).
-        """
-        self.driver = driver
-        self.tree = None
-        self.root = None
 
     def _require_webdriver(self) -> Any:
         if self.driver is None:
@@ -48,24 +28,12 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
             raise RuntimeError("Selenium driver is not initialized for SeleniumPageSource.")
         return self.driver.require_webdriver()
 
-    def capture(self):
-        """
-        Capture the current screen state.
-        """
-        msg = 'Selenium Page Source does not support capturing the screen state.'
-        internal_logger.exception(msg)
-        raise NotImplementedError(msg)
-
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-        Returns:
-            Tuple[str, str]: The raw page source and timestamp.
-        """
+        """Return ``(page_source, timestamp)`` for the current page."""
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source
-        self.tree = etree.HTML(page_source)
+        self.tree, page_source = masked_page(page_source)
         self.root = self.tree
         internal_logger.debug('Page source fetched at: %s', time_stamp)
         return str(page_source), str(time_stamp)
@@ -105,11 +73,13 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         self._require_webdriver()
         return selenium_locator.find(self.driver, element, index or 0)
 
+    def count(self, element: str) -> Optional[int]:
+        self._require_webdriver()
+        return selenium_locator.count(self.driver, element)
+
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return bounding boxes for each element using WebElement location and size."""
-
         def locate_safe(element: str) -> Any:
             try:
                 return self.locate(element)
@@ -121,13 +91,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return bounding box for an already-located WebElement."""
         return utils.bbox_from_webelement_like(element)
-
-    def locate_using_index(self) -> None:
-        msg = 'Selenium Page Source does not support locating elements using index.'
-        internal_logger.error(msg)
-        raise NotImplementedError(msg)
 
     def assert_elements(self, elements: list, timeout: int = 30, rule: str = 'any') -> None:
         self._require_webdriver()

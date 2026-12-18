@@ -14,6 +14,8 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers.ble_popup import OCRPopupScreen
 
 try:
     import airhand
@@ -22,6 +24,9 @@ except ImportError:
 
 LEGACY_KEYS = frozenset({"device_id", "x_invert", "y_invert", "pixel_width", "pixel_height", "mickeys_width", "mickeys_height"})
 SWIPE_MS = 1000
+# Android and iOS lift a row or a view for a drag only after a long press, so a drag on a phone holds before it moves.
+DRAG_HOLD_MS = 1000
+DRAG_MS = 1000
 # In frame heights per second; iOS reads a slower drag as a tap at its start, or ignores it.
 MIN_DRAG_SPEED = 0.75
 WHEEL_LINES = 5
@@ -52,7 +57,7 @@ SWITCHER_OPEN_S = 1.2
 FLICK_MS = 250
 # The cursor stays where it pressed and hides that spot from the camera; the status bar holds nothing a test reads.
 PARK = (1.0, 0.0)
-LaunchMethod = Literal["search_key", "launcher_key", "drawer_search", "drawer_tap", "drawer_list", "home_icon"]
+LaunchMethod = Literal["search_key", "launcher_key", "drawer_search", "drawer_tap", "drawer_list", "home_icon", "assistant"]
 DRAWER_METHODS = frozenset({"drawer_search", "drawer_tap"})
 SEEING_METHODS = frozenset({"home_icon", "drawer_list"})
 # A search that found the app shows its name twice: the typed query and the result.
@@ -76,6 +81,34 @@ TOP_BAND = 0.15
 # The back control at the top left names the page it goes back to, so it stays when a back works.
 BACK_LABEL = 0.3
 BACK_SETTLE_S = 0.5
+# A phone acts on a headset command (opens the voice channel, starts a call) in less than this.
+HEADSET_WAIT_S = 5.0
+# After the HID link of a host comes up, an iPhone took up to 52 s to bring up its media link, and 31 s for the hands-free link.
+SOUND_LINKS_WAIT_S = 60.0
+SOUND_LINKS = {"hfp": "hands-free", "a2dp": "media"}
+# How long a phone's assistant takes to open the requested app after the voice command is spoken.
+ASSISTANT_OPEN_S = 5.0
+ASSISTANT_POLL_S = 0.5
+DEFAULT_ASSISTANT_PHRASE = "Open {app}"
+# More presses of volume up than any Android phone has media volume levels.
+MEDIA_VOLUME_STEPS = 30
+# The board takes about 20 quick presses before its queue is full; it sends them in less than this.
+BUSY_WAIT_S = 0.2
+BUSY_TRIES = 10
+# A phone that the board refused once does not connect again by itself.
+RECONNECT_HINT = ("On the device, open the Bluetooth settings and select airhand HID. "
+                  "If it does not connect, forget the airhand rows there and run: airhand pair")
+# The board could not leave its last device: the fault is the board's state, not the config's host.
+STUCK_BOARD = {
+    "stuck": "The board did not let its last device go; unplug the board and plug it in again",
+    "restarted": "The board restarted to let its last device go, and the chosen device did not connect",
+}
+_HOST_HINTS = {
+    "not connected": RECONNECT_HINT,
+    "restarted": RECONNECT_HINT,
+    "stuck": "Unplug the board and plug it in again, then run again.",
+    "not secure": "Forget the airhand rows in the device's Bluetooth settings and run: airhand pair",
+}
 # Only a text that starts with a chevron is a back control: a large title also sits at the top left.
 BACK_TAP = ("tap", "a tap on the back control")
 BACK_GLYPHS = ("<", "‹", "〈", "❮")
@@ -106,6 +139,7 @@ class Platform:
     scroll_ms: Optional[int] = None
     # Presses of a brightness key from the lowest level to the highest; a computer's keys may dim another screen.
     brightness_steps: Optional[int] = None
+    assistant: bool = False
 
 
 PLATFORMS: dict[str, Platform] = {
@@ -121,6 +155,7 @@ PLATFORMS: dict[str, Platform] = {
         switcher="meta+tab",
         scroll_ms=ANDROID_SCROLL_MS,
         brightness_steps=10,
+        assistant=True,
     ),
     "ios": Platform(
         (("key", "cmd+["), EDGE_DRAG, BACK_TAP),
@@ -132,6 +167,7 @@ PLATFORMS: dict[str, Platform] = {
         search_returns=True,
         wheel=IOS_WHEEL,
         brightness_steps=16,
+        assistant=True,
     ),
     "macos": Platform((("key", "cmd+["),), "cmd+space", touch=False, media_home=False, select_all="cmd+a", wheel=DESKTOP_WHEEL),
     "windows": Platform((("key", "alt+left"),), "ctrl+escape", touch=False, media_home=False, wheel=DESKTOP_WHEEL),
@@ -163,6 +199,10 @@ class Capabilities(BaseModel):
     launch: Optional[list[LaunchMethod]] = Field(None, min_length=1)
     # In percent, set on a phone when the session opens: a camera reads a dim screen without glare. None leaves it as it is.
     brightness: Optional[int] = Field(25, ge=0, le=100)
+    # Android scales the sound it sends to the board by its media volume, so a session that listens sets it to full.
+    media_volume: Optional[Literal["full"]] = "full"
+    assistant_phrase: str = DEFAULT_ASSISTANT_PHRASE
+    assistant_names: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -194,10 +234,19 @@ class Capabilities(BaseModel):
             "drawer_tap": platform.app_list is None or self.app_search is None,
             "drawer_list": platform.app_list is None,
             "home_icon": not platform.media_home,
+            "assistant": not platform.assistant,
         }
         refused = [method for method in self.launch or [] if missing.get(method)]
         if refused:
-            raise ValueError(f"launch methods {', '.join(refused)} need a key or an app_search that platform {self.platform} does not have")
+            raise ValueError(f"launch methods {', '.join(refused)} are not available on platform {self.platform} with these capabilities")
+        return self
+
+    @model_validator(mode="after")
+    def _assistant_settings(self) -> "Capabilities":
+        if "{app}" not in self.assistant_phrase:
+            raise ValueError("assistant_phrase must include '{app}', for example 'Open {app}'")
+        if any(not key.strip() or not value.strip() for key, value in self.assistant_names.items()):
+            raise ValueError("assistant_names keys and spoken names must not be empty")
         return self
 
     @property
@@ -238,8 +287,12 @@ class BLEDriver(DriverInterface):
             raise OpticsError(Code.E0503, message=f"Invalid ble capabilities: {invalid_fields(exc, (config or {}).get('capabilities'), 'capabilities')}") from None
         self.platform = PLATFORMS[self.capabilities.platform]
         self._read_screen: Optional[Callable[[], list[dict]]] = None
+        self._voice: Optional[Callable[[str], Callable[[], None]]] = None
         self._found_search_box: Optional[tuple[float, float]] = None
         self._opens_with: Optional[str] = None
+        self._sound_links_by = 0.0
+        self._links_due: set[str] = set()
+        self._other_hosts: set[str] = set()
         # Set at the first action, so a dry run leaves the phone as it is.
         self._brightness_due = True
         try:
@@ -255,12 +308,106 @@ class BLEDriver(DriverInterface):
                 self._dongle.close()
                 raise
 
+    def sound_board(self) -> "airhand.Dongle":
+        """The open board, for the audio source that records through it: the board has one serial link."""
+        return self._dongle
+
+    def start_assistant(self) -> None:
+        self.await_sound_links("hfp")
+        with _headset():
+            self._dongle.assistant()
+        self._await_headset("hfp", ("audio",), "The phone did not start its assistant")
+
+    def dial(self, number: str) -> None:
+        if not re.fullmatch(r"[0-9*#+]+", number):
+            raise OpticsError(Code.E0403, message=f"A number to dial has digits, +, * and #, and it is '{number}'")
+        self.await_sound_links("hfp")
+        with _headset():
+            self._dongle.dial(number)
+        self._await_headset("call", ("outgoing", "active"), "The phone did not start the call")
+
+    def answer_call(self) -> None:
+        self.await_sound_links("hfp")
+        with _headset():
+            self._dongle.answer()
+        self._await_headset("call", ("active",), "The phone did not answer a call")
+
+    def end_call(self) -> None:
+        self.await_sound_links("hfp")
+        with _headset():
+            self._dongle.hang_up()
+        self._await_headset("call", ("idle",), "The phone did not end the call")
+
+    def send_tones(self, digits: str) -> None:
+        if not re.fullmatch(r"[0-9*#]+", digits):
+            raise OpticsError(Code.E0403, message=f"Tones are the keys 0 to 9, * and #, and they are '{digits}'")
+        self.await_sound_links("hfp")
+        with _headset():
+            self._dongle.tones(digits)
+
+    def await_sound_links(self, *links: str) -> None:
+        """Wait for these sound links of a host that the session switched to; they come up after its HID link."""
+        while self._links_due.intersection(links):
+            with _mapped():
+                status = self._dongle.audio_status()
+            # The links of the host before can still show for a moment.
+            if status.get("peer", "").casefold() not in self._other_hosts:
+                self._links_due -= {link for link in SOUND_LINKS if status.get(link) != "idle"}
+            late = self._links_due.intersection(links)
+            if late and time.monotonic() < self._sound_links_by:
+                time.sleep(0.5)
+            elif late:
+                self._links_due -= late
+                names = " and ".join(SOUND_LINKS[link] for link in sorted(late))
+                internal_logger.warning(f"The phone did not open its {names} link to the board in {SOUND_LINKS_WAIT_S:g} s after the host switch")
+
+    def _await_headset(self, field: str, wanted: tuple[str, ...], failure: str) -> None:
+        """Wait until the board's audio status shows that the phone did what the headset command asked."""
+        deadline = time.monotonic() + HEADSET_WAIT_S
+        while True:
+            with _mapped():
+                status = self._dongle.audio_status()
+            state = status.get(field, "")
+            if state in wanted:
+                return
+            if status.get("hfp") == "idle":
+                raise OpticsError(Code.E0109, message="The phone's hands-free link to the board dropped")
+            if time.monotonic() >= deadline:
+                raise OpticsError(
+                    Code.E0405,
+                    message=f"{failure}: its {field} state is '{state}'",
+                    hint="Make sure the device is unlocked and allows calls and voice commands over Bluetooth; run optics doctor to check the board's sound links.",
+                )
+            time.sleep(0.2)
+
+    def full_media_volume(self) -> None:
+        """Bring an Android phone to full media volume, for the audio source that records it."""
+        if self.capabilities.platform != "android" or self.capabilities.media_volume is None:
+            return
+        try:
+            with _mapped():
+                for _ in range(MEDIA_VOLUME_STEPS):
+                    self._press_media("volup")
+        except OpticsError as exc:
+            if exc.code == Code.E0106:
+                raise
+            internal_logger.warning(f"The media volume was not set: {exc}")
+
     def _use_host(self, host: str) -> None:
         with _mapped():
             try:
                 chosen = self._dongle.use(host)
-            except (airhand.Refused, airhand.HostUnavailable) as exc:
+            except airhand.HostUnavailable as exc:
+                hint = _HOST_HINTS.get(exc.reason)
+                if exc.reason in STUCK_BOARD:
+                    raise OpticsError(Code.E0106, message=STUCK_BOARD[exc.reason], cause=exc, hint=hint) from exc
+                raise OpticsError(Code.E0501, message=f"capabilities.host '{host}'", cause=exc, hint=hint) from exc
+            except airhand.Refused as exc:
                 raise OpticsError(Code.E0501, message=f"capabilities.host '{host}'", cause=exc) from exc
+        if not chosen.connected:
+            with _mapped():
+                self._other_hosts = {known.address.casefold() for known in self._dongle.hosts()} - {chosen.address.casefold()}
+            self._sound_links_by, self._links_due = time.monotonic() + SOUND_LINKS_WAIT_S, set(SOUND_LINKS)
         internal_logger.info(f"ble host: {chosen.name or chosen.address}")
 
     def apply_brightness(self) -> None:
@@ -272,9 +419,9 @@ class BLEDriver(DriverInterface):
             with _mapped():
                 # Twice the steps reaches the lowest level from any level, so the presses up always end at the same one.
                 for _ in range(2 * steps):
-                    self._dongle.media("brightnessdown")
+                    self._press_media("brightnessdown")
                 for _ in range(math.floor(level * steps / 100 + 0.5)):
-                    self._dongle.media("brightnessup")
+                    self._press_media("brightnessup")
         except OpticsError as exc:
             if exc.code == Code.E0106:
                 self._brightness_due = True
@@ -282,6 +429,18 @@ class BLEDriver(DriverInterface):
             internal_logger.warning(f"The screen brightness was not set: {exc}")
             return
         internal_logger.info(f"Screen brightness set to about {level}%")
+
+    def _press_media(self, name: str) -> None:
+        """One media key; a board whose queue is full takes it after a short wait."""
+        for _ in range(BUSY_TRIES):
+            try:
+                self._dongle.media(name)
+                return
+            except airhand.Refused as exc:
+                if not re.search(r"(?<!\w)-12(?!\w)", exc.reason or ""):
+                    raise
+                time.sleep(BUSY_WAIT_S)
+        self._dongle.media(name)
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -324,6 +483,20 @@ class BLEDriver(DriverInterface):
         with _mapped():
             for _ in range(repeat):
                 self._dongle.tap(percentage_x / 100, percentage_y / 100)
+            self._park()
+
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        self._begin_action(event_name)
+        with _mapped():
+            self._dongle.hold(*self._to_fractions(*target), round(seconds * 1000))
+            self._park()
+
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        start, end = self._to_fractions(*source), self._to_fractions(*target)
+        self._begin_action(event_name)
+        with _mapped():
+            hold_ms = DRAG_HOLD_MS if self.platform.touch else 0
+            self._dongle.swipe(start, end, self._drag_ms(start, end, DRAG_MS), hold_ms)
             self._park()
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
@@ -447,7 +620,6 @@ class BLEDriver(DriverInterface):
 
     def terminate(self) -> None:
         self._dongle.close()
-        self.event_sdk.send_all_events()
 
     def launch_app(self, app_identifier: str | None = None, app_activity: str | None = None, event_name: str | None = None) -> None:
         # A session opens the configured app with no name; a ble project configures none, so the screen stays as it is.
@@ -459,9 +631,6 @@ class BLEDriver(DriverInterface):
     def launch_other_app(self, app_name: str, event_name: str | None) -> None:
         self._require("launch_other_app")
         self._open_app(app_name, event_name)
-
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         self._require("force_terminate_app")
@@ -482,24 +651,6 @@ class BLEDriver(DriverInterface):
             self._dongle.media("home")
         time.sleep(SWITCHER_OPEN_S)
 
-    def press_element(self, element: str, repeat: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("press_element")
-
-    def enter_text_element(self, element: str, text: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("enter_text_element")
-
-    def clear_text_element(self, element: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("clear_text_element")
-
-    def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe_element")
-
-    def get_text_element(self, element: str) -> str:
-        self._unsupported("get_text_element")
-
-    def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        self._unsupported("execute_script")
-
     def _search(self) -> None:
         if self.platform.launcher:
             self._dongle.key(self.platform.launcher)
@@ -509,12 +660,37 @@ class BLEDriver(DriverInterface):
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         self._read_screen = read
 
+    def attach_voice(self, speak: Optional[Callable[[str], Callable[[], None]]]) -> None:
+        self._voice = speak
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if self._read_screen is None:
+            return BlankScreen()
+        frame = self.capabilities.frame
+        try:
+            strict = self.event_sdk.config_handler.config.strict_element_match
+        except AttributeError:
+            strict = False
+        return OCRPopupScreen(self._read(), frame.width, frame.height, platform=self.capabilities.platform,
+                              strict_element_match=strict)
+
+    def _launch_methods(self) -> list[str]:
+        if self.capabilities.launch:
+            if "assistant" in self.capabilities.launch and self._voice is None:
+                raise OpticsError(
+                    Code.E0501,
+                    message="The assistant launch method speaks through the board; enable airhand under audio_sources",
+                )
+            return list(self.capabilities.launch)
+        methods = self.capabilities.launch_methods
+        return [*methods, "assistant"] if self.platform.assistant and self._voice is not None else methods
+
     def _open_app(self, app_name: str | None, event_name: str | None) -> None:
         name = (app_name or "").strip()
         if not name:
             raise OpticsError(Code.E0403, message="The ble driver opens an app by the name the system search shows; give that name")
         self._begin_action(event_name)
-        methods = self.capabilities.launch_methods
+        methods = self._launch_methods()
         if self._read_screen is None:
             self._launch_unchecked(name, methods)
             return
@@ -537,16 +713,21 @@ class BLEDriver(DriverInterface):
         blind = [method for method in methods if method not in SEEING_METHODS]
         if not blind:
             raise OpticsError(Code.E0501, message="The home_icon and drawer_list launch methods find the app with the camera; add camera_screenshot and an OCR engine, or another launch method")
-        with _mapped():
-            box = self._search_box(blind[0])
-            self._leave_for_search(blind[0])
-            self._open_search(blind[0], box)
-            self._type_query(name)
-            self._commit(box)
+        if blind[0] == "assistant":
+            self._speak_to_assistant(name)
+        else:
+            with _mapped():
+                box = self._search_box(blind[0])
+                self._leave_for_search(blind[0])
+                self._open_search(blind[0], box)
+                self._type_query(name)
+                self._commit(box)
         time.sleep(APP_OPEN_S)
         internal_logger.info(f"Opened '{name}' with {blind[0]}; no camera reads the screen, so the launch is not checked")
 
     def _launched(self, method: str, name: str) -> bool:
+        if method == "assistant":
+            return self._launch_assistant(name)
         if method == "home_icon":
             return self._tap_home_icon(name)
         if method == "drawer_list":
@@ -557,11 +738,77 @@ class BLEDriver(DriverInterface):
         with _mapped():
             self._type_query(name)
         search = self._read()
-        if search is not None and len(_labels(search, name)) < SEARCH_SHOWS_NAME:
+        if search is None:
+            return False
+        if len(_labels(search, name)) < SEARCH_SHOWS_NAME:
             return method == "drawer_search" and box is None and self._launched_from_search_box(search, name)
         with _mapped():
             self._commit(box)
         return self._opened(search, method, name)
+
+    def _assistant_phrase(self, name: str) -> str:
+        names = self.capabilities.assistant_names
+        spoken = names.get(name) or next((value for key, value in names.items() if key.casefold() == name.casefold()), name)
+        return self.capabilities.assistant_phrase.replace("{app}", spoken.strip()).strip()
+
+    def _speak_to_assistant(self, name: str) -> None:
+        if self._voice is None:
+            raise OpticsError(Code.E0501, message="The assistant launch method speaks through the board; enable airhand under audio_sources")
+        play = self._voice(self._assistant_phrase(name))
+        self.start_assistant()
+        play()
+
+    def _prepare_voice(self, name: str) -> Optional[Callable[[], None]]:
+        if self._voice is None:
+            return None
+        try:
+            return self._voice(self._assistant_phrase(name))
+        except OpticsError as exc:
+            if self.capabilities.launch or exc.code != Code.E0501:
+                raise
+            internal_logger.warning(f"Assistant launch skipped because no voice engine is ready: {exc.message}")
+            return None
+
+    def _run_assistant(self, name: str, play: Callable[[], None]) -> bool:
+        try:
+            self.start_assistant()
+            play()
+            return True
+        except OpticsError as exc:
+            if self.capabilities.launch == ["assistant"] or exc.code not in (Code.E0109, Code.E0405):
+                raise
+            internal_logger.info(f"assistant did not open '{name}': {exc.message}")
+            return False
+
+    def _launch_assistant(self, name: str) -> bool:
+        play = self._prepare_voice(name)
+        if play is None:
+            return False
+        with _mapped():
+            self._go_home()
+        before = self._read()
+        if before is None or not self._run_assistant(name, play):
+            return False
+        return self._assistant_opened(before, name)
+
+    def _assistant_opened(self, before: list[dict], name: str) -> bool:
+        time.sleep(APP_OPEN_S)
+        height = self.capabilities.frame.height
+        home = _body(before, height)
+        deadline = time.monotonic() + ASSISTANT_OPEN_S
+        while True:
+            after = self._read()
+            if after is None:
+                internal_logger.info(f"Could not verify '{name}' with assistant: the camera read failed")
+                return False
+            if not after:
+                internal_logger.info(f"Opened '{name}' with assistant; the camera did not read the screen, so the launch is not checked")
+                return True
+            if _overlap(home, _body(after, height)) < NEW_SCREEN:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(ASSISTANT_POLL_S)
 
     def _search_opened(self, method: str, box: Optional[tuple[float, float]], name: str) -> bool:
         """Open the search; false when a phone's screen stayed as it was, since keys typed into the app in front can open any page of it."""
@@ -611,6 +858,9 @@ class BLEDriver(DriverInterface):
     def _opened(self, before: Optional[list[dict]], method: str, name: str) -> bool:
         time.sleep(APP_OPEN_S)
         after = self._read() if before is not None else None
+        if after is None:
+            internal_logger.info(f"Could not verify '{name}' with {method}: the camera read failed")
+            return False
         if not after:
             internal_logger.info(f"Opened '{name}' with {method}; the camera did not read the screen, so the launch is not checked")
             return True
@@ -702,11 +952,15 @@ class BLEDriver(DriverInterface):
             time.sleep(SEARCH_CLOSED_S)
 
     def _drag(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> None:
+        with _mapped():
+            self._dongle.swipe(start, end, self._drag_ms(start, end, ms))
+            self._park()
+
+    def _drag_ms(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> int:
+        """``ms``, or less, so the move from ``start`` to ``end`` is not slower than ``MIN_DRAG_SPEED``."""
         frame = self.capabilities.frame
         heights = math.hypot((end[0] - start[0]) * frame.width, (end[1] - start[1]) * frame.height) / frame.height
-        with _mapped():
-            self._dongle.swipe(start, end, max(1, min(ms, round(1000 * heights / MIN_DRAG_SPEED))))
-            self._park()
+        return max(1, min(ms, round(1000 * heights / MIN_DRAG_SPEED)))
 
     def _park(self) -> None:
         """Move the pointer off the screen; a refused move must not make the touch before it count as failed."""
@@ -735,10 +989,22 @@ class BLEDriver(DriverInterface):
 
 
 @contextmanager
+def _headset() -> Iterator[None]:
+    """A headset command: a phone with no hands-free link to the board cannot take it, and the session is still good."""
+    with _mapped():
+        try:
+            yield
+        except airhand.HostUnavailable as exc:
+            raise OpticsError(Code.E0109, message="The phone has no hands-free link to the board", cause=exc) from exc
+
+
+@contextmanager
 def _mapped() -> Iterator[None]:
     try:
         yield
-    except (airhand.DongleLost, airhand.HostUnavailable) as exc:
+    except airhand.HostUnavailable as exc:
+        raise OpticsError(Code.E0106, message=str(exc), hint=_HOST_HINTS.get(exc.reason)) from exc
+    except airhand.DongleLost as exc:
         raise OpticsError(Code.E0106, message=str(exc)) from exc
     except airhand.WrongFirmware as exc:
         raise OpticsError(Code.E0501, message=str(exc)) from exc
@@ -870,3 +1136,8 @@ def _went_back(before: list[dict], after: list[dict], frame: Frame) -> bool:
 
 def _near(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
     return all(abs(p - q) <= (a[3] - a[1]) / 2 for p, q in zip(a, b))
+
+
+def _body(rows: list[dict], height: int) -> list[dict]:
+    """Screen rows below the status bar."""
+    return [row for row in rows if (_box(row)[1] + _box(row)[3]) / 2 >= STATUS_BAR * height]

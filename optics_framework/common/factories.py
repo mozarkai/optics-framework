@@ -9,6 +9,9 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.speech_interface import SpeechToTextInterface, TextToSpeechInterface
+from optics_framework.common.logging_config import internal_logger
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -60,15 +63,30 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
         driver: InstanceFallback[DriverInterface]
     ) -> InstanceFallback[ElementSourceInterface]:
         driver_instances = driver.instances if hasattr(driver, "instances") else [driver]
-        instances = []
-        for config_dict in name:
-            es_name = next(iter(config_dict.keys()))
-            implementation = cls._load_element_source_implementation(es_name)
-            matched_driver = cls._find_matching_driver(implementation, driver_instances)
-            extra_kwargs = {"driver": matched_driver} if matched_driver is not None else {}
-            instance = cls.create_instance_dynamic(config_dict, ElementSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs)
-            instances.append(instance)
-        return InstanceFallback(instances)
+        built: list[tuple[str, ElementSourceInterface]] = []
+        try:
+            for config_dict in name:
+                es_name = next(iter(config_dict.keys()))
+                implementation = cls._load_element_source_implementation(es_name)
+                matched_driver = cls._find_matching_driver(implementation, driver_instances)
+                extra_kwargs = {"driver": matched_driver} if matched_driver is not None else {}
+                instance = cls.create_instance_dynamic(config_dict, ElementSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs)
+                built.append((es_name, instance))
+            return InstanceFallback([instance for _, instance in built])
+        except BaseException:
+            cls._discard_sources(built)
+            raise
+
+    @classmethod
+    def _discard_sources(cls, built: list[tuple[str, ElementSourceInterface]]) -> None:
+        """Release a batch its builder never received, preserving the error that stopped construction."""
+        for name, source in reversed(built):
+            try:
+                close = getattr(source, "close", None)
+                if close is not None:
+                    close()
+            except Exception as exc:
+                internal_logger.warning("Failed to close element source %s after initialization failed: %s", name, exc)
 
     @classmethod
     def _load_element_source_implementation(cls, es_name: str):
@@ -93,6 +111,42 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
             if drv_type == required_type:
                 return drv
         return None
+
+
+class AudioSourceFactory(GenericFactory[AudioSourceInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.audiosources"
+
+    @classmethod
+    def get_sources(cls, name: List[dict], driver: InstanceFallback[DriverInterface] | None) -> List[AudioSourceInterface]:
+        """Each audio source of ``name``, with the driver it needs."""
+        drivers = getattr(driver, "instances", [])
+        sources = []
+        for config_dict in name:
+            source_name = next(iter(config_dict))
+            if source_name not in cls._registry.module_paths:
+                cls._load_module(source_name, cls.DEFAULT_PACKAGE)
+            module = importlib.import_module(cls._registry.module_paths[source_name])
+            implementation = cls._locate_implementation(module, AudioSourceInterface)
+            matched = ElementSourceFactory._find_matching_driver(implementation, drivers)
+            sources.append(cls.create_instance_dynamic(
+                config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs={"driver": matched}))
+        return sources
+
+
+class SpeechToTextFactory(GenericFactory[SpeechToTextInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.speech_to_text"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[SpeechToTextInterface]:
+        return InstanceFallback([cls.create_instance_dynamic(config_dict, SpeechToTextInterface, cls.DEFAULT_PACKAGE) for config_dict in name])
+
+
+class TextToSpeechFactory(GenericFactory[TextToSpeechInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.text_to_speech"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[TextToSpeechInterface]:
+        return InstanceFallback([cls.create_instance_dynamic(config_dict, TextToSpeechInterface, cls.DEFAULT_PACKAGE) for config_dict in name])
 
 
 class ImageFactory(GenericFactory[ImageInterface]):

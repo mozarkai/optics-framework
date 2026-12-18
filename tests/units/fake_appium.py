@@ -1,8 +1,12 @@
-"""An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
+"""An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives; and
+Chrome standing in for a phone's browser and a TV's web app."""
+import re
+from contextlib import contextmanager
+
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import JavascriptException, NoSuchElementException
 
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.eventSDK import EventSDK
@@ -27,6 +31,14 @@ class Element:
                                         self.node.get("bounds").strip("[]").split("]["))
         return {"x": left, "y": top, "width": right - left, "height": bottom - top}
 
+    @property
+    def location(self):
+        return {key: self.rect[key] for key in ("x", "y")}
+
+    @property
+    def size(self):
+        return {key: self.rect[key] for key in ("width", "height")}
+
     def is_displayed(self):
         return self.node.get("displayed") != "false"
 
@@ -35,6 +47,9 @@ class Element:
 
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
+
+    def click(self):
+        self.server.received("click", self.node.get("bounds"))
 
 
 class AppiumServer:
@@ -133,7 +148,7 @@ class AppiumServer:
 
             @property
             def page_source(self):
-                return server.page
+                return server.received("page_source") or server.page
 
             def find_element(self, by, value):
                 found = server.nodes(by, value)
@@ -150,11 +165,29 @@ class AppiumServer:
             def press_keycode(self, keycode, metastate=None):
                 server.received("press_keycode", keycode)
 
+            def tap(self, positions, duration=None):
+                server.received("tap", positions)
+
+            def get_log(self, log_type):
+                return self.execute("getLog", {"type": log_type})["value"]
+
+            def get_clipboard_text(self):
+                return server.received("get_clipboard_text")
+
+            def set_clipboard_text(self, text, label=None):
+                return server.received("set_clipboard_text", text, label)
+
             def activate_app(self, app_id):
                 server.received("activate_app", app_id)
 
             def terminate_app(self, app_id):
                 server.received("terminate_app", app_id)
+
+            def background_app(self, seconds):
+                server.received("background_app", seconds)
+
+            orientation = property(lambda self: server.received("orientation"),
+                                   lambda self, value: server.received("set_orientation", value))
 
             def quit(self):
                 server.received("quit")
@@ -174,3 +207,55 @@ def started_driver(monkeypatch, server, capabilities, **config):
     driver = appium_driver(monkeypatch, server, capabilities, **config)
     driver.start_session()
     return driver
+
+
+class ChromeOnAPhone:
+    """Chrome as ``AppiumWeb`` reaches a phone's browser, without the phone: the page fills the screen, a CSS pixel to
+    a screen pixel."""
+
+    def __init__(self, browser):
+        self.driver = browser
+
+    @staticmethod
+    def native_ui_platform():
+        return "android"
+
+    @contextmanager
+    def web_context(self, queries=()):
+        yield self.driver
+
+    def web_element_screen_rect(self, element):
+        rect = self.driver.execute_script("return arguments[0].getBoundingClientRect().toJSON();", element)
+        return {key: round(rect[key]) for key in ("x", "y", "width", "height")}
+
+
+# What the TV scripts keep out to stay ES5, as webOS 4 (Chrome 53) and Tizen 5.5 (Chrome 69) need: arrow functions,
+# let and const, template literals, spread, destructuring, optional chaining, ?? and globalThis.
+_NOT_ES5 = re.compile(r"=>|\b(?:let|const)\s|`|\.\.\.|(?<![\w\])])\[[\w\s,]*\]\s*=(?!=)|\?\.(?!\d)|\?\?|\bglobalThis\b")
+
+
+class ChromeOnATv:
+    """Chrome as ``AppiumFindElement`` reaches a TV's web app, without the TV: the page fills the screen, a script
+    must be ES5, and the page has no ``getRootNode``, which webOS 4 lacks."""
+
+    def __init__(self, browser):
+        self.browser = browser
+
+    @staticmethod
+    def is_web_ui():
+        return True
+
+    @staticmethod
+    def is_web_page():
+        return True
+
+    def find_element(self, by, value):
+        return self.browser.find_element(by, value)
+
+    def execute_script(self, script, *args):
+        if found := _NOT_ES5.search(script):
+            raise JavascriptException(f"SyntaxError: Unexpected token {found[0]!r}")
+        return self.browser.execute_script("delete Node.prototype.getRootNode;" + script, *args)
+
+    def app_areas(self):
+        return [{"x": 0, "y": 0, **self.browser.get_window_size()}]

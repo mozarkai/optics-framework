@@ -133,6 +133,10 @@ class AppiumScreen:
         dialog = self.dialog()
         return next(iter(self._texts(dialog.iter() if dialog is not None else self.nodes)), "")[:TEXT_LIMIT]
 
+    def chained_page_id(self) -> Optional[str]:
+        """Open native/web dialogs must stop matching the rule rather than advancing on inline text edits."""
+        return None
+
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         """The centre of the first shown, enabled node ``target`` names (an xpath, a resource-id or its visible text), from its own bounds."""
         return next((point for node in self._nodes_of(target) if (point := _centre(node))), None)

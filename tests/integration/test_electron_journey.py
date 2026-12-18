@@ -10,6 +10,7 @@ pytest.importorskip("playwright.async_api")
 pytest.importorskip("websockets")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.optics import Optics  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -124,3 +125,50 @@ def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_runnin
     exported = (tmp_path / "execution_output" / "downloads" / "field-notes.csv").read_text()
     assert exported == "title,tag,archived\nFlight times,Work,true\n"
     assert _running_fixture() == []
+
+
+def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_server):
+    sdk = Optics()
+    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app(mock_api_server)
+        sdk.execute_script("fetch('/openapi.json?old').then(r => r.text())")
+        sdk.execute_main_script(
+            """electron.BrowserWindow.getFocusedWindow().webContents.executeJavaScript("fetch('/openapi.json?new').then(r => r.text())")"""
+        )
+        assert sdk.wait_for_response("/openapi.json")["url"].endswith("?new")
+    finally:
+        sdk.quit()
+
+
+def test_get_logs_reads_electron_main_output_alongside_renderer_logs(tmp_path):
+    sdk = Optics()
+    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app()
+        sdk.execute_main_script("console.log('main stdout message'); console.error('main stderr message');")
+        sdk.execute_script("console.log('renderer message')")
+        logs = sdk.get_logs(since_last_call=True)
+        observed = {(row["source"], row["message"]) for row in logs}
+        assert {
+            ("main", "main stdout message"),
+            ("main", "main stderr message"),
+            ("console", "renderer message"),
+        } <= observed
+        assert not any("ws://127.0.0.1" in line for _, line in observed)
+        assert not any(
+            line.startswith(("For help, see:", "Debugger attached.", "Waiting for the debugger to disconnect..."))
+            for _, line in observed
+        )
+        assert sdk.get_logs(since_last_call=True, contains="message") == []
+
+        sdk.execute_main_script("console.log('next main message')")
+        new_logs = sdk.get_logs(since_last_call=True, contains="next main")
+        assert [(row["source"], row["message"]) for row in new_logs] == [("main", "next main message")]
+
+        sdk.execute_main_script("process.stdout.write('final main message')")
+        sdk.close_and_terminate_app()
+        final_logs = sdk.get_logs(since_last_call=True, contains="final main")
+        assert [(row["source"], row["message"]) for row in final_logs] == [("main", "final main message")]
+    finally:
+        sdk.quit()

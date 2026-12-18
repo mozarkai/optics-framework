@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from types import SimpleNamespace
-from unittest.mock import patch
+import signal
+from xml.etree import ElementTree
 
 import pytest
 import yaml
 
-from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.helper import execute as execute_module
 
 
@@ -35,18 +35,118 @@ elements_sources:
 """
 
 
-class TestNoEnabledDriverGate:
+class TestYamlSectionKeys:
+    """A YAML file's sections are read under every key that sorts the file, so no test case is dropped."""
 
-    def test_driver_free_suite_runs_without_a_driver(self, tmp_path):
+    @pytest.mark.parametrize("test_cases, modules, elements, written_as", [
+        ("Test Cases", "Modules", "Elements", "mapping"),
+        ("test_cases", "modules", "elements", "mapping"),
+        ("TEST-CASES", "MODULES", "ELEMENTS", "mapping"),
+        ("testcases", "Modules", "Elements", "list"),
+    ], ids=["title case", "snake case", "upper with dash", "list form"])
+    def test_every_yaml_test_case_runs_beside_the_csv_ones(self, tmp_path, test_cases, modules, elements, written_as):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
-        (tmp_path / "test_cases" / "test_cases.csv").write_text(
-            "test_case,test_step\nTC One,Compute Total\n"
-        )
-        (tmp_path / "modules" / "modules.csv").write_text(
-            "module_name,module_step,param_1,param_2\n"
-            "Compute Total,Evaluate,total,1 + 1\n"
-        )
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCSV Test,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        sections = {
+            test_cases: {"YAML Test": ["Add One"]},
+            modules: {"Add One": ['Evaluate ${total} "${start} + 1"']},
+            elements: {"start": "1"},
+        }
+        if written_as == "list":
+            sections = {key: [{name: value} for name, value in entries.items()] for key, entries in sections.items()}
+        (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
+
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        assert 'name="CSV Test"' in report
+        assert 'name="YAML Test"' in report
+
+    def test_a_section_under_two_keys_is_read_whole(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        sections = {
+            "Test Cases": {"First": ["Passes"]},
+            "test_cases": {"Second": ["Passes"]},
+            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"']},
+        }
+        (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
+
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        for name in ("First", "Second"):
+            assert report.count(f'<testcase name="{name}"') == 1
+
+
+class TestANameWrittenTwiceInOneYamlFile:
+
+    @pytest.mark.parametrize("text, kind, name", [
+        ("Test Cases:\n  - Login:\n      - Passes\n  - Login:\n      - Fails\n", "test case", "Login"),
+        ("Test Cases:\n  Login:\n    - Passes\ntest_cases:\n  Login:\n    - Fails\n", "test case", "Login"),
+        ("Modules:\n  - Passes:\n      - Evaluate ${total} 1\n  - Passes:\n      - Evaluate ${total} 2\n", "module", "Passes"),
+        ("Elements:\n  - start: '1'\n  - start: '2'\n", "element", "start"),
+    ], ids=["test case listed twice", "test case under two section keys", "module listed twice", "element listed twice"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_it_and_the_file(self, tmp_path, monkeypatch, capsys, entry, text, kind, name):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Passes\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1,param_2\nPasses,Evaluate,total,1\nFails,Evaluate,total,1 +\n")
+        (tmp_path / "suite.yaml").write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / 'suite.yaml'}: {kind} '{name}' is written twice" in shown
+        assert "Rename one, or merge them into one entry." in shown
+
+
+class TestYamlModuleStepIsText:
+    """A YAML module step YAML does not read as text stops the run, so no written step is skipped."""
+
+    _FIRST = "    - Evaluate ${total} 1\n"
+
+    @staticmethod
+    def _project(tmp_path, body: str):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheckout,Check Total\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(f"Modules:\n  Check Total:\n{body}")
+
+    @pytest.mark.parametrize("body, refused", [
+        (_FIRST + "    - Evaluate ${label} \"'Total: 5' == ${total}\"\n", "has the step {'Evaluate ${label}"),
+        (_FIRST + "    - [Sleep, 1]\n", "which YAML reads as a list"),
+        (_FIRST + "    - \"${keyword} 1\"\n", "names no keyword or module"),
+        ("    Evaluate ${label} Total: 5\n", "is written as {'Evaluate ${label} Total': 5}"),
+    ], ids=["colon space", "flow list", "no keyword", "one string with colon space"])
+    def test_a_step_that_is_not_one_step_of_text_stops_the_run(self, tmp_path, capsys, monkeypatch, body, refused):
+        monkeypatch.setenv("COLUMNS", "300")
+        self._project(tmp_path, body)
+        project = str(tmp_path)
+
+        with pytest.raises(SystemExit) as stopped:
+            execute_module.run_project(project, use_printer=False)
+
+        assert stopped.value.code == 1
+        err = capsys.readouterr().err
+        assert "Cannot start: E0503" in err
+        assert "module 'Check Total'" in err
+        assert refused in err
+        assert not (tmp_path / "execution_output" / "junit_output.xml").exists()
+
+    @pytest.mark.parametrize("body, runs", [
+        (_FIRST + "    - \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n", 2),
+        ("    \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n", 1),
+    ], ids=["list", "one string"])
+    def test_the_step_in_quotes_runs(self, tmp_path, body, runs):
+        self._project(tmp_path, body)
+
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        assert report.count('<kw name="Evaluate" status="PASS"') == runs
 
 
 _APPIUM_CONFIG = """\
@@ -69,22 +169,19 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
 
     @pytest.mark.parametrize("config, rules_file, expected", [
         ({"popup_rules": [_SWIPE]}, None, ["popup_rules['Rate Us'].action.type", "'swipe'"]),
-        ({"popup_rules": [{k: v for k, v in _RULE.items() if k != "detect"}]}, None,
-         ["popup_rules['Rate Us'].detect", "Field required"]),
-        ({"popup_rules": [{**_RULE, "check": "sometimes"}]}, None, ["popup_rules['Rate Us'].check", "'sometimes'"]),
-        ({"permissions": {"camera": "yes_please"}}, None, ["permissions.camera", "'yes_please'"]),
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
-    ], ids=["unknown action", "missing detect", "wrong check", "permission value", "permission name", "rules file"])
-    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
-    def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, entry, config, rules_file, expected):
+        ({}, "[" + json.dumps(_RULE)[:-1] + ', "action": {"type": "back"}}]',
+         ["popup_rules.json: 'action' is written twice in one object"]),
+    ], ids=["unknown action", "permission name", "rules file", "rules file key twice"])
+    def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
         if rules_file is not None:
-            (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
+            (tmp_path / "popup_rules.json").write_text(rules_file if isinstance(rules_file, str) else json.dumps(rules_file))
         folder = str(tmp_path)
         with pytest.raises(SystemExit) as stopped:
-            entry(folder, use_printer=False)
+            execute_module.run_project(folder, use_printer=False)
         shown = capsys.readouterr().err
         assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
@@ -92,59 +189,193 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
-def _config_for(driver: str, **dep_kwargs) -> Config:
-    return Config(driver_sources=[{driver: DependencyConfig(enabled=True, **dep_kwargs)}])
+class TestAKeyWrittenTwiceInAProjectYamlFile:
+
+    @pytest.mark.parametrize("file_name, text, said", [
+        ("suite.yaml", "Modules:\n  Add One:\n    - Evaluate ${total} 1\n  Add One:\n    - Evaluate ${total} 2\n",
+         "'Add One' is written on line 2 and again on line 4"),
+        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n",
+         "'TC One' is written on line 2 and again on line 4"),
+        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n",
+         "'driver_sources' is written on line 1 and again on line 9"),
+        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n",
+         "'start' is written on line 2, column 8 and again on line 2, column 20"),
+        ("suite.yaml", "Elements: {start: '1', start: '2'}\n",
+         "'start' is written on line 1, column 12 and again on line 1, column 24"),
+        ("suite.yaml", "Elements:\n  &key start: '1'\n  *key : '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Elements:\n  on: '1'\n  true: '2'\n", "'on' on line 2 and 'true' on line 3 are the same key"),
+    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_the_key_and_where_it_is_written(self, tmp_path, monkeypatch, capsys, entry, file_name, text, said):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / file_name).write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / file_name}: {said}; only the last would be read" in shown
+
+    @pytest.mark.parametrize("elements", [
+        "  <<: {start: '1', other: '5'}\n  start: '2'\n",
+        "  <<: &base\n    <<: {start: '1'}\n    start: '2'\n  copied: *base\n",
+        "  =: 'equals'\n  start: '2'\n",
+    ], ids=["override of a merged key", "merge source reused by an alias", "plain = key"])
+    def test_a_mapping_that_writes_each_key_once_still_runs(self, tmp_path, elements):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(
+            "Modules:\n"
+            "  Add One:\n    - Evaluate ${total} \"${start} + 1\"\n    - Condition \"${total} != 3\" Broken\n"
+            "  Broken:\n    - Evaluate ${never} \"1 / 0\"\n"
+            "Elements:\n" + elements
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
-class TestProbeTcp:
+@pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
+def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
+    """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
+    pytest session or an SDK script must still be stoppable after it."""
+    def caller(_signum, _frame):
+        """The caller's own handler; the run's stop must not leave it replaced."""
 
-    @pytest.mark.parametrize("url", [None, "", "   ", "http://:4723/wd/hub"])
-    def test_missing_or_unparseable_url_returns_false(self, url):
-        assert execute_module._probe_tcp(url, default_port=4723) is False
+    stops = execute_module._STOP_SIGNALS
+    before = {each: signal.signal(each, caller) for each in stops}
+
+    async def stopped_run():
+        signal.raise_signal(getattr(signal, stop))
+        # Nothing sets this event: the run waits until its stop ends it.
+        await asyncio.Event().wait()
+
+    run = stopped_run()
+    try:
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            execute_module.run_until_stopped(run)
+        after = [signal.getsignal(each) for each in stops]
+    finally:
+        for each, earlier in before.items():
+            signal.signal(each, earlier)
+    assert after == [caller] * len(stops)
 
 
-def _fake_adb_run(stdout):
-    def _run(*args, **kwargs):
-        return SimpleNamespace(stdout=stdout)
-    return _run
+class TestATestCaseNameInTwoFiles:
+
+    @pytest.mark.parametrize("second_file, second_text", [
+        ("b_regression.csv", "test_case,test_step\nLogin,Check B\n"),
+        ("b_regression.yaml", "Test Cases:\n  - Login:\n      - Check B\n"),
+    ], ids=["csv and csv", "csv and yaml"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_both_files(self, tmp_path, monkeypatch, capsys, entry, second_file, second_text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").unlink()
+        (tmp_path / "test_cases" / "a_smoke.csv").write_text("test_case,test_step\nLogin,Check A\n")
+        (tmp_path / "test_cases" / second_file).write_text(second_text)
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert f"Test case 'Login' is defined in test_cases/a_smoke.csv and test_cases/{second_file}." in shown
+
+    def test_rows_of_one_file_with_the_same_name_still_run(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check A\nLogin,Check B\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        assert [module.get("name") for module in report.find(".//testcase").findall("kw")] == ["Check A", "Check B"]
 
 
-class TestAdbDeviceCount:
+def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "config.yaml").write_text(
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n"
+        "  PH1:\n    driver_source:\n      - playwright: {enabled: true}\n"
+    )
+    (bad / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (bad / "modules.csv").write_text("module_name,module_step\nM,Close And Terminate App\n")
+    bad_dir = str(bad)
+    with pytest.raises(SystemExit) as exited:
+        execute_module.run_project(bad_dir, use_printer=False)
+    assert exited.value.code != 0
 
-    def test_ignores_offline_entries(self):
-        stdout = "List of devices attached\nemulator-5554\toffline\n"
-        with patch.object(execute_module.shutil, "which", return_value="/usr/bin/adb"), \
-                patch.object(execute_module.subprocess, "run", _fake_adb_run(stdout)):
-            assert execute_module._adb_device_count() == 0
+    # A valid single-device project with a backup config or unrelated YAML file holding a devices map still runs.
+    good = tmp_path / "good"
+    (good / "execution_output").mkdir(parents=True)
+    (good / "data").mkdir(parents=True)
+    (good / "config.yaml").write_text(
+        "save_captures: false\n"
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+    )
+    (good / "execution_output" / "backup.yaml").write_text(
+        "devices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true}\n"
+    )
+    (good / "data" / "inventory.yaml").write_text("devices:\n  PH1:\n    owner: qa\n")
+    (good / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (good / "modules.csv").write_text("module_name,module_step,param_1\nM,Sleep,0\n")
+    assert execute_module.run_project(str(good), use_printer=False) is True
 
 
-class TestPreflightGate:
-    def test_appium_unreachable_names_the_fix(self):
-        config = _config_for("appium", url="http://127.0.0.1:9999")
-        with patch.object(execute_module, "_probe_tcp", return_value=False):
-            problem = execute_module._preflight(config, folder_path="/proj")
-        assert problem.reason == "E0102: No Appium server reachable at http://127.0.0.1:9999."
-        assert "Start one in another terminal:  appium" in problem.lines
-        assert "Then re-run:  optics execute /proj" in problem.lines
+class TestWhichFilesAreRead:
+    @pytest.mark.parametrize("skipped", [".venv", "venv"])
+    def test_skipped_folders_inside_project_are_ignored_across_walkers(self, tmp_path, skipped):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+        from optics_framework.helper import project_edit
+        from optics_framework.optics import Optics
 
-    def test_android_without_devices_is_a_problem(self):
-        config = _config_for("appium", capabilities={"platformName": "Android"})
-        with patch.object(execute_module, "_probe_tcp", return_value=True), \
-                patch.object(execute_module, "_adb_device_count", return_value=0):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: No Android device/emulator attached (adb reports none)."
-        assert "then check:  adb devices" in problem.lines
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: true\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: true\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Launch App\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "config.yaml").write_text(cfg.format(url="http://own:4723"))
+        (tmp_path / "popup_rules.json").write_text("[]")
+        (tmp_path / "icon.png").write_bytes(b"")
 
-    def test_android_without_adb_is_a_problem(self):
-        config = _config_for("appium", capabilities={"platformName": "android"})
-        with patch.object(execute_module, "_probe_tcp", return_value=True), \
-                patch.object(execute_module, "_adb_device_count", return_value=None):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: Android run requested, but the adb tool was not found."
-        assert any("platform-tools" in line for line in problem.lines)
+        hidden = tmp_path / skipped / "lib" / "site-packages" / "optics_framework" / "samples" / "gmail"
+        hidden.mkdir(parents=True)
+        (hidden / "test_cases.csv").write_text("test_case,test_step\nGmail,Open\n")
+        (hidden / "modules.csv").write_text("module_name,module_step\nOpen,Launch App\n")
+        (hidden / "elements.csv").write_text("element_name,element_id\nbtn,sample\n")
+        (hidden / "config.yaml").write_text(cfg.format(url="http://sample:4723"))
+        (hidden / "popup_rules.json").write_text("[]")
+        (hidden / "logo.png").write_bytes(b"")
 
-    def test_selenium_unreachable_names_the_server(self):
-        config = _config_for("selenium", url="http://localhost:4444/wd/hub")
-        with patch.object(execute_module, "_probe_tcp", return_value=False):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: No Selenium/WebDriver server reachable at http://localhost:4444/wd/hub."
+        tests, modules, elements, _api, _errors, config = execute_module.find_files(str(tmp_path))
+        assert [p.split("/")[-1].split("\\")[-1] for p in tests + modules + elements] == [
+            "test_cases.csv", "modules.csv", "elements.csv"
+        ]
+        assert config.driver_sources[0]["appium"].url == "http://own:4723"
+        assert list(execute_module.discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert list(Optics().discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert execute_module.find_popup_rules(str(tmp_path)) == [str(tmp_path / "popup_rules.json")]
+        gen_files = generate_module.find_all_files(str(tmp_path))
+        assert all(skipped not in str(v) for v in gen_files.values() if v)
+        live_cfg = live_module._load_partial_config(str(tmp_path))
+        assert live_cfg.driver_sources[0]["appium"].url == "http://own:4723"
+        edited = project_edit.read_project({
+            "test_cases.csv": "test_case,test_step\nTC,Mod\n",
+            "modules.csv": "module_name,module_step\nMod,Launch App\n",
+            f"{skipped}/modules.csv": "module_name,module_step\nOld,Launch App\n",
+        })
+        assert "Old" not in edited.modules

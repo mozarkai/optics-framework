@@ -11,7 +11,6 @@ from optics_framework.engines.vision_models.ocr_models import preferred_local_en
 from optics_framework.helper.project_config import ocr_entry, write_project_config
 
 
-# Files/directories that must never be copied out of a sample template.
 _SKIP_NAMES = {"__pycache__"}
 
 
@@ -25,9 +24,7 @@ def _samples_dir() -> pathlib.Path:
 
 
 def available_templates() -> list[str]:
-    """Sample project names shippable via ``optics init --template``, discovered
-    from the packaged ``samples/`` directory. Single source of truth for the
-    ``--template`` help text and the shell-completion candidate lists."""
+    """Sample project names in packaged ``samples/``, shared by ``--template`` help and shell completion."""
     samples = _samples_dir()
     if not samples.is_dir():
         return []
@@ -38,13 +35,7 @@ def available_templates() -> list[str]:
 
 
 def _template_choices() -> list[tuple[str, str]]:
-    """Ordered ``(display_name, folder_name)`` choices for the interactive picker.
-
-    Built from ``samples/metadata.json`` (the ``displayName`` field) so the
-    picker shows friendly names ("Android TV") while still mapping back to the
-    underlying sample folder ("android_tv"). A "Blank project" sentinel is prepended
-    so a user can opt out of a template interactively. Falls back to folder names
-    if the metadata file is missing or malformed."""
+    """Ordered ``(display_name, folder_name)`` choices from ``samples/metadata.json`` (blank first, falling back to folder names)."""
     choices: list[tuple[str, str]] = [("(Blank project)", "")]
     metadata_path = _samples_dir() / "metadata.json"
     try:
@@ -56,17 +47,13 @@ def _template_choices() -> list[tuple[str, str]]:
             if display and folder:
                 choices.append((display, folder))
     except (OSError, json.JSONDecodeError):
-        # Metadata missing/corrupt: fall back to bare folder names.
         for folder in available_templates():
             choices.append((folder, folder))
     return choices
 
 
 def _pick_template() -> str | None:
-    """Prompt the user to choose a template interactively.
-
-    Returns the chosen ``folderName`` (or ``""`` for Blank) on a clean pick,
-    or ``None`` if the user backs out. Only called when stdin is a TTY."""
+    """Prompt interactively for a template; returns folder name, ``""`` for blank, or ``None`` if cancelled."""
     choices = _template_choices()
     blank_line()
     print("Choose a starting template:")
@@ -88,9 +75,6 @@ def _pick_template() -> str | None:
         print(f"Enter a number between 1 and {len(choices)}.")
 
 
-# A commented starter config for `optics init` without a template. It mirrors the
-# framework defaults (every source present but disabled) and tells the user how to
-# turn one on. Enable exactly one driver and at least one matching elements_source.
 _STARTER_CONFIG = """\
 # Optics Framework project configuration.
 #
@@ -131,6 +115,17 @@ driver_sources:
       capabilities:
         browser: chromium
         headless: false
+  # Your own signed-in Chrome, Brave or Edge through the Optics Chrome Bridge.  Setup:  optics chrome setup
+  - chrome:
+      enabled: false
+      capabilities: {{}}
+  # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270
+  - tn3270:
+      enabled: false
+      url: "tn3270://127.0.0.1:3270"
+      capabilities:
+        model: IBM-3278-2-E
+        codepage: cp037
 
 elements_sources:
   # Appium locators / page source / web pages / screenshots:
@@ -156,6 +151,12 @@ elements_sources:
       enabled: false
   - playwright_screenshot:
       enabled: false
+  # Your own browser through the Optics Chrome Bridge (locators, page source, screenshots):
+  - chrome_screen:
+      enabled: false
+  # Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):
+  - tn3270_screen:
+      enabled: false
 
 # Optional vision fallbacks: locate elements by on-screen text (OCR) or image.
 text_detection:
@@ -171,13 +172,31 @@ file_log: true
 """
 
 
-def _check_and_prepare_directory(project_path: str, force: bool) -> None:
-    """Check if project directory exists and prepare it based on force flag.
+def _contains_cwd(project_path: str) -> bool:
+    """True if ``project_path`` is cwd or an ancestor of it, failing closed on unreadable paths.
 
-    Raises ``ValueError`` when the path exists and ``force`` is False, so the
-    CLI maps it to a non-zero exit instead of silently skipping creation."""
+    Checks both lexical containment and ``os.path.samestat`` so case-insensitive filesystems cannot bypass ``--force``.
+    """
+    try:
+        cwd = pathlib.Path.cwd().resolve()
+        target = pathlib.Path(project_path).resolve()
+        if cwd.is_relative_to(target):
+            return True
+        target_stat = target.stat()
+        return any(os.path.samestat(target_stat, ancestor.stat()) for ancestor in (cwd, *cwd.parents))
+    except OSError:
+        return True
+
+
+def _check_and_prepare_directory(project_path: str, force: bool) -> None:
+    """Prepare ``project_path``; raises ``ValueError`` if it exists without ``force`` or ``force`` would delete cwd."""
     if os.path.exists(project_path):
         if force:
+            if _contains_cwd(project_path):
+                raise ValueError(
+                    f"--force cannot delete '{project_path}': it is the current folder or contains it,"
+                    " or Optics could not check that, so the files there could be lost. Run `optics init` from the folder that should"
+                    " hold the project, and pass a new project name.")
             shutil.rmtree(project_path)
             print(
                 f"Existing project folder removed due to --force: {project_path}")
@@ -190,8 +209,7 @@ def _check_and_prepare_directory(project_path: str, force: bool) -> None:
 
 
 def _scaffold_project(project_path: str) -> None:
-    """Create an empty-but-runnable project skeleton (subdir layout matching the
-    samples) plus a commented starter config."""
+    """Create a blank project skeleton with a commented starter ``config.yaml``."""
     files = {
         os.path.join("test_cases", "test_cases.csv"): "test_case,test_step\n",
         os.path.join("modules", "modules.csv"): "module_name,module_step,param_1,param_2,param_3\n",
@@ -208,7 +226,6 @@ def _scaffold_project(project_path: str) -> None:
 
 
 def _copy_template(project_path: str, template: str) -> bool:
-    """Copy a sample template into the project. Returns True on success."""
     template_path = _samples_dir() / template
     if not os.path.exists(template_path):
         available = available_templates()
@@ -235,14 +252,7 @@ def _copy_template(project_path: str, template: str) -> bool:
 
 
 def _resolve_template(args, pick_template: bool) -> tuple[str | None, bool]:
-    """Resolve the template name (or ``None`` for a blank project) before any
-    directory is created.
-
-    Returns ``(template, cancelled)``: ``cancelled`` is True when the user backed
-    out of the interactive picker, so the caller creates nothing. Raises
-    ``ValueError`` for an unknown ``--template`` — again before anything is
-    written to disk.
-    """
+    """Resolve ``(template, cancelled)`` before touching disk; raises ``ValueError`` on unknown ``--template``."""
     template = args.template
     if not template and pick_template and sys.stdin.isatty():
         picked = _pick_template()
@@ -257,7 +267,6 @@ def _resolve_template(args, pick_template: bool) -> tuple[str | None, bool]:
 
 
 def _init_git_repo(project_path: str, enabled: bool) -> None:
-    """Best-effort ``git init`` inside the new project when requested."""
     if not enabled:
         return
     try:
@@ -273,44 +282,9 @@ def _init_git_repo(project_path: str, enabled: bool) -> None:
 
 def create_project(args, *, show_next_steps: bool = True,
                    pick_template: bool = True):
-    """
-    Creates a new project structure for the Optics Framework.
+    """Create a new Optics project from a template or blank scaffold, resolving template choice before touching disk.
 
-    When no ``template`` was passed, stdin is a TTY and ``pick_template`` is
-    True, an interactive picker built from ``samples/metadata.json`` offers the
-    available samples plus a blank start. The template is resolved before any
-    directory is touched, so backing out of the picker leaves no empty project
-    folder behind.
-
-    Parameters
-    ----------
-    args : argparse.Namespace
-        The command-line arguments containing:
-        - name (str): The name of the project (required).
-        - path (str, optional): The directory where the project should be created.
-        - force (bool, optional): If True, overrides an existing project directory.
-        - template (str, optional): Name of a template to copy from `optics_framework/samples/`.
-        - git_init (bool, optional): If True, initializes a Git repository in the project.
-    show_next_steps : bool, keyword-only
-        Print the "Next steps" guidance block at the end. Callers that print
-        their own next steps afterwards (e.g. ``quickstart``) pass False to
-        avoid duplicate — and for blank projects contradictory — advice.
-    pick_template : bool, keyword-only
-        Allow the interactive template picker to run when no template was
-        given. Embedded callers (e.g. ``quickstart``, which asks its own
-        template question first) pass False so ``template=None`` deterministically
-        means "blank project" instead of re-prompting whenever stdin happens
-        to be a TTY.
-
-    Returns
-    -------
-    None
-
-    Raises
-    ------
-    ValueError
-        If the project directory already exists without ``force``, or the
-        requested template is unknown. Neither case creates anything.
+    Pass ``pick_template=False`` / ``show_next_steps=False`` from embedded wizards (e.g. ``quickstart``) that handle those themselves.
     """
     project_name = args.name
     base_path = args.path if args.path else os.getcwd()
@@ -332,9 +306,6 @@ def create_project(args, *, show_next_steps: bool = True,
     _init_git_repo(project_path, args.git_init)
 
     print(f"\nProject ready at: {project_path}")
-    # `configured=True` when a template was copied (a ready-to-tune config.yaml
-    # exists); the scaffolded blank project still has the commented starter so
-    # the user has work to do before running.
     if show_next_steps:
         print_next_steps(project_path, configured=bool(template))
         if not template:

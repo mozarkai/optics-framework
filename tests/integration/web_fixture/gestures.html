@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gestures</title>
+  <style>
+    li { width: 200px; margin: 6px 0; padding: 10px; border: 1px solid #555; list-style: none; user-select: none; }
+    img { vertical-align: middle; margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Gestures</h1>
+  <button>Hold to edit</button>
+  <button id="open">Open help on hold</button>
+  <ul id="tasks">
+    <li draggable="true">Write tests</li>
+    <li draggable="true">Review code</li>
+    <li draggable="true">Ship it<img src="grip.png" alt="" draggable="false"></li>
+  </ul>
+  <p id="held"></p>
+  <p id="released"></p>
+  <p id="order"></p>
+  <script>
+    // Only a press held for 600 ms counts: a click releases long before.
+    let timer;
+    document.addEventListener("pointerdown", (event) => {
+      const pressed = event.target.closest("button, li");
+      if (pressed) timer = setTimeout(() => { document.getElementById("held").textContent = "Held: " + pressed.textContent; }, 600);
+    });
+    for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => clearTimeout(timer));
+
+    // A press that opens a tab: the release still belongs to this page.
+    let opening = false;
+    document.getElementById("open").addEventListener("pointerdown", () => { opening = true; window.open("help.html"); });
+    document.addEventListener("pointerup", () => {
+      if (opening) document.getElementById("released").textContent = "Released after opening help";
+      opening = false;
+    });
+
+    // An HTML5 sortable list: a task dropped on another moves before it.
+    const tasks = document.getElementById("tasks");
+    const showOrder = () => {
+      document.getElementById("order").textContent = "Order: " + [...tasks.children].map((task) => task.textContent).join(", ");
+    };
+    let dragged = null;
+    tasks.addEventListener("dragstart", (event) => {
+      dragged = event.target.closest("li");
+      event.dataTransfer.setData("text/plain", dragged.textContent);
+    });
+    tasks.addEventListener("dragover", (event) => event.preventDefault());
+    tasks.addEventListener("drop", (event) => {
+      event.preventDefault();
+      const onto = event.target.closest("li");
+      if (dragged && onto && onto !== dragged) onto.before(dragged);
+      showOrder();
+    });
+    showOrder();
+  </script>
+</body>
+</html>

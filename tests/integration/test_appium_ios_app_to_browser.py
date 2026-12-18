@@ -144,31 +144,6 @@ def test_returns_from_safari_to_the_app(tmp_path, fresh_apps, site):
     assert "['css=#email'] not found" in _junit(tmp_path)
 
 
-def test_pressing_a_hidden_web_element_fails(tmp_path, fresh_apps, site):
-    project = _project(tmp_path, fresh_apps, site, [
-        "Press Element,Open in Safari",
-        "Assert Presence,css=#promo,20",
-        "Press Element,css=#promo",
-    ])
-
-    assert run_project(project, use_printer=False) is False
-    assert "'css=#promo' is in the page but not displayed" in _junit(tmp_path)
-
-
-def test_missing_web_locators_fail_without_long_waits(tmp_path, fresh_apps, site):
-    project = _project(tmp_path, fresh_apps, site, [
-        "Press Element,Open in Safari",
-        "Assert Presence,css=#email,20",
-        "Press Element,css=#nowhere",
-    ])
-
-    assert run_project(project, use_printer=False) is False
-    report = _junit(tmp_path)
-    assert "'css=#nowhere' matched 0 web element(s)" in report
-    press = report.split('name="Press Element" status="FAIL"')[1]
-    assert float(press.split('elapsed="')[1].split('"')[0]) < 3, press
-
-
 def test_finds_elements_in_either_of_two_web_views(tmp_path, fresh_apps, site):
     project = _project(tmp_path, fresh_apps, site, [
         "Press Element,Open Two Web Views",

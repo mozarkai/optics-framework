@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+  <h1>Checkout</h1>
+  <promo-card id="summer" title="Summer sale"></promo-card>
+  <promo-card id="winter" title="Winter sale"></promo-card>
+  <checkout-panel></checkout-panel>
+  <p id="status">Not paid</p>
+  <name-field id="first" label="First name"></name-field>
+  <name-field id="last" label="Last name"></name-field>
+  <slotted-note>Summary</slotted-note>
+  <clip-box style="display: block; overflow: hidden; height: 30px"></clip-box>
+  <slot-box><button>Slotted</button></slot-box>
+  <save-bar></save-bar>
+  <form id="draft"><button type="button" data-testid="save">Save</button></form>
+  <div class="tip">Heads up</div>
+  <div>Heads up</div>
+  <input name="/template/" aria-label="Odd name">
+  <script>
+    customElements.define("name-field", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML =
+          `<label for="field">${this.getAttribute("label")}</label> <input id="field">`;
+      }
+    });
+    customElements.define("slotted-note", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = "<slot></slot><h3>Details</h3>";
+      }
+    });
+    customElements.define("clip-box", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<div style="height: 60px"></div><button>Clipped</button>';
+      }
+    });
+    customElements.define("slot-box", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML =
+          '<div style="overflow: hidden; height: 30px"><div style="height: 60px"></div><slot></slot></div>';
+      }
+    });
+    customElements.define("save-bar", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<button data-testid="save"><span>Save draft</span></button>';
+      }
+    });
+    document.querySelector(".tip").attachShadow({ mode: "open" }).innerHTML = "<slot></slot>";
+    document.querySelector("#draft button").onclick = () => {
+      document.getElementById("status").textContent = "Draft saved";
+    };
+    customElements.define("promo-card", class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = `<h2>${this.getAttribute("title")}</h2><button class="apply">Apply</button>`;
+        root.querySelector("button").onclick = () => {
+          document.getElementById("status").textContent = `${this.getAttribute("title")} applied`;
+        };
+      }
+    });
+    customElements.define("pay-button", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<button data-testid="pay">Pay now</button>';
+      }
+    });
+    customElements.define("checkout-panel", class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = '<input placeholder="Coupon code"><pay-button></pay-button>';
+        root.querySelector("pay-button").addEventListener("click", () => {
+          const coupon = root.querySelector("input").value;
+          document.getElementById("status").textContent = `Paid with ${coupon}`;
+        });
+      }
+    });
+  </script>
+</body>
+</html>
