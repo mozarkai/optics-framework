@@ -97,6 +97,10 @@ jobs:
           done
           pytest -c pytest.toml --no-cov -q -n auto --dist worksteal "${ignore_args[@]}"
           pytest -c pytest.toml --no-cov -q "${serial_tests[@]}"
+      - name: Run the Windows shared-socket acceptance test
+        if: runner.os == 'Windows'
+        shell: bash
+        run: pytest -c pytest.toml --no-cov -vv tests/integration/test_serve_workers_accept.py
 
   # Wheel build, bare-image smoke installs (no libxcb/libGL), and Electron journey
   # clubbed onto one worker to avoid 4 separate runner allocations and artifact hops.

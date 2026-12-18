@@ -19,13 +19,6 @@ CONSOLE_FORMAT = "%(levelname)s | %(asctime)s | pid=%(process)d | %(name)s:%(fun
 
 APP_STRING = "optics_framework.common.expose_api:app"
 
-# uvicorn's Windows workers share one socket, and one of them can wait in accept() until another client connects.
-WINDOWS_WORKERS_WARNING = (
-    "optics serve --workers %d on Windows: a worker can wait until another client connects, and a request on a "
-    "session's kept-alive connection to it gets no reply meanwhile. On Windows, run one worker per port behind a "
-    "proxy instead: https://github.com/mozarkai/optics-framework/issues/2013"
-)
-
 
 def _apply_optics_logging_to_uvicorn() -> None:
     """Copy Optics console handlers to uvicorn and root loggers."""
@@ -98,8 +91,6 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
 
     options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config}
     if workers > 1:
-        if sys.platform == "win32":
-            internal_logger.warning(WINDOWS_WORKERS_WARNING, workers)
         _serve_workers(options, workers)
         return
     _serve_one_process(options)
@@ -136,11 +127,22 @@ def _serve_workers(options: dict, workers: int) -> None:
     _, timeout_s = _read_server_ops()  # a bad value stops the server before any worker starts
     config = uvicorn.Config(APP_STRING, workers=workers, **options)
     with server_metrics.shared_by_workers() as metrics_dir:
-        target = functools.partial(serve_worker.serve, config, timeout_s)
+        accept_mutex = None
+        if sys.platform == "win32":
+            from optics_framework.helper.serve_accept import AcceptMutex
+
+            accept_mutex = AcceptMutex.create()
         try:
+            if accept_mutex is None:
+                target = functools.partial(serve_worker.serve, config, timeout_s)
+            else:
+                target = functools.partial(serve_worker.serve, config, timeout_s, accept_mutex_name=accept_mutex.name)
             _Workers(config, target, [config.bind_socket()], metrics_dir).run()
         except KeyboardInterrupt:
             pass
+        finally:
+            if accept_mutex is not None:
+                accept_mutex.close()
 
 
 class _Workers(Multiprocess):
