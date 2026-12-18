@@ -1637,6 +1637,67 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
 
 
+def test_robot_reads_all_logs_or_just_the_last_five(tmp_path):
+    pytest.importorskip("robot")
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    suite = tmp_path / "logs.robot"
+    suite.write_text("""*** Settings ***
+Library    optics_framework.optics.Optics
+Suite Setup    Setup From File    config.yaml
+Suite Teardown    Close And Terminate App
+
+*** Test Cases ***
+Inspect checkout
+    Launch App    ${PAGE}
+    Execute Script    for (let i = 0; i < 6; i++) console.log('checkout-row-' + i)
+    ${all}=    Get Logs    contains=checkout-row-
+    ${last}=    Get Logs    contains=checkout-row-    max_lines=5
+    Length Should Be    ${all}    6
+    Length Should Be    ${last}    5
+    Should Be Equal    ${last}    ${all}[1:]
+""", encoding="utf-8")
+    page = (FIXTURE / "console.html").as_uri()
+    ran = subprocess.run([sys.executable, "-m", "robot", "--variable", f"PAGE:{page}", str(suite)],
+                         capture_output=True, text=True, timeout=180, cwd=tmp_path)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+def test_live_replay_preserves_incremental_log_reads(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        steps = (
+            f"Launch App {(FIXTURE / 'console.html').as_uri()}",
+            """Execute Script "() => console.error('cursor-probe-old')" """,
+            "Get Logs contains=cursor-probe",
+            """Evaluate '${incremental}' "'yes'" """,
+            "Get Logs error ${incremental} contains=private-filter",
+            """Execute Script "() => console.error('cursor-probe-new')" """,
+            "Get Logs error since_last_call=true contains=cursor-probe store_as=errors",
+            """Evaluate '${only_new}' "'cursor-probe-new' in errors and 'cursor-probe-old' not in errors" """,
+            "Assert Equality ${only_new} True",
+            "Get Logs contains=cursor-probe store_as=all_logs",
+            """Evaluate '${both}' "'cursor-probe-old' in all_logs and 'cursor-probe-new' in all_logs" """,
+            "Assert Equality ${both} True",
+        )
+        ran = [live.run_keyword(step) for step in steps]
+        saved = live.save("Checkout", "Inspect")
+    finally:
+        live.teardown()
+
+    assert [result.status for result in ran] == [ActionStatus.PASS] * len(steps), ran
+    assert run_project(str(tmp_path), use_printer=False) is True
+    with open(saved.modules_path, encoding="utf-8", newline="") as modules:
+        reads = [row for row in csv.reader(modules) if row[1] == "Get Logs"]
+    assert [result.recorded for result in ran if result.keyword == "get_logs"] == [False, True, True, True]
+    assert len(reads) == 3
+    assert "private-filter" not in ",".join(reads[0])
+    assert "store_as=errors" in reads[1]
+    assert "store_as=all_logs" in reads[2]
+
+
 # A one-time code is shorter than the log masking masks, so only the recording and the export keep it out.
 def test_optics_live_saves_and_exports_a_marked_prompt_answer_only_as_a_secret(tmp_path):
     from optics_framework.helper.live import ActionStatus, LiveController
@@ -1819,8 +1880,16 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
         try:
             await client.call_tool("check", {"present": ["Console ready"]})
             await client.call_tool("type_text", {"target": "css=#password", "text": "hunter-two-secret"})
+            await client.call_tool("run_keyword", {
+                "keyword": "get_logs", "params": {"since_last_call": "true", "contains": "private-filter"},
+            })
             await client.call_tool("tap", {"target": "Sign in"})
-            signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
+            signing_in = await client.call_tool("run_keyword", {
+                "keyword": "get_logs", "params": {"contains": "signing in", "since_last_call": "false"},
+            })
+            recent = await client.call_tool("run_keyword", {
+                "keyword": "get_logs", "params": {"since_last_call": "true", "store_as": "recent"},
+            })
             await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"level": "error", "store_as": "errors"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
             steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
@@ -1830,7 +1899,13 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     rows = steps["modules_csv"].splitlines()[1:]
     recorded = [row.split(",")[1] for row in rows]
     get_logs_rows = [row for row in rows if ",Get Logs," in row]
-    assert [("store_as=errors" in row) for row in get_logs_rows] == [True], get_logs_rows
+    assert len(get_logs_rows) == 3, get_logs_rows
+    assert "since_last_call=true" in get_logs_rows[0]
+    assert "private-filter" not in steps["modules_csv"]
+    assert "store_as=recent" in get_logs_rows[1]
+    assert "store_as=errors" in get_logs_rows[2]
+    assert "signing in with ****" in recent.content[0].text
+    assert "checkout failed" not in recent.content[0].text
     assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text

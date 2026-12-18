@@ -734,7 +734,15 @@ class Chrome(DriverInterface):
             return
         if tab.armed:
             self._rpc("dialog.disarm", {"tabId": tab_id})
+        # The extension drops the tab's queue on disown. A later snapshot still needs those lines.
+        try:
+            pending = self._rpc("page.logs", {"tabId": tab_id, "sinceSeq": tab.log_seq}, timeout_ms=_CLOSE_TIMEOUT_MS)
+        except OpticsError as exc:
+            internal_logger.debug("[Chrome] Could not collect logs before releasing tab %s: %s", tab_id, exc.code)
+            pending = None
         self._rpc("tabs.disown", {"tabId": tab_id})
+        if pending:
+            self._keep_logs(tab, pending)
 
     def _let_go_of(self, tab_id: int, tab: _Tab) -> bool:
         """Close or hand back one tab; False when the browser profile is gone, so no other tab is left to close."""
@@ -1033,13 +1041,15 @@ class Chrome(DriverInterface):
         # Every line is from a tab this session drives; a remote caller never gets this driver (_LOCAL_ONLY_DRIVER_ERRORS).
         tab = self._tabs.get(self._tab_id) if self._tab_id is not None else None
         if tab is not None:
-            res = self._rpc("page.logs", {"sinceSeq": tab.log_seq})
-            self._logs.add(
-                log_record(str(r.get("source") or "console"), str(r.get("level") or "info"), str(r.get("message") or ""), r.get("ts"))
-                for r in res.get("entries") or ()
-            )
-            tab.log_seq = int(res.get("nextSeq", tab.log_seq))
+            self._keep_logs(tab, self._rpc("page.logs", {"sinceSeq": tab.log_seq}))
         return self._logs.read(since_last_call=since_last_call)
+
+    def _keep_logs(self, tab: _Tab, res: dict[str, Any]) -> None:
+        self._logs.add(
+            log_record(str(r.get("source") or "console"), str(r.get("level") or "info"), str(r.get("message") or ""), r.get("ts"))
+            for r in res.get("entries") or ()
+        )
+        tab.log_seq = int(res.get("nextSeq", tab.log_seq))
 
     def popup_screen(self, source: str | None) -> PopupScreen:
         if self._tab_id is None:

@@ -2594,7 +2594,7 @@ class Appium(DriverInterface):
         app = self._own_app() if kind == "logcat" else None
         if not app:
             return records
-        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, own_only)
+        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, self._logs, own_only)
 
     def unscoped_logs(self) -> Optional[str]:
         platform = self._active_platform()
