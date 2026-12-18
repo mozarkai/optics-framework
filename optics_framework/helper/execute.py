@@ -16,6 +16,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names, keyword_shapes
+from optics_framework.common.adb_devices import parse_adb_devices
 from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
@@ -595,17 +596,7 @@ def _adb_device_count() -> int | None:
             timeout=_PREFLIGHT_ADB_TIMEOUT_S, check=False, shell=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    in_list = False
-    count = 0
-    for line in result.stdout.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("List of devices attached"):
-            in_list = True
-            continue
-        parts = stripped.split() if in_list and stripped else []
-        if len(parts) >= 2 and parts[1] == "device":
-            count += 1
-    return count if in_list else 0
+    return len(parse_adb_devices(result.stdout) or [])
 
 
 class StartProblem(BaseModel):

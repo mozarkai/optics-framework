@@ -10,7 +10,6 @@ import shlex
 import shutil
 import logging
 import tempfile
-import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
 import inspect
 from contextlib import contextmanager
 from functools import partial
@@ -1223,54 +1222,17 @@ class LiveController:
         caps = self._enabled_driver_caps() or {}
         return str(caps.get("platformName", "")).lower() == "android"
 
-    @staticmethod
-    def list_android_devices() -> List[str]:
-        """Connected Android device serials via ``adb devices`` (best effort, never raises)."""
-        try:
-            output = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, tool from PATH
-                ["adb", "devices"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            ).stdout
-        except (FileNotFoundError, subprocess.SubprocessError):
-            return []
-        devices: List[str] = []
-        for line in output.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                devices.append(parts[0])
-        return devices
+    def list_android_devices(self) -> List[str]:
+        """Available Android device serials for the hot-plug monitor."""
+        return [serial for serial, _ in self.list_devices("android")]
 
-    @staticmethod
-    def list_ios_devices() -> List[str]:
-        """Return connected iOS UDIDs via ``idevice_id -l`` (first token per line to ignore ``(USB)``/``(Network)`` suffixes)."""
-        try:
-            output = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, tool from PATH
-                ["idevice_id", "-l"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            ).stdout
-        except (FileNotFoundError, subprocess.SubprocessError):
+    def list_devices(self, platform: str | None = None) -> List[Tuple[str, str]]:
+        """List available mobile devices through the session's driver."""
+        if self.device is not None:
             return []
-        devices: List[str] = []
-        for line in output.splitlines():
-            tokens = line.split()
-            if tokens:
-                devices.append(tokens[0])
-        return devices
-
-    @staticmethod
-    def list_devices() -> List[Tuple[str, str]]:
-        """Return connected Android and iOS devices as ``(udid, platform)`` pairs (best effort)."""
-        devices: List[Tuple[str, str]] = [
-            (serial, "android") for serial in LiveController.list_android_devices()
-        ]
-        devices.extend((udid, "ios") for udid in LiveController.list_ios_devices())
-        return devices
+        driver = self.session.driver
+        active = driver.active_instance if driver is not None else None
+        return active.discover_devices(platform) if active is not None and active.supports("discover_devices") else []
 
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""

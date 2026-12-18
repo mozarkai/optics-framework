@@ -268,3 +268,32 @@ class TestApiOnlyLiveMode:
             assert any("this session uses no-driver." in msg for msg in messages)
         finally:
             ctrl.teardown()
+
+
+@pytest.mark.parametrize("platform", ["Android", "iOS", "Mac"])
+def test_live_picker_lists_connected_phones_only_for_mobile_sessions(tmp_path, monkeypatch, platform):
+    (tmp_path / "config.yaml").write_text(f"""
+driver_sources:
+  - appium:
+      enabled: true
+      capabilities: {{platformName: {platform}, deviceName: Pixel}}
+elements_sources:
+  - appium_find_element: {{enabled: true}}
+""")
+    controller = LiveController(str(tmp_path))
+    listings = {
+        ("adb", "devices"): "banner device\nList of devices attached\none\tdevice\ntwo\toffline\nthree\tunauthorized\n",
+        ("idevice_id", "-l"): "phone (USB)\n",
+    }
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("subprocess.run", lambda command, **kwargs: SimpleNamespace(stdout=listings[tuple(command)]))
+            if platform == "Mac":
+                assert controller.list_devices() == []
+            else:
+                assert controller.list_devices() == [("one", "android"), ("phone", "ios")]
+                assert controller.list_devices("iOS") == [("phone", "ios")]
+                del listings[("idevice_id", "-l")]
+                assert controller.list_android_devices() == ["one"]
+    finally:
+        controller.teardown()

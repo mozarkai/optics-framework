@@ -42,6 +42,7 @@ from optics_framework.common.driver_interface import DriverInterface, StepObserv
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
+from optics_framework.common.adb_devices import parse_adb_devices
 from optics_framework.common import test_context, utils
 from optics_framework.common.utils import (
     DEFAULT_APPIUM_URL,
@@ -2552,6 +2553,34 @@ class Appium(DriverInterface):
         internal_logger.debug(
             f"iOS deep link launched: {deeplink}"
         )
+
+    @staticmethod
+    def _device_listing(command: list[str], *, polling: bool = False) -> str:
+        try:
+            return subprocess.run(  # nosec B603 - fixed local tool arguments from discover_devices
+                command, capture_output=True, text=True, timeout=10, check=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            if polling:
+                raise
+            return ""
+
+    @supported_on(*MOBILE)
+    def discover_devices(self, platform: str | None = None) -> list[tuple[str, str]]:
+        """List connected phones. Android polling must distinguish a failed probe from a disconnect."""
+        platform = platform.casefold() if platform else platform
+        devices: list[tuple[str, str]] = []
+        if platform in (None, self.PLATFORM_ANDROID):
+            listing = self._device_listing(["adb", "devices"], polling=platform == self.PLATFORM_ANDROID)
+            serials = parse_adb_devices(listing)
+            if serials is None and platform == self.PLATFORM_ANDROID:
+                raise ValueError("Missing adb devices header")
+            devices.extend((serial, self.PLATFORM_ANDROID) for serial in serials or [])
+        if platform in (None, self.PLATFORM_IOS):
+            for line in self._device_listing(["idevice_id", "-l"]).splitlines():
+                if tokens := line.split():
+                    devices.append((tokens[0], self.PLATFORM_IOS))
+        return devices
 
     def page_source(self) -> str:
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
