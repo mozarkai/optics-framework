@@ -29,7 +29,10 @@ def exporter():
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     trace.set_tracer_provider(provider)
-    return exporter
+    yield exporter
+    # The provider stays global for the run; shut it down so later tests' spans stop reaching this exporter.
+    provider.shutdown()
+    exporter.clear()
 
 
 @pytest.fixture
