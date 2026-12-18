@@ -1,9 +1,11 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import asyncio
+
 import pytest
 
 from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.events import EventStatus
+from optics_framework.common.events import EntityType, EventManager, EventStatus, EventSubscriber
 from optics_framework.common.execution import BatchExecutor
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.models import ModuleData
@@ -81,6 +83,46 @@ class TestRunAll:
         assert event.status == FAIL
         assert "case feed stopped" in event.message
         assert "${card} passed on '//v1'" in event.extra["locator_health"]
+
+    def test_an_interrupt_during_event_dispatch_still_delivers_locator_health(self, driverless_session):
+        class InterruptOnSecondCase(EventSubscriber):
+            def __init__(self):
+                self.events = []
+
+            async def on_event(self, event):
+                self.events.append(event)
+                if event.entity_type == EntityType.TEST_CASE and event.name == "Second" and event.status == RUNNING:
+                    # Simulate SIGINT landing inside asyncio's event processor: asyncio.run cancels BatchExecutor.
+                    raise KeyboardInterrupt
+
+        def press_element(element):
+            if element == "//v0":
+                raise OpticsError(Code.E0201, message="miss")
+            keyword_outcome.looked(object(), True)
+
+        session = driverless_session(cards(2))
+        session.modules = ModuleData(modules={"M": [("Press Element", ["${card}"])], "Hold": [("Wait", [])]})
+        session.test_cases = build_linked_list({"First": ["M"], "Second": ["Hold"]}, session.modules)
+        events = EventManager()
+        subscriber = InterruptOnSecondCase()
+        events.subscribe("pool", subscriber)
+        runner = _TestRunner(session, {"press_element": press_element, "wait": lambda: None},
+                             NullResultPrinter(), events, popup_run=PopupRun(), heals=HealRecord())
+        executor = BatchExecutor(session.test_cases, events)
+
+        async def run():
+            events.start()
+            try:
+                await executor.execute(session, runner)
+            finally:
+                events.shutdown()
+
+        coro = run()
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(coro)
+        execution, = [event for event in subscriber.events if event.entity_type == EntityType.EXECUTION]
+        assert (execution.status, execution.code) == (ERROR, Code.E0706.value)
+        assert "${card} passed on '//v1'" in execution.extra["locator_health"]
 
     async def test_every_locator_of_an_element_not_found(self):
         press = Locators(Code.X0201)

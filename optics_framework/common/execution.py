@@ -85,7 +85,7 @@ class BatchExecutor(Executor):
                 failed = not all_passed
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
                 message = "All test cases completed" if all_passed else "Some test cases failed"
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
             event = _execution_event(session.session_id, EventStatus.ERROR, "Execution interrupted")
             event.code = Code.E0706.value
             await self._publish_result(runner, event)
@@ -368,6 +368,9 @@ class ExecutionEngine:
         loop = asyncio.get_event_loop()
         deadline = loop.time() + self._event_drain_timeout_s
         while event_manager.event_queue.qsize() > 0:
+            if not event_manager.processor_active():
+                await event_manager.drain()
+                break
             if loop.time() >= deadline:
                 internal_logger.warning(
                     "Event drain timed out after %.2fs; proceeding with shutdown. "
