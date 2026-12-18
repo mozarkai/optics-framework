@@ -498,6 +498,23 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
         assert webkit_reason in failed_press.attrib["message"]
 
 
+def test_failed_step_elements_mask_a_secret_learned_in_teardown(tmp_path):
+    page = tmp_path / "approval.html"
+    page.write_text('<button id="approval">ApprovalCode71</button>')
+    project = _project(tmp_path, ["Assert Presence,css=#missing-ApprovalCode71,0"], launch_url=page.as_uri())
+    modules = tmp_path / "modules" / "modules.csv"
+    modules.write_text(modules.read_text().replace(
+        "Close Store,Close And Terminate App",
+        "Close Store,Get Text,css=#approval,store_as=api_token\nClose Store,Close And Terminate App",
+    ))
+
+    assert run_project(project, use_printer=False) is False
+    failure, = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text(encoding="utf-8"))
+    assert "css=#missing-****" in failure["step"]
+    assert any(element["label"] == "****" for element in failure["elements"])
+    assert "ApprovalCode71" not in str(failure)
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
     project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
