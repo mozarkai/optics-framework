@@ -537,6 +537,10 @@ def _step_rows(folder: str) -> list[Check]:
             results = asyncio.run(DryRunRunner(args).execute())
         except OpticsError as exc:
             return [Check(_PROJECT_STEPS, "fail", exc.message, see_why)]
+        except UnicodeDecodeError:
+            # The decoder's position counts from the chunk it was reading, not from the start of the file.
+            return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot read a project file that is not UTF-8",
+                          see_why)]
         except SystemExit:
             return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot start this project", see_why)]
         finally:
