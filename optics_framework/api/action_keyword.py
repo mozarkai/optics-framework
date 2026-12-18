@@ -318,6 +318,7 @@ class ActionKeyword:
         self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
+        self._capture_policy = getattr(session_config, "capture_policy", "always")
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
         self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
@@ -575,7 +576,12 @@ class ActionKeyword:
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
-        return self._popup_step(func_name, element, attempt)
+        try:
+            return self._popup_step(func_name, element, attempt)
+        except Exception as error:
+            if not (fallback.more_to_try() and fallback.advances(error)):
+                self._capture_keyword_failure(func_name)
+            raise
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
@@ -584,8 +590,12 @@ class ActionKeyword:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
         while True:
-            screenshot_np = self._capture_screenshot_safe()
-            self._save_look(screenshot_np, func_name, area, is_aoi_used)
+            # In on_failure mode the locator/vision strategy captures only if it
+            # needs a frame; a successful DOM lookup incurs no extra screenshot.
+            needs_heal_seed = self.ai_self_heal_enabled and bool(getattr(self._llm, "instances", None))
+            screenshot_np = self._capture_screenshot_safe() if self._capture_policy != "on_failure" or needs_heal_seed else None
+            if self._capture_policy != "on_failure":
+                self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
@@ -645,7 +655,9 @@ class ActionKeyword:
                 if e.code != Code.E0409:
                     raise
 
-    def _assert_step(self, func_name: str, element: Any, look: Callable[[], Any], begin: bool = True) -> Any:
+    def _assert_step(
+        self, func_name: str, element: Any, look: Callable[[], Any], begin: bool = True, capture_failure: bool = True,
+    ) -> Any:
         """An assertion's ``look`` as one popup-guarded step. A look changes nothing, so a miss asks about a popup and
         looks again, with its full timeout, once a rule has dismissed one. While the look waits, the rules are tried
         every ``POPUP_WAIT_CHECK_S`` too, so a popup that comes up costs seconds, not the timeout."""
@@ -658,7 +670,20 @@ class ActionKeyword:
                     self._popup_before_self_heal()
                 raise
 
-        return self._popup_step(func_name, element, attempt, begin=begin)
+        try:
+            return self._popup_step(func_name, element, attempt, begin=begin)
+        except (OpticsError, AssertionError) as error:
+            if capture_failure and not (fallback.more_to_try() and fallback.advances(error)):
+                self._capture_keyword_failure(func_name)
+            raise
+
+    def _capture_keyword_failure(self, func_name: str) -> None:
+        if self._capture_policy != "on_failure" or self.capture_output_dir is None:
+            return
+        try:
+            self._save_screenshot_if_available(self._capture_screenshot_safe(), f"{func_name}_failure")
+        except Exception as error:
+            internal_logger.warning("Could not save keyword failure screenshot: %s", error)
 
     def _act_on(
         self, result: Any, act: Callable[[Any], Any], element: Any, func_name: str, allow_covered: bool
@@ -712,7 +737,12 @@ class ActionKeyword:
                 locate_error = e
                 break
             result_count += 1
-            _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+            # Vision/OCR may provide its own annotated frame, which remains useful
+            # evidence even when ordinary successful DOM lookups are not saved.
+            if self._capture_policy == "always" or (
+                self._capture_policy == "on_failure" and getattr(result, "annotated_frame", None) is not None
+            ):
+                _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
                 act_ran = act_ran or not isinstance(error, NotActed)
@@ -724,6 +754,17 @@ class ActionKeyword:
             # appending after a bare `return` would be unreachable).
             self._record_successful_step(func_name, element, intent_args, value)
             return ret
+        return self._finish_failed_lookup(
+            element, func_name, intent_args, screenshot_np, value, heal,
+            locate_error, result_count, act_ran, last_exception, unsupported,
+        )
+
+    def _finish_failed_lookup(
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
+        heal: bool, locate_error: OpticsError | None, result_count: int, act_ran: bool,
+        last_exception: Exception | None, unsupported: bool,
+    ) -> Any:
+        """Handle the exhausted locator ladder without making its success loop complex."""
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
         if result_count == 0:
@@ -1498,7 +1539,12 @@ class ActionKeyword:
 
                 self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
 
-        self._popup_step("drag_element", element, attempt)
+        try:
+            self._popup_step("drag_element", element, attempt)
+        except Exception as error:
+            if not (fallback.more_to_try() and fallback.advances(error)):
+                self._capture_keyword_failure("drag_element")
+            raise
 
     # Text input actions
     def enter_text(self, element: str, text: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",

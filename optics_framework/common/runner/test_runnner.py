@@ -178,7 +178,7 @@ class Runner:
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
         """Where a failure's captures go, or None when captures are off or the driver is closed."""
-        output_dir = self.config.capture_dir
+        output_dir = self.config.evidence_dir
         if not output_dir or not self._screen_readable(screen):
             return None
         return output_dir
@@ -235,7 +235,8 @@ class Runner:
             try:
                 with self.session.idle.busy(identifier):
                     strategy_manager = self._strategy_manager(screen)
-                    self._save_screenshot(strategy_manager, label, output_dir, time_stamp)
+                    if self.config.capture_dir is not None:
+                        self._save_screenshot(strategy_manager, label, output_dir, time_stamp)
                     if not strategy_manager.pagesource_strategies:
                         continue
                     page_source, _ = strategy_manager.capture_pagesource()
@@ -766,7 +767,7 @@ class TestRunner(Runner):
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
-        output_dir = self.config.capture_dir
+        output_dir = self.config.evidence_dir
         if not self._failed_steps_elements or output_dir is None:
             return
         try:
@@ -802,7 +803,7 @@ class TestRunner(Runner):
 
     def _read_final_screen(self, identifier: str | None, strategy: StrategyManager, check: bool) -> tuple[str, str | None]:
         """Read one device's final screen for the configured checks and optional captures."""
-        output_dir = self.session.config.capture_dir
+        output_dir = self.session.config.evidence_dir
         name = "_".join(filter(None, ("end_of_run", identifier)))
         time_stamp = utils.capture_time_stamp()
         if not check:
@@ -816,7 +817,7 @@ class TestRunner(Runner):
             saved_frame = True
             self._save_frame(frame, name, output_dir, time_stamp)
 
-        screen = strategy.read_screen_text(on_frame=save_frame if output_dir is not None else None)
+        screen = strategy.read_screen_text(on_frame=save_frame if self.session.config.capture_dir is not None else None)
         if output_dir is not None:
             self._save_read_artifacts(identifier, strategy, screen, saved_frame, name, output_dir, time_stamp)
         return screen.text, screen.timestamp or time_stamp
@@ -827,7 +828,7 @@ class TestRunner(Runner):
     ) -> None:
         if screen.page_source:
             self._write_page_source(identifier, screen.page_source, screen.timestamp or time_stamp, name, output_dir, time_stamp)
-        if not saved_frame and strategy.screenshot_strategies:
+        if self.session.config.capture_dir is not None and not saved_frame and strategy.screenshot_strategies:
             self._save_screenshot(strategy, name, output_dir, time_stamp)
 
     @staticmethod
@@ -842,7 +843,7 @@ class TestRunner(Runner):
     def _save_end_of_run_captures(
         self, identifier: str | None, strategy: StrategyManager, name: str, output_dir: str, time_stamp: str,
     ) -> None:
-        if strategy.screenshot_strategies:
+        if self.session.config.capture_dir is not None and strategy.screenshot_strategies:
             self._save_screenshot(strategy, name, output_dir, time_stamp)
         if not strategy.pagesource_strategies:
             return

@@ -55,12 +55,13 @@ class Verifier:
         self.text_detection: Optional[InstanceFallback] = builder.get_text_detection()
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
-            annotate_assertions=builder.session_config.save_captures,
+            annotate_assertions=(builder.session_config.save_captures and getattr(builder.session_config, "capture_policy", "always") == "always"),
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
         self.session = builder.session
-        self._popup_step: Callable[..., Any] = lambda keyword, element, look, begin=True: look()
+        self._popup_step: Callable[..., Any] = lambda keyword, element, look, **options: look()
+        self._capture_assertion_failure: Callable[[str], None] = lambda keyword: None
 
     def validate_element(
         self,
@@ -102,7 +103,12 @@ class Verifier:
         """
         state = element_state.strip().lower()
         if state in ("visible", "invisible"):
-            self._check_visibility(element, state, timeout)
+            try:
+                self._check_visibility(element, state, timeout)
+            except OpticsError as error:
+                if state == "invisible" or not (fallback.more_to_try() and fallback.advances(error)):
+                    self._capture_assertion_failure("is_element")
+                raise
         elif state in self._ELEMENT_STATES:
             self._popup_step("is_element", element, lambda: self._check_state(element, state))
         else:
@@ -121,7 +127,7 @@ class Verifier:
             with utils.absence_check() if absent else nullcontext():
                 return self._assert_common(element, seconds, "any", None, method_name="assert_presence")
         try:
-            return self._popup_step("is_element", element, look, begin=begin)
+            return self._popup_step("is_element", element, look, begin=begin, capture_failure=False)
         except OpticsError as e:
             if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
@@ -140,7 +146,9 @@ class Verifier:
         # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
         try:
             with keyword_outcome.aside():
-                found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
+                found = self._popup_step(
+                    "is_element", element, lambda: self._wait_gone(locators, seconds), capture_failure=False,
+                )
         except OpticsError:
             if len(locators) > 1:
                 fallback.stop_advancing()
@@ -322,10 +330,20 @@ class Verifier:
 
     def _soft_assert(self, keyword: str, elements: str, timeout: str, rule: str, event_name: Optional[str], fail: bool | str) -> bool:
         seconds, checked = int(timeout), checked_rule(rule)
+        hard = str(fail).strip().lower() != "false"
         try:
-            return self._popup_step(keyword, elements, lambda: self._assert_common(elements, seconds, checked, event_name, method_name=keyword))
+            return self._popup_step(
+                keyword, elements,
+                lambda: self._assert_common(elements, seconds, checked, event_name, method_name=keyword),
+                capture_failure=hard,
+            )
         except OpticsError as e:
-            if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
+            if hard:
+                raise
+            if fallback.more_to_try() and fallback.advances(e):
+                raise
+            if not _is_miss(e):
+                self._capture_assertion_failure(keyword)
                 raise
             keyword_outcome.clear_found()
             internal_logger.info(f"{keyword}: {e.summary}")
@@ -408,10 +426,13 @@ class Verifier:
         try:
             seconds, rule = int(timeout), checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, method_name="assert_presence"))
+                elements, seconds, rule, event_name, method_name="assert_presence"), capture_failure=False)
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS:
+                self._capture_assertion_failure("validate_screen")
+                raise
+            if fallback.advances(e) and fallback.more_to_try():
                 raise
             keyword_outcome.clear_found()
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
