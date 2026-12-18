@@ -731,14 +731,22 @@ class ActionKeyword:
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
         if result_count == 0:
-            if func_name == "press_element" and self._press_alert_button(element):
-                return None
-            self._popup_before_self_heal()
-            if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
-                return None
-            raise _not_located(element, locate_error)
+            return self._nothing_located(element, func_name, intent_args, screenshot_np, value, heal, locate_error)
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
         return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
+
+    def _nothing_located(
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
+        heal: bool, locate_error: Optional[OpticsError],
+    ) -> None:
+        """No strategy found ``element``. A press may name a button of an iOS system alert, which no lookup sees; after
+        that a popup check and self-heal get their turn, and the step fails when none of them does it."""
+        if func_name == "press_element" and self._press_alert_button(element):
+            return
+        self._popup_before_self_heal()
+        if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            return
+        raise _not_located(element, locate_error)
 
     def _heal_after_popup_check(
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
@@ -824,7 +832,7 @@ class ActionKeyword:
             return False
         try:
             alert = self.driver.read_alert()
-        except Exception as e:  # noqa: BLE001 - a driver with no alerts, or none open, is the common case
+        except Exception as e:  # noqa: BLE001 - most screens have no alert open
             internal_logger.debug(f"No system alert to press '{element}' on: {e}")
             return False
         wanted = _alert_label(element)
