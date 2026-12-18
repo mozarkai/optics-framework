@@ -64,7 +64,14 @@ driver_sources:
   - appium:
       enabled: true
       url: http://127.0.0.1:4723
-      capabilities: {platformName: Android, automationName: UiAutomator2, udid: emulator-5554}
+      capabilities:
+        platformName: Android
+        automationName: UiAutomator2
+        udid: emulator-5554
+        appPackage: org.optics.checkout
+        appActivity: .CheckoutActivity
+elements_sources:
+  - appium_find_element: {enabled: true}
 audio_sources:
   - android_playback: {enabled: true}
 speech_to_text:
