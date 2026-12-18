@@ -50,6 +50,7 @@ _MATCHES = 50
 
 _TABS_CLOSE = "tabs.close"
 _BRIDGE_INFO = "bridge.info"
+_PRESS_METHODS = frozenset({"page.click", "cdp.click"})
 _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
@@ -296,6 +297,8 @@ class Chrome(DriverInterface):
         return payload
 
     def _request(self, method: str, params: dict[str, Any] | None, timeout_ms: int) -> Any:
+        gives_back = method in _PRESS_METHODS and self.capabilities.background
+        front = mac_front.front_pid() if gives_back else None
         result = self._client.request(
             method,
             self._payload(params, timeout_ms),
@@ -304,6 +307,10 @@ class Chrome(DriverInterface):
             reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
         )
         self._record_notices(result)
+        if gives_back:
+            # The popup's notice rides the next reply, so a window that opens just after this one returns is not seen in time.
+            # The app that had the front before the press is named: the window under the browser's can be another app's.
+            mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front if front != self._browser_pid else None, owner=self)
         return result
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout_ms: int | None = None) -> Any:
