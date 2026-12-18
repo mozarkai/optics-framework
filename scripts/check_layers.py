@@ -25,7 +25,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("event contract", ("common.events",)),
     ("report", (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
-        "common.keyword_outcome", "common.locator_health", "common.runner.printers", "common.runner.event_stream",
+        "common.keyword_outcome", "common.locator_health", "common.near_miss", "common.runner.printers", "common.runner.event_stream",
         "helper.pool_report",
     )),
     ("drivers", (
