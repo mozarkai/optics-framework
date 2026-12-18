@@ -135,13 +135,14 @@ def test_a_recording_is_refused_unless_it_is_a_short_16_bit_wav_file(boards, nam
 
 
 @pytest.mark.parametrize("sound, refused", [
+    ({"audio_sources": ["android_playback"]}, "android_playback: a remote session cannot record"),
     ({"audio_sources": [{"host_sound": {"capabilities": {"input": "USB Mic"}}}]}, "host_sound: a remote session cannot record"),
     ({"speech_to_text": [{"speech_server": {"url": "http://10.0.0.1/v1/audio/transcriptions"}}]}, "speech_server: a remote session sets only"),
     ({"speech_to_text": [{"speech_server": {"capabilities": {"api_key_env": "HOME"}}}]}, "speech_server: a remote session sets only"),
     ({"devices": {"PH1": {"driver_sources": ["playwright"], "audio_sources": ["host_sound"]}}}, "host_sound: a remote session cannot record"),
     ({"devices": {"PH1": {"driver_sources": ["playwright"], "speech_to_text": [{"faster_whisper": {"url": "http://10.0.0.1"}}]}}},
      "faster_whisper: a remote session sets only"),
-], ids=["host sound", "speech server url", "speech server key from the server's environment", "host sound of a device", "engine url of a device"])
+], ids=["android playback", "host sound", "speech server url", "speech server key from the server's environment", "host sound of a device", "engine url of a device"])
 def test_a_remote_session_cannot_choose_what_the_server_hears_with_or_reads_from(sound, refused):
     with TestClient(expose_api.app) as client:
         started = client.post("/v1/sessions/start", json={"driver_sources": ["playwright"], **sound})

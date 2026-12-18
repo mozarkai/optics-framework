@@ -112,6 +112,7 @@ LLM_ENGINES = EngineCategory(
 AUDIO_ENGINES = EngineCategory(
     name="Audio Engine",
     engines={
+        "Android Playback": EngineBackend(name="Android Playback", extra="android_playback", packages=["grpcio", "protobuf"]),
         "Host Sound": EngineBackend(name="Host Sound", extra="host_sound", packages=["sounddevice"]),
         "Faster Whisper": EngineBackend(name="Faster Whisper", extra="faster_whisper", packages=["faster-whisper"]),
         "Kokoro": EngineBackend(name="Kokoro", extra="kokoro", packages=["kokoro-onnx"]),

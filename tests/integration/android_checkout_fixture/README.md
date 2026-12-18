@@ -51,3 +51,45 @@ Set `capture_responses: true` in the Appium driver's `capabilities`. The session
 Optics arms the foreground target before the action. Run the response-producing action after the browser or WebView appears. Requests made during the WebView's initial load can precede attachment to its DevTools target. Optics uses the same response matcher and JSONPath assertions as Playwright.
 
 For BrowserStack, run the same fixture with a BrowserStack Local tunnel to its HTTP port. Pass `--cloud 'Google Pixel 8'`, `--appium https://hub-cloud.browserstack.com/wd/hub`, `--site` with the fixture's address from the device, and `--tunnel` with the tunnel identifier. Set `BROWSERSTACK_USERNAME` and `BROWSERSTACK_ACCESS_KEY` in the environment. For the WebView suite, pass the hostname or IPv4 address from `--site` as the second argument to `build-apk.sh` before uploading the APK to App Automate. The APK allows cleartext HTTP to the loopback addresses and that exact host. Set the uploaded APK reference in `OPTICS_BS_APP`.
+
+## Hear a native Android receipt
+
+For a local Appium session on a dedicated Android SDK emulator, install the
+`appium`, `android_playback` and `faster_whisper` extras. Start the emulator
+with a free gRPC port and token authentication. Leave audio enabled.
+Use its exact adb serial in the Appium capabilities.
+
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities: {platformName: Android, automationName: UiAutomator2, udid: emulator-5554}
+audio_sources:
+  - android_playback: {enabled: true}
+speech_to_text:
+  - faster_whisper: {enabled: true, capabilities: {language: en}}
+```
+
+The source reads the emulator's whole output, including notifications, into
+the session's rolling recorder. It never opens a host input. Physical phones,
+remote sessions and emulators without a local token are unsupported.
+Keep the emulator's gRPC port private. Optics discovers the token from
+the SDK's running-device files, so never put it in the project.
+
+With Appium and UiAutomator2 running locally, use a disposable AVD and
+the macOS system voice or the Kokoro extra to generate the test phrase.
+The first speech run may need to download models.
+
+```sh
+emulator -avd "$AVD" -port 5554 -grpc 8554 -grpc-use-token -no-snapshot &
+export OPTICS_E2E_EMULATOR=emulator-5554 OPTICS_E2E_EMULATOR_AUDIO=1
+adb -s "$OPTICS_E2E_EMULATOR" wait-for-device
+# Once Android has booted, build with JDK 17, Android platform and build tools 34.
+sh tests/integration/android_checkout_fixture/build-apk.sh /tmp/checkout
+adb -s "$OPTICS_E2E_EMULATOR" install -r /tmp/checkout/checkout.apk
+python -m pytest tests/integration/test_android_playback.py
+```
+
+The test puts a temporary WAV in the fixture's files directory. **Play receipt**
+uses Android MediaPlayer. Assert Speech must hear “payment” and reject “declined”.
