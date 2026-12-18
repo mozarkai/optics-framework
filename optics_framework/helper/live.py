@@ -92,6 +92,7 @@ _TARGET_KEYS: Dict[str, tuple[str, ...]] = {
     "ble": ("serial", "port", "platform"),
     "tn3270": ("lu_name", "host"),
 }
+_PLATFORM_AUTOMATION = {"android": "UiAutomator2", "ios": "XCUITest"}
 # A prompt answer goes into no field on the screen, so it is secret only when marked @: or already a secret.
 _ANSWER_PARAMS = {"handle_dialogs": "text"}
 _SECRET_PARAMS = {**TYPED_VALUE_PARAMS, **_ANSWER_PARAMS}
@@ -1272,6 +1273,38 @@ class LiveController:
         devices.extend((udid, "ios") for udid in LiveController.list_ios_devices())
         return devices
 
+    def _platform_of(self, udid: str) -> Optional[str]:
+        """Platform of a connected device, as ``list_devices`` reports it; ``None`` when it is not listed."""
+        wanted = udid.strip().lower()
+        for serial, platform in self.list_devices():
+            if serial.strip().lower() == wanted:
+                return platform
+        return None
+
+    def _apply_platform_caps(self, caps: Dict[str, Any], platform: str, previous: str, udid: str) -> None:
+        """Rewrite the platform capabilities in place for a switch to a device of another platform."""
+        from optics_framework.engines.drivers.appium_platforms import get_profile, supported_platforms
+
+        profile = get_profile(platform)
+        if profile is None:
+            raise OpticsError(
+                Code.E0501,
+                message=f"Device {udid} is a {platform} device. This session can switch between {supported_platforms()}.",
+            )
+        caps["platformName"] = profile.label
+        caps.pop("appium:platformName", None)
+        automation = _PLATFORM_AUTOMATION.get(platform) or profile.default_options.get("automationName")
+        if automation:
+            caps["automationName"] = automation
+        else:
+            caps.pop("automationName", None)
+        caps.pop("appium:automationName", None)
+        prev_profile = get_profile(previous)
+        old_caps = prev_profile.app_id_caps if prev_profile is not None else ()
+        for old_key, new_key in zip(old_caps, profile.app_id_caps):
+            if old_key != new_key and old_key in caps:
+                caps[new_key] = caps.pop(old_key)
+
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""
         if self.device is not None:
@@ -1286,6 +1319,18 @@ class LiveController:
             )
         caps = self._enabled_driver_caps()
         if caps is not None:
+            from optics_framework.engines.drivers.appium_platforms import get_profile, normalize_platform
+
+            target = normalize_platform(self._platform_of(udid))
+            if not target:
+                internal_logger.warning(
+                    "Platform of device %s could not be read; keeping configured capabilities.",
+                    udid,
+                )
+            else:
+                current = normalize_platform(caps.get("platformName") or caps.get("appium:platformName"))
+                if target != current or get_profile(target) is None:
+                    self._apply_platform_caps(caps, target, current, udid)
             caps["udid"] = udid
             caps["deviceName"] = udid
         existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
