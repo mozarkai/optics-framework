@@ -656,7 +656,7 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
-    def _dry_run_condition(self, args: List[Optional[str]]) -> None:
+    def _dry_run_condition(self, args: Tuple[Optional[str], ...]) -> None:
         """Raise what every run of ``Condition`` with ``args`` fails on; warn of each target a run fails on in its branch.
 
         An arg is ``None`` when only the run knows it. A run always evaluates the first condition that is not blank, and runs the
