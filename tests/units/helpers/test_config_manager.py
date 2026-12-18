@@ -100,3 +100,22 @@ def test_the_editor_refuses_a_config_that_nests_too_deep_instead_of_opening_defa
 
     with pytest.raises(ProjectYamlError, match="nests too deep"):
         config_manager._load_project_config(folder)
+
+
+@pytest.mark.parametrize("text", ["project_name: [unclosed\n", "- just\n- a list\n"])
+def test_the_editor_warns_about_a_config_it_cannot_read_and_will_not_save_over_it(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    loaded = config_manager._load_project_config(str(tmp_path))
+    assert loaded.unreadable
+    assert "could not be read" in loaded.warning
+
+    editor = config_manager.ProjectConfigTUI(str(tmp_path))
+    with pytest.raises(OSError, match="left unchanged"):
+        editor._save_to_disk()
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_a_readable_config_is_not_flagged_unreadable(tmp_path):
+    (tmp_path / "config.yaml").write_text("project_name: demo\n", encoding="utf-8")
+    assert not config_manager._load_project_config(str(tmp_path)).unreadable
