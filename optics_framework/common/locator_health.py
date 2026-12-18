@@ -1,11 +1,11 @@
 """Which values of an element missed before a later value passed: per step for the report, and per element for the run."""
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from optics_framework.common.keyword_outcome import LocatorUse
-from optics_framework.common.logging_config import escape_control, mask_secret_values
+from optics_framework.common.logging_config import escape_control, mask_secret_values, mask_secrets
 
 EXTRA_KEY = "fallback"
 
@@ -89,9 +89,12 @@ class LocatorHealth:
                 value.missed += 1
                 value.seconds += miss.seconds
 
-    def summary_lines(self) -> list[str]:
+    def summary_lines(self, secrets: Collection[str] = ()) -> list[str]:
         """One line for each element with a value that missed, or nothing when every element passed on its first value."""
-        return [self._line(label, element) for label, element in self._elements.items() if any(v.missed for v in element.values.values())]
+        return [
+            escape_control(mask_secrets(self._line(label, element), secrets))
+            for label, element in self._elements.items() if any(v.missed for v in element.values.values())
+        ]
 
     @staticmethod
     def _line(label: str, element: _Element) -> str:
@@ -106,7 +109,7 @@ class LocatorHealth:
             advice = f" Fix or remove {dead}."
         else:
             advice = f" Put '{passed[0].shown}' first, or fix {dead}."
-        return escape_control(f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}")
+        return f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}"
 
 
 def rescue_lines(case: dict) -> Iterator[str]:

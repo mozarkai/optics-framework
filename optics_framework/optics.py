@@ -19,7 +19,9 @@ import os
 from pathlib import Path
 import yaml
 from optics_framework.common.utils import parse_json, walk_project
-from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
+from optics_framework.common.logging_config import (
+    holding_logs_for_secret, internal_logger, mask_secret_values, mask_secrets, use_secrets,
+)
 from optics_framework.common import fallback, keyword_outcome, locator_health
 from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
@@ -253,6 +255,7 @@ class Optics:
         self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
         self.run_artifact_paths: list[Path] = []
         self._health = locator_health.LocatorHealth()
+        self._final_health: list[str] = []
         self._rescues: list[dict[str, Any]] = []
         if config is not None:
             self.setup(config)
@@ -457,6 +460,7 @@ class Optics:
             if devices:
                 session.connect()
             self._health = locator_health.LocatorHealth()
+            self._final_health.clear()
             self._rescues.clear()
             owners = list(session.devices.items()) if devices else [(None, session)]
             self._targets = {
@@ -658,12 +662,15 @@ class Optics:
     @keyword("Locator Health")
     def locator_health(self) -> list[dict[str, Any]]:
         """Masked fallback rescues in this run, with the keyword, device and time spent on each miss."""
-        return list(self._rescues)
+        # Store Element registers a reader's return value only after the lookup was recorded.
+        return mask_secret_values(self._rescues, self._shared_store().secrets if self._targets else ())
 
     @keyword("Locator Health Summary")
     def locator_health_summary(self) -> list[str]:
         """Per-device advice about locators that missed before another value passed."""
-        return self._health.summary_lines()
+        if not self._targets:
+            return mask_secret_values(self._final_health)
+        return self._health.summary_lines(self._shared_store().secrets)
 
     @keyword("Get Popup Events")
     def get_popup_events(self) -> List[Dict[str, Any]]:
@@ -1572,6 +1579,12 @@ class Optics:
             try:
                 self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
+                if self._targets:
+                    # Keep only the masked report once the session's secret store goes away.
+                    secrets = self._shared_store().secrets
+                    self._rescues = mask_secret_values(self._rescues, secrets)
+                    self._final_health = self._health.summary_lines(secrets)
+                    self._health = locator_health.LocatorHealth()
                 self.session_id = None
                 self._targets = {}
                 self._device = None
