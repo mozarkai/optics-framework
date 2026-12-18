@@ -215,6 +215,16 @@ def test_locator_health_masks_secrets_in_step_extra_and_summary():
     assert "SecretLocator99" not in described
 
 
+def test_summary_escapes_control_characters_without_changing_the_locator():
+    locator = "old\r\n::warning::stale\x1b[31m"
+    use = LocatorUse("login", "new", 2, 2, (Missed(locator, 1, "E0201", 0.2),))
+    health = locator_health.LocatorHealth()
+    health.add([use])
+    line, = health.summary_lines()
+    assert r"old\r\n::warning::stale\x1b[31m" in line
+    assert locator_health.rescued([use])[0]["missed"][0]["locator"] == locator
+
+
 def test_validate_screen_rule_all_does_not_credit_failed_non_miss_or_exception(tmp_path):
     phone = Phone([Node("Login", (10, 10))])
     verifier = phone_keywords(phone, tmp_path).verifier

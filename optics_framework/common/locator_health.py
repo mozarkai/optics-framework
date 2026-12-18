@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from optics_framework.common.keyword_outcome import LocatorUse
-from optics_framework.common.logging_config import mask_secret_values
+from optics_framework.common.logging_config import escape_control, mask_secret_values
 
 EXTRA_KEY = "fallback"
 
@@ -106,7 +106,7 @@ class LocatorHealth:
             advice = f" Fix or remove {dead}."
         else:
             advice = f" Put '{passed[0].shown}' first, or fix {dead}."
-        return f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}"
+        return escape_control(f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}")
 
 
 def rescue_lines(case: dict) -> Iterator[str]:

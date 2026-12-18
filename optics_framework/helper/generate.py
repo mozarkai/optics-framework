@@ -496,7 +496,8 @@ def optics(request):
 {session}    yield optics
     try:
         terminal = request.config.pluginmanager.get_plugin("terminalreporter")
-        for line in optics.locator_health_summary():
+        summary = getattr(optics, "locator_health_summary", lambda: ())
+        for line in summary():
             if terminal is not None:
                 terminal.write_line(line)
             else:
@@ -785,6 +786,8 @@ class RobotGenerator(TestFrameworkGenerator):
             "",
             "Quit Optics",
             "    [Teardown]    Quit",
+            "    ${available}=    BuiltIn.Run Keyword And Return Status    BuiltIn.Keyword Should Exist    optics_framework.optics.Optics.Locator Health Summary",
+            "    IF    not ${available}    RETURN",
             "    @{health}=    optics_framework.optics.Optics.Locator Health Summary",
             "    FOR    ${line}    IN    @{health}",
             "        BuiltIn.Log To Console    ${line}",
