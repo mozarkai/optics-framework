@@ -4,6 +4,7 @@ import shlex
 import time
 import json
 import pathlib
+import re
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
@@ -212,6 +213,23 @@ def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], 
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+_HTTP_METHOD = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+
+def _http_method(value: Any) -> str:
+    """``value`` stripped; E0403 unless it is an HTTP method token (RFC 9110 ``tchar``, which has no ``=``)."""
+    method = str(value).strip()
+    if not _HTTP_METHOD.fullmatch(method):
+        raise OpticsError(
+            Code.E0403,
+            message=(
+                f"'{method[:20]}' is not an HTTP method: Wait For Response takes url, method, status, path, "
+                "condition and timeout, so a misspelt param such as stauts=200 is read as the method"
+            ),
+        )
+    return method
 
 
 def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
@@ -1027,7 +1045,7 @@ class ActionKeyword:
             raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
         parsed = prepare_response_assertion(path, condition) if path is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
-        method = (method or "").strip() or None
+        method = _http_method(method) if method is not None and str(method).strip() else None
         if code is not None and method is not None and method.upper() == EVENT:
             raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
         response = self.driver.wait_for_response(
