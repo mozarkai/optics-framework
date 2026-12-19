@@ -39,12 +39,15 @@ def _chunk(samples, rate=16000):
 
 
 def test_listen_requires_driver_and_hook():
+    no_driver = PlaywrightAudio(driver=None)
+    sink = _Sink()
     with pytest.raises(OpticsError) as exc:
-        PlaywrightAudio(driver=None).listen(_Sink())
+        no_driver.listen(sink)
     assert exc.value.code is Code.E0501
 
+    no_hook = PlaywrightAudio(driver=object())
     with pytest.raises(OpticsError) as exc2:
-        PlaywrightAudio(driver=object()).listen(_Sink())
+        no_hook.listen(sink)
     assert exc2.value.code is Code.E0501
 
 
@@ -56,7 +59,8 @@ def test_listen_forwards_decoded_pcm_and_ignores_malformed_chunks():
 
     assert driver.registered[0] == TAP_SCRIPT
     assert driver.registered[1] == BINDING_NAME
-    assert sink.links[0][0] == CHANNEL and sink.links[0][1] is True
+    assert sink.links[0][0] == CHANNEL
+    assert sink.links[0][1] is True
 
     callback = driver.registered[2]
     callback("not-json")
@@ -82,7 +86,8 @@ def test_close_stops_forwarding_and_marks_link_down():
     callback(_chunk([0.1, 0.2], rate=16000))
 
     assert sink.sounds == []
-    assert sink.links[-1][0] == CHANNEL and sink.links[-1][1] is False
+    assert sink.links[-1][0] == CHANNEL
+    assert sink.links[-1][1] is False
 
 
 def test_buffer_caps_retained_samples():
