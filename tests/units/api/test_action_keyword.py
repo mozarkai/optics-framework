@@ -2,6 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import register_secret
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
 
@@ -175,6 +176,16 @@ class TestWaitForResponse:
         phone, action = keywords()
         action.wait_for_response("/api/x", method=method, timeout="10")
         assert phone.waits == [("/api/x", method, None, 10.0)]
+
+    def test_the_refusal_never_names_the_rejected_value_so_a_secret_prefix_cannot_leak(self, keywords):
+        secrets = set()
+        secret = "tok=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"
+        register_secret(secrets, "password", secret)
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.wait_for_response("/api/x", method=secret, timeout="10")
+        assert (refused.value.code, phone.waits) == (Code.E0403, [])
+        assert (secret[:20] in refused.value.message, secret in refused.value.message) == (False, False)
 
     def test_no_method_waits(self, keywords):
         phone, action = keywords()
