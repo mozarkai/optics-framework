@@ -1080,6 +1080,84 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": session.recorder.notes}
 
 
+_TYPING_KEYWORDS = frozenset({
+    "enter_text",
+    "enter_text_direct",
+    "enter_text_using_keyboard",
+    "append_text",
+})
+
+
+def _typed_value_and_target(slug: str, params: Mapping[str, Any]) -> tuple[str, str]:
+    """Return ``(typed_text, raw_target)`` for typing keywords, or ``("", "")`` otherwise."""
+    if slug not in _TYPING_KEYWORDS:
+        return "", ""
+    typed = str(params.get("text") or params.get("value") or "")
+    target = str(params.get("element") or params.get("target") or "")
+    return typed, target
+
+
+async def _safe_read_snapshot(slot: _Slot) -> Any:
+    """Read the current screen snapshot without raising; return ``None`` if unreadable."""
+    try:
+        rows = await slot.session.read(None)
+    except Exception:
+        return None
+    if rows is None:
+        return None
+    return rows
+
+
+def _record_keyword_step(
+    slot: _Slot,
+    slug: str,
+    request_params: Mapping[str, Any],
+    *,
+    ok: bool,
+    result: Any = None,
+    error: Any = None,
+    before: Any = None,
+    after: Any = None,
+    typed: str = "",
+    secret: bool = False,
+    heals: Sequence[dict[str, Any]] = (),
+    at: float | None = None,
+) -> None:
+    """Append a full-toolset keyword call to ``slot.session.steps`` for trajectory export."""
+    from optics_framework.common.agent_core import Action, Call, Fail, Prepared, Step, Verdict
+
+    shown_params = dict(request_params)
+    if secret and typed:
+        for key in ("text", "value"):
+            if key in shown_params and str(shown_params[key]) == typed:
+                shown_params[key] = trajectory.MASK
+    action = Action(
+        verb="keyword",
+        keyword=slug,
+        target=str(request_params.get("element") or request_params.get("target") or ""),
+        text=typed,
+    )
+    prepared = Prepared(action=action, calls=(Call(keyword=slug, params=shown_params),))
+    fail_obj = error if isinstance(error, Fail) else (Fail("error", str(error)) if error is not None else None)
+    slot.session.steps.append(
+        Step(
+            action=action,
+            ok=ok,
+            verdict=Verdict(verified=False),
+            before=before,
+            after=after,
+            prepared=prepared,
+            result=result,
+            error=fail_obj,
+            typed=typed,
+            secret=secret,
+            at=time.time() if at is None else at,
+            heals=tuple(heals),
+            calls_run=1,
+        )
+    )
+
+
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
     """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
 
@@ -1092,13 +1170,43 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         if slot is None:
             raise ToolError(str(_unknown_session(session_id)))
         request_params = _stringify_params(kwargs)
+        start_at = time.time()
+        typed, target_raw = "", ""
+        secret = False
+        before = None
         try:
             async with slot.lock:
                 request_params = await slot.session.expand_refs(slug, request_params)
+                typed, target_raw = _typed_value_and_target(slug, request_params)
+                if typed:
+                    before = await _safe_read_snapshot(slot)
+                    if before is None:
+                        # Fail closed: an unreadable screen must mask typed text.
+                        secret = True
+                    else:
+                        from optics_framework.common.screen_snapshot import is_secret as _is_secret
+                        secret = _is_secret(None, before, target_raw)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
+                heals: list[dict[str, Any]] = []
                 try:
-                    response = await expose_api.execute_keyword(session_id, request)
+                    with trajectory.collecting_heals() as heals:
+                        response = await expose_api.execute_keyword(session_id, request)
+                except Exception as exc:
+                    after = await _safe_read_snapshot(slot)
+                    _record_keyword_step(
+                        slot, slug, request_params, ok=False, error=exc,
+                        before=before, after=after, typed=typed, secret=secret,
+                        heals=heals, at=start_at,
+                    )
+                    raise
+                else:
+                    after = await _safe_read_snapshot(slot)
+                    _record_keyword_step(
+                        slot, slug, request_params, ok=True, result=_result(response),
+                        before=before, after=after, typed=typed, secret=secret,
+                        heals=heals, at=start_at,
+                    )
                 finally:
                     if not is_read_only(slug):
                         slot.session.refs.latest = None
@@ -1415,8 +1523,7 @@ def _caller_trajectory(sid: str) -> dict[str, Any]:
         document = ended.trajectory
     if not document["steps"]:
         raise ToolError(
-            f"Session '{sid}' has run no steps, and a trajectory needs at least one. Only the core tools record "
-            "steps; the full toolset's keyword tools do not."
+            f"Session '{sid}' has run no steps, and a trajectory needs at least one."
         )
     return document
 
@@ -1498,7 +1605,7 @@ def _add_resources(mcp: "FastMCP") -> None:
 
     @mcp.resource("optics://session/{session_id}/trajectory", mime_type="application/json")
     def session_trajectory(session_id: str) -> dict[str, Any]:
-        """Every step this session's core tools ran, passed or failed, as an ATIF agent trajectory with its screens
+        """Every step this session's tools ran, passed or failed, as an ATIF agent trajectory with its screens
         as text rows and each AI self-heal embedded; secret values masked. Kept after it ends, for the newest 64
         ended sessions, until the server stops.
         The full toolset's keyword tools record no step, as in the steps resource."""
