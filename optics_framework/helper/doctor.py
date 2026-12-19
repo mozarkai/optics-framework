@@ -31,6 +31,7 @@ from rich.text import Text
 from optics_framework.common.config_handler import (
     config_from,
     expand_env,
+    is_config_file,
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
@@ -488,14 +489,18 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     data, problem = _load_project_yaml(folder)
     if problem:
         return {}, [problem]
-    if not is_devices_block(data.get("devices")):
-        ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
-                         "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
-        return {"": data}, ignored if "devices" in data else []
+    devices = is_devices_block(data.get("devices"))
+    ignored = [] if devices or "devices" not in data else [
+        Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
+              "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
+    if not is_config_file(data):
+        return {"": data}, ignored
     try:
         config = config_from(data)
     except OpticsError as exc:
         return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+    if not devices:
+        return {"": data}, ignored
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
