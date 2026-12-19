@@ -3,9 +3,12 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import asyncio
+import contextlib
 import errno
 import importlib
 import importlib.util
+import io
 import json
 import os
 import pkgutil
@@ -14,6 +17,7 @@ import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+import tempfile
 import threading
 import time
 from importlib.metadata import PackageNotFoundError, version
@@ -36,12 +40,15 @@ from optics_framework.common.config_handler import (
     resolve_config_file,
 )
 from optics_framework.common.error import OpticsError
-from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.common.events import EventStatus
+from optics_framework.common.runner.event_stream import OutputMode
+from optics_framework.common.logging_config import escape_control, execution_logger, internal_logger, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
+from optics_framework.helper.execute import DryRunRunner, RunnerArgs, find_files, load_test_cases
 from optics_framework.helper import updates
 from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME, EngineBackend
 
@@ -67,6 +74,8 @@ _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_PROJECT_STEPS = "project: steps"
+_FAILED = {EventStatus.FAIL.value, EventStatus.ERROR.value}
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -506,7 +515,61 @@ def validate_project(folder: str) -> list[Check]:
     if stacks and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    rows += shared
+    if stacks and all(row.status != "fail" for row in rows):
+        rows += _step_rows(folder)
+    return rows
+
+
+def _step_rows(folder: str) -> list[Check]:
+    """What ``optics dry_run`` finds in the steps, from its own checks; nothing for a project with no test case yet.
+
+    The dry run writes its report into a temporary folder, and its panel and logs are not shown: doctor leaves the
+    project as it found it and shows only its own rows.
+    """
+    see_why = f"Run optics dry_run {folder} to see every step it refuses."
+    with (tempfile.TemporaryDirectory() as output, contextlib.redirect_stderr(io.StringIO()),
+          contextlib.redirect_stdout(io.StringIO())):
+        try:
+            if not load_test_cases(find_files(folder)[0]):
+                return []
+            args = RunnerArgs(folder_path=folder, use_printer=False, output=OutputMode.NONE, output_dir=output)
+            # Without run_until_stopped's stop handlers: a stop must end doctor, not read as a project that cannot start.
+            results = asyncio.run(DryRunRunner(args).execute())
+        except OpticsError as exc:
+            return [Check(_PROJECT_STEPS, "fail", exc.message, see_why)]
+        except UnicodeDecodeError:
+            # The decoder's position counts from the chunk it was reading, not from the start of the file.
+            return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot read a project file that is not UTF-8",
+                          see_why)]
+        except SystemExit:
+            return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot start this project", see_why)]
+        finally:
+            _close_logs_in(output)
+    failures = [failure for case in results.values() if (failure := _first_failure(case))]
+    if not failures:
+        return [Check(_PROJECT_STEPS, "ok", f"optics dry_run passes {len(results)} test case(s)")]
+    detail, hint = failures[0]
+    if len(failures) > 1:
+        detail += f"; {len(failures) - 1} more test case(s) fail"
+    return [Check(_PROJECT_STEPS, "fail", detail, " ".join(filter(None, [hint, see_why])))]
+
+
+def _close_logs_in(folder: str) -> None:
+    """Close the file logs a project's file_log opened in ``folder``: Windows cannot remove a folder holding an open file."""
+    for logger in (internal_logger, execution_logger):
+        for handler in [h for h in logger.handlers if Path(getattr(h, "baseFilename", "/")).is_relative_to(folder)]:
+            logger.removeHandler(handler)
+            handler.close()
+
+
+def _first_failure(case: Any) -> tuple[str, str] | None:
+    """The reason and hint of the first step of ``case`` that the dry run refused, naming where it is."""
+    for module in case.modules:
+        if module.status in _FAILED:
+            step = next((keyword for keyword in module.keywords if keyword.status in _FAILED), module)
+            return f"{step.reason} (test case {case.name}, module {module.name})", step.hint
+    return None
 
 
 def _named(identifier: str, row: Check) -> Check:
