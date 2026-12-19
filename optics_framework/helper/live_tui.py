@@ -86,7 +86,8 @@ Slash commands (work in both modes)
                  Write every keyword and instruction of the session so far, passed or
                  failed, as trajectory.json (ATIF agent trace) in [folder], by default
                  traces/session_<time>/. Screens are text rows; secrets are masked.
-                 Nothing is written until you run it.
+                 Nothing is written until you run it, and /quit warns while steps are
+                 still unexported.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only).
                  With a devices block in config.yaml: select the device that the
                  next steps act on (save or discard its recorded steps first)
