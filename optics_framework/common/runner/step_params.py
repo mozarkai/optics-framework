@@ -646,7 +646,8 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     try:
         passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
         # The slot each value came from: a whole ${name} may expand to a key=value that binds by name.
-        _, _, pos_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, first, elements))
+        expanded = utils.substitute_inline(method, first, elements)
+        _, _, pos_slots, named_slots = _split_params_with_slots(method, expanded)
     except OpticsError:
         # The step's own check raises what binding these params raises.
         return None
@@ -655,7 +656,9 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     nameable = [param.name for param in signature.parameters.values() if param.kind in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)]
 
     def only_run_knows(slot: int) -> bool:
-        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(by_slot[slot], elements)
+        # A later param that names the same param drops this slot from the binding, not from what the run may bind.
+        value = by_slot.get(slot, expanded[slot])
+        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(value, elements)
         return utils.whole_var_name(raw[slot]) is not None and bool(unknown)
 
     def binds_at_run(slot: int) -> bool:
@@ -664,7 +667,7 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     def as_run_reads(slot: int) -> Any:
         return None if only_run_knows(slot) else by_slot[slot]
 
-    loose = min((slot for slot in by_slot if binds_at_run(slot)), default=None)
+    loose = min((slot for slot in range(len(written)) if binds_at_run(slot)), default=None)
     try:
         arguments = (signature.bind if loose is None else signature.bind_partial)(
             *(as_run_reads(slot) for slot in pos_slots if loose is None or slot < loose),
