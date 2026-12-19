@@ -55,7 +55,7 @@ from optics_framework.api.keywords import (  # noqa: F401 - KeywordParameter is 
 )
 from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper import builder
-from optics_framework.helper.execute import discover_templates, find_files
+from optics_framework.helper.execute import discover_templates, find_api_files
 from optics_framework.helper.version import VERSION
 
 session_manager = SessionManager()
@@ -678,8 +678,7 @@ def _warn_on_start(config: SessionConfig) -> None:
 
 def _project_apis(folder: str) -> ApiData:
     """The APIs of a project folder's API files, read as ``optics execute`` and ``optics live`` read them."""
-    _, _, _, api_files, _, _ = find_files(folder)
-    return read_api_files(api_files, folder)
+    return read_api_files(find_api_files(folder), folder)
 
 
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:

@@ -735,8 +735,6 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert "more lines cut" in text
 
 
-
-
 def _api_project(folder, base_url):
     """A project folder whose one API file defines the shop collection's session API at ``base_url``."""
     (folder / "api.yaml").write_text(
@@ -764,8 +762,16 @@ def local_mcp(monkeypatch):
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)  # as run_mcp_server("stdio") sets it
 
 
-def test_a_local_mcp_session_reads_the_api_files_in_its_project_path(local_mcp, tmp_path):
-    """As optics live has since #1193, the session holds the APIs that project_path's API files define."""
+@pytest.mark.parametrize("other_files", [
+    {},
+    {"elements.csv": "Element_Name,Element_Locator\nsave,//button\n"},
+    {"config.yaml": "driver_sources: []\ndriver_sources: []\nelements_sources: []\n"},
+], ids=["only API files", "an elements file optics execute refuses", "a config optics execute refuses"])
+def test_a_local_mcp_session_reads_the_api_files_in_its_project_path(local_mcp, tmp_path, other_files):
+    """As optics live has since #1193, the session holds the APIs that project_path's API files define; the session reads no other file."""
+    for name, text in other_files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
     async def apis():
         async with Client(mcp_server.build_server("core")) as client:
             sid = await _local_session(client, _api_project(tmp_path, "http://127.0.0.1:9"))
