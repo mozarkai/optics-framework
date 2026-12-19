@@ -123,3 +123,72 @@ def test_a_step_exports_only_the_calls_that_ran():
 
     assert [call["function_name"] for call in step["tool_calls"]] == ["clear_element_text"]
     assert step["observation"]["results"][0]["content"].startswith("FAIL")
+
+
+def _make_png(width=40, height=40, color=(200, 100, 50)):
+    import io
+    from PIL import Image
+    img = Image.new("RGB", (width, height), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_redact_screenshot_blacks_out_secret_bounds():
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+
+    png = _make_png(40, 40, (200, 100, 50))
+    secret_row = SimpleNamespace(secret=True, act=("tap", "input"), bounds=(5, 5, 20, 20), rid="", cls="text_field")
+    public_row = SimpleNamespace(secret=False, act=("tap",), bounds=(25, 25, 35, 35), rid="", cls="button")
+    snap = SimpleNamespace(all_rows=(secret_row, public_row))
+
+    redacted = trajectory.redact_screenshot(png, snap)
+    assert redacted is not None
+    out = Image.open(io.BytesIO(redacted))
+    assert out.getpixel((10, 10)) == (0, 0, 0)
+    assert out.getpixel((30, 30)) == (200, 100, 50)
+
+
+def test_redact_screenshot_omits_image_when_secret_has_no_bounds():
+    from types import SimpleNamespace
+
+    png = _make_png()
+    secret_row = SimpleNamespace(secret=True, act=("tap", "input"), bounds=None, rid="", cls="text_field")
+    snap = SimpleNamespace(all_rows=(secret_row,))
+
+    assert trajectory.redact_screenshot(png, snap) is None
+
+
+def test_redact_screenshot_omits_image_when_secret_has_degenerate_bounds():
+    from types import SimpleNamespace
+
+    png = _make_png()
+    secret_row = SimpleNamespace(secret=True, act=("tap", "input"), bounds=(10, 10, 10, 20), rid="", cls="text_field")
+    snap = SimpleNamespace(all_rows=(secret_row,))
+
+    assert trajectory.redact_screenshot(png, snap) is None
+
+
+def test_redact_screenshot_fails_closed_on_invalid_png():
+    from types import SimpleNamespace
+
+    snap = SimpleNamespace(all_rows=())
+    assert trajectory.redact_screenshot(b"not-a-png", snap) is None
+    assert trajectory.redact_screenshot(b"", snap) is None
+
+
+def test_builder_keeps_screenshots_off_by_default():
+    builder = trajectory.Builder()
+    png = _make_png()
+    builder.agent("tap Login", [("press_element", {"element": "Login"})], "ok", 1.0)
+    doc = builder.document("s1", "mcp")
+    assert doc["extra"] == trajectory.CONTENT_NOTE
+    assert "extra" not in doc["steps"][0]["observation"]["results"][0]
+
+    builder_with_img = trajectory.Builder()
+    builder_with_img.agent("tap Login", [("press_element", {"element": "Login"})], "ok", 1.0, screenshot_png=png)
+    doc_with_img = builder_with_img.document("s1", "mcp", include_screenshots=True)
+    assert doc_with_img["extra"] == trajectory.CONTENT_NOTE_WITH_SCREENSHOTS
+    assert doc_with_img["steps"][0]["observation"]["results"][0]["extra"]["screenshot"].startswith("data:image/png;base64,")

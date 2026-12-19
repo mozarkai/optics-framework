@@ -12,6 +12,8 @@ are the text rows the agent read, never screenshots: a screenshot cannot be reda
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 from contextlib import contextmanager
@@ -23,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Sequence
 
 from optics_framework.common import safe_fs
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
-from optics_framework.common.screen_snapshot import REDACTED, render_rows
+from optics_framework.common.screen_snapshot import REDACTED, Snapshot, is_secret, render_rows
 from optics_framework.helper.version import VERSION
 
 if TYPE_CHECKING:
@@ -41,6 +43,13 @@ _KEEP = "\ue001"
 # Root metadata a reader needs to trust the file: what was left out, and how secrets look.
 CONTENT_NOTE = {
     "screens": "Each observation ends with the screen as text rows; screenshots are never kept.",
+    "secrets": f"Secret values are written as {MASK}.",
+}
+CONTENT_NOTE_WITH_SCREENSHOTS = {
+    "screens": (
+        "Each observation ends with the screen as text rows; opt-in redacted screenshots are "
+        "attached with every secret field blacked out (omitted if a secret field has no bounds)."
+    ),
     "secrets": f"Secret values are written as {MASK}.",
 }
 
@@ -92,6 +101,48 @@ class HealTurn:
     left: str = ""
 
 
+def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
+    """Return ``png`` with every secret row's bounds blacked out, or ``None`` if redaction cannot be guaranteed.
+
+    Returns ``None`` when ``png`` or ``snap`` is missing, when any secret row lacks valid pixel bounds,
+    or when the image cannot be decoded with Pillow.
+    """
+    if not png or snap is None:
+        return None
+    secret_boxes: list[tuple[int, int, int, int]] = []
+    for row in getattr(snap, "all_rows", ()):
+        if not (row.secret or ("input" in row.act and is_secret(row, snap))):
+            continue
+        bounds = row.bounds
+        if not bounds or len(bounds) != 4:
+            return None
+        x1, y1, x2, y2 = (int(v) for v in bounds)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        secret_boxes.append((x1, y1, x2, y2))
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    try:
+        with Image.open(io.BytesIO(png)) as img:
+            mode = "RGBA" if img.mode == "RGBA" else "RGB"
+            canvas = img.convert(mode)
+            width, height = canvas.size
+            draw = ImageDraw.Draw(canvas)
+            fill = (0, 0, 0, 255) if mode == "RGBA" else (0, 0, 0)
+            for x1, y1, x2, y2 in secret_boxes:
+                cx1, cy1 = max(0, x1), max(0, y1)
+                cx2, cy2 = min(width, x2), min(height, y2)
+                if cx2 > cx1 and cy2 > cy1:
+                    draw.rectangle((cx1, cy1, cx2, cy2), fill=fill)
+            buf = io.BytesIO()
+            canvas.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
 @dataclass
 class Builder:
     """The steps of one trajectory, the heals embedded under them and the secret values its steps typed."""
@@ -109,6 +160,7 @@ class Builder:
     def agent(
         self, message: str, calls: Sequence[tuple[str, Mapping[str, Any]]], outcome: str, at: float, *,
         reasoning: str = "", deterministic: bool = False, heals: Sequence[dict[str, Any]] = (),
+        screenshot_png: bytes | None = None,
     ) -> None:
         """An agent step whose ``calls`` ran; ``outcome`` is what they did, the observation of the last one.
 
@@ -120,6 +172,8 @@ class Builder:
             for i, (name, arguments) in enumerate(calls, 1)
         ]
         result: dict[str, Any] = {"content": outcome}
+        if screenshot_png is not None:
+            result["extra"] = {"screenshot": f"data:image/png;base64,{base64.b64encode(screenshot_png).decode('ascii')}"}
         if tool_calls:
             result["source_call_id"] = tool_calls[-1]["tool_call_id"]
         refs = [{"trajectory_id": self._embed(heal)} for heal in heals]
@@ -142,6 +196,7 @@ class Builder:
 
     def document(
         self, session_id: str, surface: str, *, model_name: str | None = None, secrets: Collection[str] = (),
+        include_screenshots: bool = False,
     ) -> dict[str, Any]:
         """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret.
 
@@ -156,7 +211,7 @@ class Builder:
             "agent": agent,
             "steps": self.steps,
             "final_metrics": {"total_steps": len(self.steps)},
-            "extra": CONTENT_NOTE,
+            "extra": CONTENT_NOTE_WITH_SCREENSHOTS if include_screenshots else CONTENT_NOTE,
         }
         if self.subagents:
             document["subagent_trajectories"] = self.subagents
@@ -243,7 +298,10 @@ def step_outcome(step: Step) -> str:
     return "\n".join(lines)
 
 
-def add_step(builder: Builder, step: Step, reasoning: str = "") -> None:
+def add_step(
+    builder: Builder, step: Step, reasoning: str = "", *,
+    include_screenshots: bool = False, screenshot_png: bytes | None = None,
+) -> None:
     """One ``AgentSession`` step, with the heals that ran inside it.
 
     A value it typed into a secret field is masked everywhere in the document, the person's instruction included,
@@ -251,17 +309,23 @@ def add_step(builder: Builder, step: Step, reasoning: str = "") -> None:
     """
     if step.secret and step.typed:
         builder.typed_secrets.add(step.typed)
-    builder.agent(describe(step), step_calls(step), step_outcome(step), step.at, reasoning=reasoning, heals=step.heals)
+    redacted = redact_screenshot(screenshot_png, step.after) if (include_screenshots and screenshot_png) else None
+    builder.agent(
+        describe(step), step_calls(step), step_outcome(step), step.at,
+        reasoning=reasoning, heals=step.heals, screenshot_png=redacted,
+    )
 
 
 def session_document(
-    steps: Sequence[Step], session_id: str, surface: str, secrets: Collection[str] = (),
+    steps: Sequence[Step], session_id: str, surface: str, secrets: Collection[str] = (), *,
+    include_screenshots: bool = False, screenshots: Mapping[int, bytes] | None = None,
 ) -> dict[str, Any]:
     """An ``AgentSession``'s steps as one trajectory: each acting call or check is an agent step."""
     builder = Builder()
-    for step in steps:
-        add_step(builder, step)
-    return builder.document(session_id, surface, secrets=secrets)
+    for idx, step in enumerate(steps):
+        png = screenshots.get(idx) if screenshots is not None else None
+        add_step(builder, step, include_screenshots=include_screenshots, screenshot_png=png)
+    return builder.document(session_id, surface, secrets=secrets, include_screenshots=include_screenshots)
 
 
 def heal_document(intent: str, ok: bool, message: str, turns: Sequence[HealTurn], at: float) -> dict[str, Any]:
