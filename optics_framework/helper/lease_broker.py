@@ -39,6 +39,8 @@ class _Pace:
     """When to ask again how many devices are free, after how many answers in a row that none is."""
     next_ask: float = 0.0
     tries: int = 0
+    # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
+    unavailable: Optional[str] = None
 
 
 @dataclass
@@ -47,8 +49,6 @@ class _Account:
 
     Unless the provider counts free devices per entry, they also wait for a free device together, at one pace."""
     pace: _Pace = field(default_factory=_Pace)
-    # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
-    unavailable: Optional[str] = None
     polling: bool = False
     poll_result: Optional[tuple[str, float | OpticsError, Optional[str]]] = None
 
@@ -169,8 +169,7 @@ class Broker:
         if isinstance(result, OpticsError):
             refused.update(self._refuse(name, result))
             return
-        account = entry.account
-        account.unavailable = unavailable
+        entry.pace.unavailable = unavailable
         if result >= 1:
             starting.extend(self._grant(entry, waiting, result))
             entry.pace.tries, entry.pace.next_ask = 0, now + entry.provider.ramp_s
@@ -202,7 +201,7 @@ class Broker:
         for lease in waiting:
             if lease.refused_at is not None and now - lease.refused_at >= entry.wait_s:
                 lease.state = State.REFUSED
-                failure = entry.account.unavailable
+                failure = entry.pace.unavailable
                 refused[lease.device] = OpticsError(Code.E0102, message=(
                     f"{entry.provider.name} did not say how many devices are free for {entry.wait_s:g} s (lease.wait_s):"
                     f" {failure}.")) if failure else Busy(

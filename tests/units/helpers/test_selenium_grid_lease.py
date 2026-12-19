@@ -45,6 +45,10 @@ class Grid:
         self.count = self.most = self.queued = self.killed = 0
         # A command whose path ends this way kills the device that sent it, which then never ends its own session.
         self.kill_on = None
+        # After this many reads of /status, each read waits for ``status_released`` before the Grid answers.
+        self.held_status_after = None
+        self.statuses = 0
+        self.status_released = threading.Event()
         self.lock = threading.Condition()
 
     def _holder(self, n, s):
@@ -135,6 +139,9 @@ class GridHandler(BaseHTTPRequestHandler):
         if not self._signed_in(grid):
             return self._reply(401, "Unauthorized")
         if self.command == "GET" and path == "/status":
+            grid.statuses += 1
+            if grid.held_status_after is not None and grid.statuses > grid.held_status_after:
+                grid.status_released.wait(30)
             return self._reply(200, grid.status())
         if self.command == "POST" and path == "/session":
             return self._open(grid, raw)
@@ -150,8 +157,20 @@ class GridHandler(BaseHTTPRequestHandler):
         pass
 
 
-def _server(grid):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), GridHandler)
+class DownStatusHandler(BaseHTTPRequestHandler):
+    """A ``lease.api`` whose ``/status`` answers HTTP 503."""
+
+    def do_GET(self):
+        self.send_response(503)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def _server(grid, handler=GridHandler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.grid = grid
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
@@ -255,6 +274,33 @@ def test_an_entry_whose_browser_has_a_free_slot_starts_while_another_entry_on_th
     codes = {problem.get("code") for problem in root.iter() if problem.get("code")}
     assert (results, codes) == ([("chrome", "ERROR"), ("firefox", "PASS")], {"E0107"})
     assert (grid.count, grid.queued, grid.sessions) == (1, 0, {})
+
+
+def test_each_entry_on_a_grid_is_refused_with_why_it_waited(tmp_path):
+    """Entries on one Grid poll in turn, and each is refused for what its own polls saw: firefox, whose only slot is
+    another run's, as busy, though the last poll before its wait ends is chrome's, whose lease.api answers HTTP 503."""
+    grid = Grid(node(FIREFOX, busy={0}))
+    # The check and firefox's first poll read the Grid; a later read answers only after the run.
+    grid.held_status_after = 2
+    server, down = _server(grid), _server(None, DownStatusHandler)
+    url = f"http://127.0.0.1:{server.server_port}"
+    leases = {"firefox": "wait_s: 2", "chrome": f"wait_s: 1, api: 'http://127.0.0.1:{down.server_port}'"}
+    (tmp_path / "config.yaml").write_text("devices:\n" + "".join(
+        f"  {browser}:\n    lease: {{provider: selenium_grid, count: 1, {lease}}}\n    driver_sources:\n"
+        f"      - selenium: {{enabled: true, url: '{url}', capabilities: {{browserName: {browser}}}}}\n"
+        for browser, lease in leases.items()))
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCase 0,Visit\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nVisit,Launch App\n")
+    try:
+        run_pool(str(tmp_path), list(leases), use_printer=False)
+    finally:
+        grid.status_released.set()
+        server.shutdown()
+        down.shutdown()
+    root = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    refused = {(case.get("classname").rpartition(" on ")[2], problem.get("code"))
+               for case in root.iter("testcase") for problem in case.iter() if problem.get("code")}
+    assert (refused, grid.count) == ({("chrome", "E0102"), ("firefox", "E0107")}, 0)
 
 
 def test_the_pool_ends_the_grid_session_of_a_device_killed_mid_run(pool):
