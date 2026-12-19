@@ -366,6 +366,27 @@ def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_preset_slows_every_tab_down_until_the_network_is_back(server_url, fixture_site):
+    from selenium.webdriver.common.by import By
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"url": server_url, "capabilities": CAPABILITIES}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app(f"{fixture_site}/network_state.html")
+
+    def open_tab():
+        driver.press_element(driver.require_webdriver().find_element(By.XPATH, "//button[.='Open in a new tab']"))
+        driver.switch_window("Order in a second tab")
+
+    try:
+        network_checks.check_the_network_slows_down_and_recovers(
+            driver.set_network, lambda: driver.execute_script(f"return {network_checks.REQUEST_MS}"), open_tab)
+    finally:
+        driver.terminate()
+
+
 def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
     from selenium.webdriver.common.by import By
 

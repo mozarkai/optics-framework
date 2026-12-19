@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from optics_framework.common import poll_wait, utils
-from optics_framework.common.driver_interface import DriverInterface, ScreenChange
+from optics_framework.common.driver_interface import NETWORK_PRESETS, DriverInterface, NetworkSpeed, ScreenChange
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
@@ -182,8 +182,11 @@ def _mid_run_error(exc: BridgeError) -> OpticsError:
     return OpticsError(optics_code, message=_refusal(exc, code), cause=exc)
 
 
-def _network_conditions(offline: bool) -> list[Any]:
-    return ["Network.emulateNetworkConditions", {"offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1}]
+def _network_conditions(state: str) -> list[Any]:
+    speed = NETWORK_PRESETS.get(state, NetworkSpeed(0, -1, -1))
+    return ["Network.emulateNetworkConditions", {
+        "offline": state == "offline", "latency": speed.latency_ms,
+        "downloadThroughput": speed.download, "uploadThroughput": speed.upload}]
 
 
 def _color_scheme(*value: str) -> list[Any]:
@@ -638,11 +641,11 @@ class Chrome(DriverInterface):
 
     @_network_action
     def set_network(self, state: str, event_name: str | None = None) -> None:
-        """Take every tab of the run offline or back online; a tab it takes later goes offline when it takes it."""
-        if state == "offline":
-            self._hold("network", [["Network.enable", NETWORK_BUFFERS], _network_conditions(True)], [_network_conditions(False)])
-        else:
+        """Take every tab of the run offline, slow it down or bring it back online; a tab it takes later follows."""
+        if state == "online":
             self._release("network")
+        else:
+            self._hold("network", [["Network.enable", NETWORK_BUFFERS], _network_conditions(state)], [_network_conditions("online")])
         self._capture_event(event_name)
 
     def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:

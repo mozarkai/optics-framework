@@ -1408,3 +1408,11 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+def test_a_preset_slows_every_tab_down_until_the_network_is_back(bridge, chrome):
+    driver, _ = chrome("page2.html")
+
+    network_checks.check_the_network_slows_down_and_recovers(
+        driver.set_network, lambda: driver.execute_script(f"return {network_checks.REQUEST_MS}"),
+        lambda: driver.launch_other_app(bridge.url("user.html")[0]))

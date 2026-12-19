@@ -27,6 +27,7 @@ playwright_api = pytest.importorskip("playwright.async_api")
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
+from tests.conftest import wait_until  # noqa: E402
 from tests.integration import network_checks  # noqa: E402
 from tests.integration.network_shop import COOKIE, SECRET_KEY, SECRET_NUMBER, SECRET_VALUE, TICKET  # noqa: E402
 
@@ -2020,6 +2021,126 @@ def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_pat
                        config=_browser_config(engine))
 
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_preset_slows_every_tab_down_until_the_network_is_back(fixture_site):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        network_checks.check_the_network_slows_down_and_recovers(
+            driver.set_network, lambda: driver.execute_script(network_checks.REQUEST_MS),
+            lambda: driver.press_element("text=Open in a new tab"))
+    finally:
+        driver.terminate()
+
+
+def test_a_tab_that_opens_while_the_network_comes_back_is_not_left_slow(fixture_site, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        context, reached, back = driver.page.context, threading.Event(), asyncio.Event()
+        attach, set_offline = context.new_cdp_session, context.set_offline
+
+        async def attach_late(page):
+            session = await attach(page)
+            reached.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(back.wait(), 1)
+            return session
+
+        async def bring_back(offline):
+            await set_offline(offline)
+            back.set()
+
+        driver.set_network("slow-3g")
+        monkeypatch.setattr(context, "new_cdp_session", attach_late)
+        monkeypatch.setattr(context, "set_offline", bring_back)
+        driver.press_element("text=Open in a new tab")
+        assert reached.wait(10)
+        driver.set_network("online")
+        assert 0 <= driver.execute_script(network_checks.REQUEST_MS) < 150
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.parametrize("attached", [False, True], ids=["before it is reached", "before it is slowed down"])
+def test_a_popup_that_closes_while_the_network_slows_down_does_not_fail_the_step(fixture_site, monkeypatch, attached):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        context, shop = driver.page.context, driver.page
+        attach = context.new_cdp_session
+
+        async def attach_as_it_closes(page):
+            session = await attach(page) if attached and page is not shop else None
+            if page is not shop:
+                await page.close()
+            return session or await attach(page)
+
+        driver.press_element("text=Open in a new tab")
+        wait_until(lambda: driver.page is not shop, what="the new tab")
+        monkeypatch.setattr(context, "new_cdp_session", attach_as_it_closes)
+        driver.set_network("slow-3g")
+        assert driver.page is shop
+        assert driver.execute_script(network_checks.REQUEST_MS) >= 1900
+    finally:
+        driver.terminate()
+
+
+def test_online_that_timed_out_brings_every_tab_back_when_it_runs_again(fixture_site, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True, "action_timeout_ms": 4000}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        context, shop = driver.page.context, driver.page
+        attach, stuck = context.new_cdp_session, [True]
+
+        async def attach_stuck(page):
+            session = await attach(page)
+            detach = session.detach
+
+            async def detach_late():
+                if stuck:
+                    stuck.clear()
+                    await asyncio.Event().wait()  # until the timeout cancels it
+                await detach()
+
+            session.detach = detach_late
+            return session
+
+        monkeypatch.setattr(context, "new_cdp_session", attach_stuck)
+        driver.press_element("text=Open in a new tab")
+        wait_until(lambda: driver.page is not shop, what="the new tab")
+        driver.set_network("slow-3g")
+        with pytest.raises(OpticsError, match="Timed out"):
+            driver.set_network("online")
+        driver.set_network("online")
+        assert all(0 <= driver.run(page.evaluate(network_checks.REQUEST_MS)) < 150 for page in context.pages)
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "webkit"])
+def test_a_browser_that_cannot_slow_its_network_down_refuses_and_stays_as_it_is(fixture_site, engine):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    _require_browser(engine)
+    driver = Playwright({"capabilities": {"browser": engine, "headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        driver.set_network("offline")
+        with pytest.raises(OpticsError) as refused:
+            driver.set_network("slow-3g")
+        assert (refused.value.code, driver.execute_script(network_checks.REQUEST_MS)) == (Code.E0105, -1)
+    finally:
+        driver.terminate()
 
 
 async def test_mcp_offers_and_runs_set_network(fixture_site):
