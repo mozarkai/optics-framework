@@ -517,7 +517,8 @@ def _step_rows(folder: str) -> list[Check]:
     project as it found it and shows only its own rows.
     """
     see_why = f"Run optics dry_run {folder} to see every step it refuses."
-    with tempfile.TemporaryDirectory() as output, contextlib.redirect_stderr(io.StringIO()):
+    with (tempfile.TemporaryDirectory() as output, contextlib.redirect_stderr(io.StringIO()),
+          contextlib.redirect_stdout(io.StringIO())):
         try:
             if not load_test_cases(find_files(folder)[0]):
                 return []

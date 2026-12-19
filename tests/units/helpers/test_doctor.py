@@ -89,6 +89,7 @@ class TestValidateProject:
 
     @pytest.mark.parametrize(("test_cases", "modules", "status", "detail"), [
         ("T,M", "M,Evaluate,y,1", "ok", "optics dry_run passes 1 test case(s)"),
+        ("T,M", "M,Evaluate,y,1\nM,,x", "ok", "optics dry_run passes 1 test case(s)"),
         ("T,Nope", "M,Evaluate,y,1", "fail", "'Nope' is not a keyword or a module. (test case T, module Nope)"),
         ("T,M", "M,Bogus Keyword,x,", "fail", "'Bogus Keyword' is not a keyword. (test case T, module M)"),
         ("T,M", "M,Evaluate,y,${nope}", "fail",
@@ -100,10 +101,11 @@ class TestValidateProject:
         ("T,M", "M,Evaluate,y,1\n" * 600 + "M,Evaluate,y,\udcff", "fail",
          "optics dry_run cannot read a project file that is not UTF-8"),
         ("", "", None, None),
-    ], ids=["steps that run", "a module that is not defined", "a keyword that does not exist",
-            "a name that is not defined", "too many params, in two test cases", "a steps file that is not UTF-8",
+    ], ids=["steps that run", "a row with no step, which the run skips with a warning", "a module that is not defined",
+            "a keyword that does not exist", "a name that is not defined", "too many params, in two test cases", "a steps file that is not UTF-8",
             "a new project with no test case"])
-    def test_the_steps_are_checked_as_optics_dry_run_checks_them(self, tmp_path, test_cases, modules, status, detail):
+    def test_the_steps_are_checked_as_optics_dry_run_checks_them(self, tmp_path, capsys, test_cases, modules, status,
+                                                                 detail):
         reports = tmp_path / "demo" / "reports"
         folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG + f"json_log: true\njson_path: '{reports / 'logs.json'}'\n"
                                                                   f"log_path: '{reports / 'run.log'}'\n")
@@ -120,3 +122,5 @@ class TestValidateProject:
         assert os.listdir(reports) == []
         # Windows cannot remove a folder holding a file that is still open, so the dry run's logs must be closed.
         assert _file_logs() == logs_before
+        # Doctor prints only its own report, so the dry run's logs must not reach the terminal.
+        assert capsys.readouterr() == ("", "")
