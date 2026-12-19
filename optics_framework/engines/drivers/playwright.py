@@ -2067,8 +2067,9 @@ class Playwright(DriverInterface):
                     return await self.page.evaluate(script)
                 return await self.page.evaluate(script, args[0] if len(args) == 1 else list(args))
             except PlaywrightError as e:
-                # Each engine words it differently: "Illegal return statement", "return not in function", ...
-                if "SyntaxError" not in str(e) or "return" not in str(e).lower():
+                # A parse error, so the script did not run. Firefox's "return not in function" names no SyntaxError.
+                message = str(e)
+                if not (("SyntaxError" in message and "return" in message.lower()) or "return not in function" in message):
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
 
