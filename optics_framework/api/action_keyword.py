@@ -267,7 +267,9 @@ def _wait_params(url: Any, method: Any, status: Any, path: Any, condition: Any, 
         raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
     if condition is not None and not path:
         raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
-    parsed = prepare_response_assertion(path, condition if _known(condition) else None) if _known(path) else None
+    parsed = None
+    if _known(path):
+        parsed = prepare_response_assertion(path, condition if _known(condition) else None)
     code = _bounded(status, "status", 100, 599) if _known(status) and str(status).strip() else None
     method = _method_of(method)
     if code is not None and isinstance(method, str) and method.upper() == EVENT:
