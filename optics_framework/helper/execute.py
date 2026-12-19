@@ -20,7 +20,7 @@ from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
-from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
+from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers, preserved_logging_state
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
@@ -1273,8 +1273,14 @@ def dryrun_main(
 
 
 def dry_run_project(args: RunnerArgs) -> bool:
-    """Dry-run the project as ``args`` select it; True when every check passed."""
-    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+    """Dry-run the project as ``args`` select it; True when every check passed.
+
+    The dry run reconfigures the process's loggers for the project it checks, so
+    their levels and handlers are restored afterwards: an in-process caller keeps
+    logging as it did before the check.
+    """
+    with preserved_logging_state():
+        return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
 
 
 def dry_run_note(output: OutputMode) -> None:
