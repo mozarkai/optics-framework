@@ -161,3 +161,22 @@ class TestDragElement:
         with pytest.raises(OpticsError) as missed:
             action.drag_element("Groceries", "Done")
         assert (missed.value.code, missed.value.message, phone.drags) == (Code.E0201, "'Done' is not on the screen.", [])
+
+class TestWaitForResponse:
+    @pytest.mark.parametrize("method", ["stauts=200", "timout=5", "metod=POST", "STAUTS=200"])
+    def test_a_misspelt_param_read_as_the_method_is_refused_before_the_wait(self, keywords, method):
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.wait_for_response("/api/x", method=method, timeout="10")
+        assert (refused.value.code, phone.waits) == (Code.E0403, [])
+
+    @pytest.mark.parametrize("method", ["POST", "post", "PURGE", "EVENT"])
+    def test_a_method_token_still_waits(self, keywords, method):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", method=method, timeout="10")
+        assert phone.waits == [("/api/x", method, None, 10.0)]
+
+    def test_no_method_waits(self, keywords):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", timeout="10")
+        assert phone.waits == [("/api/x", None, None, 10.0)]
