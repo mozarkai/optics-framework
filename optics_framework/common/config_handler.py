@@ -193,6 +193,15 @@ def is_devices_block(value: Any) -> bool:
     ))
 
 
+def is_config_file(data: Any) -> bool:
+    """True for a YAML file that a run reads as its config: a devices block, or ``driver_sources`` with ``elements_sources``."""
+    if not isinstance(data, dict):
+        return False
+    if is_devices_block(data.get("devices")):
+        return True
+    return "driver_sources" in data and ("element_sources" in data or "elements_sources" in data)
+
+
 def _resolve_fields(resolver: "_Resolver", data: dict) -> dict:
     if "element_sources" in data:
         data = dict(data)
