@@ -498,7 +498,7 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml."), *ignored]
     if not devices:
         return {"": data}, ignored
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
