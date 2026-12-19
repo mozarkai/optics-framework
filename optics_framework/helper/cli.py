@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import sys
 from collections.abc import Callable
@@ -121,6 +122,16 @@ class GenerateCommand(Command):
         )
 
 
+def _seconds(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 0, not {raw!r}")
+    return value
+
+
 def _run_server(run: Callable[..., None], **options: object) -> None:
     """Run a server; a setting it refuses at startup shows in the start panel, not as an unexpected error."""
     try:
@@ -143,12 +154,17 @@ class ServerCommand(Command):
         parser.add_argument(
             "--workers", type=int, default=1, help="Number of worker processes (default: 1)"
         )
+        parser.add_argument(
+            "--keep-alive", type=_seconds, default=None, metavar="SECONDS",
+            help="Seconds an idle kept-alive connection stays open (default: OPTICS_KEEP_ALIVE_S, else 5)",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
         from optics_framework.helper.serve import run_uvicorn_server
 
-        _run_server(run_uvicorn_server, host=args.host, port=args.port, workers=args.workers)
+        _run_server(run_uvicorn_server, host=args.host, port=args.port, workers=args.workers,
+                    keep_alive_s=args.keep_alive)
 
 
 class MCPCommand(Command):

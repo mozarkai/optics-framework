@@ -15,6 +15,8 @@ from optics_framework.common.logging_config import internal_logger
 
 ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
 ENV_DRAIN_TIMEOUT_S = "OPTICS_DRAIN_TIMEOUT_S"
+ENV_KEEP_ALIVE_S = "OPTICS_KEEP_ALIVE_S"
+UVICORN_KEEP_ALIVE_S = 5
 RETRY_AFTER_S = 5
 
 Readiness = Literal["ready", "full", "draining"]
@@ -42,6 +44,11 @@ def max_sessions() -> int:
 def drain_timeout_s() -> float:
     """Seconds a SIGTERM waits for open sessions to end, from ``OPTICS_DRAIN_TIMEOUT_S``; 0 (the default) stops at once."""
     return _env_number(ENV_DRAIN_TIMEOUT_S, float)
+
+
+def keep_alive_s() -> float:
+    """Seconds an idle kept-alive connection stays open, from ``OPTICS_KEEP_ALIVE_S``; 0 or unset is uvicorn's 5."""
+    return _env_number(ENV_KEEP_ALIVE_S, float) or UVICORN_KEEP_ALIVE_S
 
 
 class ServerState:

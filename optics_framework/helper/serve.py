@@ -63,7 +63,8 @@ def _apply_optics_logging_to_uvicorn() -> None:
             print("Error applying optics logging to uvicorn, and internal_logger is unavailable.")
 
 
-def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
+def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int = 1,
+                       keep_alive_s: Optional[float] = None):
     # Before uvicorn: one that cannot build the guards still listens, answering every request with 500.
     check_http_guards()
     _apply_optics_logging_to_uvicorn()
@@ -96,7 +97,8 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         "root": {"handlers": ["console"], "level": "DEBUG"},
     }
 
-    options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config}
+    options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config,
+               "timeout_keep_alive": keep_alive_s if keep_alive_s is not None else _read_keep_alive()}
     if workers > 1:
         if sys.platform == "win32":
             internal_logger.warning(WINDOWS_WORKERS_WARNING, workers)
@@ -110,6 +112,15 @@ def _read_server_ops() -> tuple[int, float]:
 
     try:
         return max_sessions(), drain_timeout_s()
+    except ValueError as e:
+        raise SystemExit(f"optics serve: {e}") from e
+
+
+def _read_keep_alive() -> float:
+    from optics_framework.common.server_ops import keep_alive_s
+
+    try:
+        return keep_alive_s()
     except ValueError as e:
         raise SystemExit(f"optics serve: {e}") from e
 

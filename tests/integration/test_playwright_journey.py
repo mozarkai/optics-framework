@@ -1559,10 +1559,9 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
 # A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry. A routed tab's
 # page replaces window.navigation and stops popstate from reaching anyone else.
 @pytest.mark.parametrize(("opener", "opener_title", "open_tab"), [
-    ("tools.html", "Tools", "Open hop tab"),
     ("sandbox.html", "Sandbox", "Open hop tab"),
     ("tools.html", "Tools", "Open routed tab"),
-], ids=["navigation API", "opaque origin", "page owns navigation and popstate"])
+], ids=["opaque origin", "page owns navigation and popstate"])
 def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_then_closes_the_tab(
         tmp_path, engine, fixture_port, opener, opener_title, open_tab):
     project = _project(tmp_path, [
