@@ -737,7 +737,8 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
 
 def test_typed_value_and_target_extracts_for_typing_keywords():
     assert mcp_server._typed_value_and_target("enter_text", {"element": "Password", "text": "s3cr3t"}) == ("s3cr3t", "Password")
-    assert mcp_server._typed_value_and_target("enter_text_using_keyboard", {"text": "1234"}) == ("1234", "")
+    assert mcp_server._typed_value_and_target("enter_text_using_keyboard", {"text_input": "1234"}) == ("1234", "")
+    assert mcp_server._typed_value_and_target("enter_number", {"element": "PIN", "number": "9876"}) == ("9876", "PIN")
     assert mcp_server._typed_value_and_target("press_element", {"element": "Login", "text": "ignored"}) == ("", "")
 
 
@@ -757,13 +758,34 @@ def test_record_keyword_step_masks_secret_typed_value():
         secret=True,
         at=1.0,
     )
-    assert len(session.steps) == 1
-    step = session.steps[0]
-    assert step.secret is True
-    assert step.typed == "hunter2"
-    assert step.prepared.calls[0].params["text"] == trajectory.MASK
+    mcp_server._record_keyword_step(
+        slot,
+        "enter_number",
+        {"element": "PIN", "number": "4321"},
+        ok=True,
+        result="ok",
+        typed="4321",
+        secret=True,
+        at=2.0,
+    )
+    mcp_server._record_keyword_step(
+        slot,
+        "enter_text_using_keyboard",
+        {"text_input": "9999"},
+        ok=True,
+        result="ok",
+        typed="9999",
+        secret=True,
+        at=3.0,
+    )
+    assert len(session.steps) == 3
+    assert session.steps[0].prepared.calls[0].params["text"] == trajectory.MASK
+    assert session.steps[1].prepared.calls[0].params["number"] == trajectory.MASK
+    assert session.steps[2].prepared.calls[0].params["text_input"] == trajectory.MASK
     doc = trajectory.session_document(session.steps, "s1", "mcp")
     assert "hunter2" not in str(doc)
+    assert "4321" not in str(doc)
+    assert "9999" not in str(doc)
     assert trajectory.MASK in doc["steps"][0]["message"]
 
 
