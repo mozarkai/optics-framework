@@ -2577,10 +2577,11 @@ def test_a_stream_a_frame_in_a_blank_popup_opened_before_optics_attached_is_clai
         async with playwright_api.async_playwright() as pw:
             context = (await pw.chromium.connect_over_cdp(remote_headless_chromium)).contexts[0]
             await context.pages[0].goto(f"{shop}/network.html")
-            await context.pages[0].evaluate(
-                "() => { const popup = window.open('', '_blank'); popup.document.title = 'Blank popup';"
-                " popup.document.body.innerHTML = '<iframe src=\"/events.html\"></iframe>'; }")
-            popup = context.pages[-1]
+            async with context.pages[0].expect_popup() as opened:
+                await context.pages[0].evaluate(
+                    "() => { const popup = window.open('', '_blank'); popup.document.title = 'Blank popup';"
+                    " popup.document.body.innerHTML = '<iframe src=\"/events.html\"></iframe>'; }")
+            popup = await opened.value
             await popup.frame_locator("iframe").get_by_text("Stream ready").wait_for(timeout=5000)
 
     asyncio.run(load())
