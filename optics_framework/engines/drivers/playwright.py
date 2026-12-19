@@ -161,6 +161,9 @@ class Playwright(DriverInterface):
       const Native = window.EventSource;
       if (!Native || Native.__opticsRecorded) return;
       const listen = Native.prototype.addEventListener;
+      // Only a stream has a readyState: a prototype, such as that of a class the page derives from EventSource, has none.
+      const readyState = Object.getOwnPropertyDescriptor(Native.prototype, 'readyState').get;
+      const isStream = value => { try { readyState.call(value); return true; } catch (_) { return false; } };
       const report = (source, event) => {
         if (!(event instanceof MessageEvent)) return;
         try {
@@ -196,13 +199,21 @@ class Playwright(DriverInterface):
       // Records a stream the page opened before the recorder ran, from now on: each type it listens for later,
       // and the types it already listens for. The page's own addEventListener on the stream, if it set one, still runs.
       Recorded.__opticsAdopt = (source, types) => {
-        if (!source.__opticsTypes) {
+        if (!isStream(source)) return;
+        if (!Object.hasOwn(source, '__opticsTypes')) {
           record(source, []);
           const previous = source.addEventListener;
-          source.addEventListener = function (type, ...rest) {
-            follow(this, type);
+          // The page may call its method detached, as when it bound it to the stream.
+          const tracked = function (type, ...rest) {
+            follow(source, type);
             return previous.call(this, type, ...rest);
           };
+          const own = Object.getOwnPropertyDescriptor(source, 'addEventListener');
+          if (own && 'value' in own && !own.writable) {
+            if (own.configurable) Object.defineProperty(source, 'addEventListener', {...own, value: tracked});
+          } else {
+            source.addEventListener = tracked;
+          }
         }
         for (const type of types) follow(source, type);
       };

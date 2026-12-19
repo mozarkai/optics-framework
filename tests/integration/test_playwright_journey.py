@@ -2636,6 +2636,31 @@ def test_adoption_keeps_the_pages_own_add_event_listener_on_an_earlier_stream(tm
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("stream", [
+    "window.orders = new EventSource('/api/events'); orders.addEventListener = orders.addEventListener.bind(orders);"
+    " window.listen = (type, handle) => { const add = orders.addEventListener; add(type, handle); };",
+    "window.orders = new EventSource('/api/events'); Object.defineProperty(orders, 'addEventListener',"
+    " {value: orders.addEventListener.bind(orders), writable: false, configurable: true});"
+    " window.listen = (type, handle) => orders.addEventListener(type, handle);",
+    "class Feed extends EventSource {} window.orders = new Feed('/api/events');"
+    " window.listen = (type, handle) => orders.addEventListener(type, handle);",
+], ids=["its bound method called detached", "its read-only method", "its own EventSource class"])
+def test_a_stream_opened_before_optics_attached_records_each_type_the_page_listens_for(
+        tmp_path, shop, remote_headless_chromium, stream):
+    # Before Optics attached, the page opened the stream as in each row; it listens for order events only after.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        f"() => {{ {stream} orders.onmessage = () => {{}}; window.heard = []; }}")
+    project = _project(tmp_path, [
+        _step("Execute Script", "() => listen('order', event => heard.push(JSON.parse(event.data).n))"),
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 2,timeout=5",
+        "Execute Script,() => heard.join(' '),store_as=heard",
+        "Assert Equality,${heard},1",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
     project = _project(tmp_path, [
         f"Launch App,{shop}/network.html",
