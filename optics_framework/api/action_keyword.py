@@ -1598,8 +1598,10 @@ class ActionKeyword:
         """
         Press a device key by keycode, for system/hardware keys with no on-screen element.
 
-        On Android the keycode is the numeric KeyEvent code (3 = HOME, 4 = BACK, 66 = ENTER,
-        187 = RECENTS); TV platform profiles map it to their remote-control key instead.
+        A key name such as ``enter``, ``tab``, ``backspace`` or ``delete`` (any case, with or without
+        ``<...>``) names the same key on Appium, BLE, TN3270, Chrome and Playwright. On Android the keycode
+        may also be the numeric KeyEvent code (3 = HOME, 4 = BACK, 66 = ENTER, 187 = RECENTS) or an
+        Android key name (``KEYCODE_VOLUME_UP``); TV platform profiles map it to their remote-control key.
 
         :param keycode: The keycode to be pressed.
         :param event_name: The event triggering the press.
