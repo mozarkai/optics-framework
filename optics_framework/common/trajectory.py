@@ -101,15 +101,9 @@ class HealTurn:
     left: str = ""
 
 
-def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
-    """Return ``png`` with every secret row's bounds blacked out, or ``None`` if redaction cannot be guaranteed.
-
-    Returns ``None`` when ``png`` or ``snap`` is missing, when any secret row lacks valid pixel bounds,
-    or when the image cannot be decoded with Pillow.
-    """
-    if not png or snap is None:
-        return None
-    secret_boxes: list[tuple[int, int, int, int]] = []
+def _secret_boxes(snap: Snapshot) -> list[tuple[int, int, int, int]] | None:
+    """Return validated pixel boxes for every secret row, or ``None`` if any lacks valid bounds."""
+    boxes: list[tuple[int, int, int, int]] = []
     for row in getattr(snap, "all_rows", ()):
         if not (row.secret or ("input" in row.act and is_secret(row, snap))):
             continue
@@ -119,7 +113,12 @@ def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
         x1, y1, x2, y2 = (int(v) for v in bounds)
         if x2 <= x1 or y2 <= y1:
             return None
-        secret_boxes.append((x1, y1, x2, y2))
+        boxes.append((x1, y1, x2, y2))
+    return boxes
+
+
+def _black_out_boxes(png: bytes, boxes: Sequence[tuple[int, int, int, int]]) -> bytes | None:
+    """Black out ``boxes`` inside ``png`` using Pillow, returning ``None`` if decoding fails."""
     try:
         from PIL import Image, ImageDraw
     except ImportError:
@@ -131,7 +130,7 @@ def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
             width, height = canvas.size
             draw = ImageDraw.Draw(canvas)
             fill = (0, 0, 0, 255) if mode == "RGBA" else (0, 0, 0)
-            for x1, y1, x2, y2 in secret_boxes:
+            for x1, y1, x2, y2 in boxes:
                 cx1, cy1 = max(0, x1), max(0, y1)
                 cx2, cy2 = min(width, x2), min(height, y2)
                 if cx2 > cx1 and cy2 > cy1:
@@ -141,6 +140,20 @@ def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
             return buf.getvalue()
     except Exception:
         return None
+
+
+def redact_screenshot(png: bytes, snap: Snapshot | None) -> bytes | None:
+    """Return ``png`` with every secret row's bounds blacked out, or ``None`` if redaction cannot be guaranteed.
+
+    Returns ``None`` when ``png`` or ``snap`` is missing, when any secret row lacks valid pixel bounds,
+    or when the image cannot be decoded with Pillow.
+    """
+    if not png or snap is None:
+        return None
+    boxes = _secret_boxes(snap)
+    if boxes is None:
+        return None
+    return _black_out_boxes(png, boxes)
 
 
 @dataclass
