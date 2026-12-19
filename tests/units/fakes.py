@@ -117,6 +117,7 @@ class Phone:
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
         self.holds, self.drags, self.scripts = [], [], []
+        self.waits = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -257,6 +258,10 @@ class PhoneDriver(DriverInterface):
 
     def read_alert(self):
         return None
+
+    def wait_for_response(self, url, method=None, status=None, timeout=30):
+        self.phone.waits.append((url, method, status, timeout))
+        return {"url": url, "method": method or "GET", "status": status or 200, "headers": {}, "body": None}
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
