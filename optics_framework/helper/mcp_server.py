@@ -1138,12 +1138,18 @@ def _record_keyword_step(
         text=typed,
     )
     prepared = Prepared(action=action, calls=(Call(keyword=slug, params=shown_params),))
-    fail_obj = error if isinstance(error, Fail) else (Fail("error", str(error)) if error is not None else None)
+    if isinstance(error, Fail):
+        fail_obj: Fail | None = error
+    elif error is not None:
+        fail_obj = Fail("error", str(error))
+    else:
+        fail_obj = None
+    verdict = Verdict(verified="unknown" if ok else "fail", checks=(), untested=(), diff=None, vision=False)
     slot.session.steps.append(
         Step(
             action=action,
             ok=ok,
-            verdict=Verdict(verified=False),
+            verdict=verdict,
             before=before,
             after=after,
             prepared=prepared,
@@ -1158,6 +1164,54 @@ def _record_keyword_step(
     )
 
 
+async def _execute_recorded_keyword(
+    slot: _Slot,
+    session_id: str,
+    slug: str,
+    request_params: Mapping[str, Any],
+) -> Any:
+    """Expand refs, run ``slug`` through execute_keyword, and append a trajectory step."""
+    start_at = time.time()
+    request_params = await slot.session.expand_refs(slug, dict(request_params))
+    typed, target_raw = _typed_value_and_target(slug, request_params)
+    before = None
+    secret = False
+    if typed:
+        before = await _safe_read_snapshot(slot)
+        if before is None:
+            # Fail closed: an unreadable screen must mask typed text.
+            secret = True
+        else:
+            from optics_framework.common.screen_snapshot import is_secret as _is_secret
+
+            secret = _is_secret(None, before, target_raw)
+    slot.last_used = time.monotonic()
+    request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
+    heals: list[dict[str, Any]] = []
+    try:
+        with trajectory.collecting_heals() as heals:
+            response = await expose_api.execute_keyword(session_id, request)
+    except Exception as exc:
+        after = await _safe_read_snapshot(slot)
+        _record_keyword_step(
+            slot, slug, request_params, ok=False, error=exc,
+            before=before, after=after, typed=typed, secret=secret,
+            heals=heals, at=start_at,
+        )
+        raise
+    else:
+        after = await _safe_read_snapshot(slot)
+        _record_keyword_step(
+            slot, slug, request_params, ok=True, result=_result(response),
+            before=before, after=after, typed=typed, secret=secret,
+            heals=heals, at=start_at,
+        )
+        return response
+    finally:
+        if not is_read_only(slug):
+            slot.session.refs.latest = None
+
+
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
     """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
 
@@ -1170,46 +1224,9 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         if slot is None:
             raise ToolError(str(_unknown_session(session_id)))
         request_params = _stringify_params(kwargs)
-        start_at = time.time()
-        typed, target_raw = "", ""
-        secret = False
-        before = None
         try:
             async with slot.lock:
-                request_params = await slot.session.expand_refs(slug, request_params)
-                typed, target_raw = _typed_value_and_target(slug, request_params)
-                if typed:
-                    before = await _safe_read_snapshot(slot)
-                    if before is None:
-                        # Fail closed: an unreadable screen must mask typed text.
-                        secret = True
-                    else:
-                        from optics_framework.common.screen_snapshot import is_secret as _is_secret
-                        secret = _is_secret(None, before, target_raw)
-                slot.last_used = time.monotonic()
-                request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
-                heals: list[dict[str, Any]] = []
-                try:
-                    with trajectory.collecting_heals() as heals:
-                        response = await expose_api.execute_keyword(session_id, request)
-                except Exception as exc:
-                    after = await _safe_read_snapshot(slot)
-                    _record_keyword_step(
-                        slot, slug, request_params, ok=False, error=exc,
-                        before=before, after=after, typed=typed, secret=secret,
-                        heals=heals, at=start_at,
-                    )
-                    raise
-                else:
-                    after = await _safe_read_snapshot(slot)
-                    _record_keyword_step(
-                        slot, slug, request_params, ok=True, result=_result(response),
-                        before=before, after=after, typed=typed, secret=secret,
-                        heals=heals, at=start_at,
-                    )
-                finally:
-                    if not is_read_only(slug):
-                        slot.session.refs.latest = None
+                response = await _execute_recorded_keyword(slot, session_id, slug, request_params)
         except Fail as exc:
             raise ToolError(str(exc)) from exc
         except HTTPException as exc:
