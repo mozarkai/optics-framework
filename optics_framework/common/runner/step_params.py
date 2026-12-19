@@ -633,7 +633,9 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
     A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
-    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check or its params do not bind.
+    That value may be a ``key=value`` the run binds by name, so when the keyword takes named params, each positional param
+    after it and each param the step leaves out are ``None`` too. Other text is as written, since the keyword reads it itself.
+    ``None`` when the step has no such check or its params do not bind.
     """
     signature = readable_signature(method) if getattr(method, "_dry_run_args_check", None) is not None else None
     if signature is None:
@@ -649,21 +651,31 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
         # The step's own check raises what binding these params raises.
         return None
     raw = _values_by_slot(method, written)
+    by_slot = {**dict(zip(pos_slots, passed)), **{named_slots[name]: value for name, value in named.items()}}
+    nameable = [param.name for param in signature.parameters.values() if param.kind in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)]
 
-    def as_run_reads(slot: int, value: Any) -> Any:
-        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(value, elements)
-        return None if utils.whole_var_name(raw[slot]) is not None and unknown else value
+    def only_run_knows(slot: int) -> bool:
+        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(by_slot[slot], elements)
+        return utils.whole_var_name(raw[slot]) is not None and bool(unknown)
 
+    def binds_at_run(slot: int) -> bool:
+        return bool(nameable) and utils.whole_var_name(written[slot]) is not None and only_run_knows(slot)
+
+    def as_run_reads(slot: int) -> Any:
+        return None if only_run_knows(slot) else by_slot[slot]
+
+    loose = min((slot for slot in by_slot if binds_at_run(slot)), default=None)
     try:
-        arguments = signature.bind(
-            *(as_run_reads(slot, value) for slot, value in zip(pos_slots, passed)),
-            **{name: as_run_reads(named_slots[name], value) for name, value in named.items()},
+        arguments = (signature.bind if loose is None else signature.bind_partial)(
+            *(as_run_reads(slot) for slot in pos_slots if loose is None or slot < loose),
+            **{name: as_run_reads(slot) for name, slot in named_slots.items() if not binds_at_run(slot)},
         ).arguments
     except TypeError:
         # Params the keyword cannot take fail the step's own check.
         return None
     variadic = [param.name for param in signature.parameters.values() if param.kind is param.VAR_POSITIONAL]
-    return {**dict.fromkeys(variadic, ()), **arguments}
+    unbound = dict.fromkeys(nameable) if loose is not None else {}
+    return {**dict.fromkeys(variadic, ()), **unbound, **arguments}
 
 
 def check_dry_run_args(method: Callable[..., Any] | None, arguments: dict[str, Any] | None) -> None:
