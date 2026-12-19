@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from prompt_toolkit.keys import Keys
 
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, Call, Focus, Prepared, Step
@@ -12,7 +14,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentResult, AgentStep, NaturalLanguageAgent
 from optics_framework.common.screen_snapshot import Verdict
-from optics_framework.helper import live
+from optics_framework.helper import live, live_tui
 from optics_framework.helper.live import LiveController
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
@@ -38,13 +40,60 @@ def _controller(tmp_path, keyword_map, elements=None):
     ctrl._action_keyword = None
     ctrl.recorded, ctrl.saved = [], True
     ctrl.trace = trajectory.Builder()
+    ctrl.exported_steps = 0
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
     ctrl.session = _session(elements or ElementData())
     ctrl.device, ctrl.config = None, SimpleNamespace(devices={})
     ctrl.session_id, ctrl.folder_path, ctrl._session_stamp = "live-1", str(tmp_path), STAMP
     ctrl._secret_names, ctrl._agent_elements, ctrl._typed_secrets = set(), set(), set()
+    ctrl._stored_names, ctrl._unsaved_stores = set(), {}
+    ctrl._artifacts_dir = str(tmp_path / "no_artifacts")
     return ctrl
+
+
+class _TUIApp:
+    def __init__(self):
+        self.tasks = []
+        self.exited = False
+
+    def create_background_task(self, coro):
+        self.tasks.append(asyncio.create_task(coro))
+
+    def invalidate(self):
+        pass
+
+    def exit(self):
+        self.exited = True
+
+    async def finish(self):
+        while self.tasks:
+            await asyncio.wait_for(self.tasks.pop(0), 5)
+
+
+def _tui(controller, monkeypatch):
+    app = _TUIApp()
+    monkeypatch.setattr(live_tui, "get_app", lambda: app)
+    return live_tui.LiveTUI(controller), app
+
+
+def _submit(tui, command):
+    tui.input_buffer.text = command
+    tui._on_enter()
+
+
+def _press(tui, key):
+    binding = tui.app.key_bindings.get_bindings_for_keys((key,))[-1]
+    binding.handler(SimpleNamespace())
+
+
+def _messages(tui):
+    return "\n".join(entry.message or entry.raw for entry in tui.entries)
+
+
+def _record_keyword(ctrl, monkeypatch, command="press_element //button"):
+    monkeypatch.setattr(live, "read_screen", lambda _keywords, png=None: [dict(ADD)])
+    ctrl.run_keyword(command)
 
 
 def _not_found(element):
@@ -258,6 +307,146 @@ def test_nothing_to_export_says_what_to_do_first(tmp_path):
 
     with pytest.raises(OpticsError, match="run a keyword or an instruction first"):
         ctrl.export()
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        pytest.param("/quit", id="quit"),
+        pytest.param("/exit", id="exit"),
+        pytest.param(Keys.ControlD, id="ctrl-d"),
+        pytest.param(Keys.ControlC, id="idle-ctrl-c"),
+    ],
+)
+def test_quit_warns_about_unexported_steps_and_a_second_quit_exits(tmp_path, monkeypatch, trigger):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch)
+        ctrl.save("Case", "Actions")
+        tui, app = _tui(ctrl, monkeypatch)
+
+        if trigger in ("/quit", "/exit"):
+            _submit(tui, trigger)
+        else:
+            _press(tui, trigger)
+
+        warning = _messages(tui)
+        assert app.exited is False
+        assert "2 trajectory step(s) are not exported" in warning
+        assert "Use /export [folder] to keep them" in warning
+        _submit(tui, "/quit")
+        assert app.exited is True
+
+    asyncio.run(journey())
+
+
+def test_quit_warns_once_for_unsaved_recording_and_unexported_steps(tmp_path, monkeypatch):
+    ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+    _record_keyword(ctrl, monkeypatch, "press_element //secret-widget")
+    tui, app = _tui(ctrl, monkeypatch)
+
+    _submit(tui, "/quit")
+
+    warning = _messages(tui)
+    assert app.exited is False
+    assert warning.count("recorded step(s) are unsaved") == 1
+    assert warning.count("trajectory step(s) are not exported") == 1
+    assert "1 recorded step(s) are unsaved" in warning
+    assert "2 trajectory step(s) are not exported" in warning
+    assert "Use /save <test_case> <module_name> to keep them" in warning
+    assert "Use /export [folder] to keep them" in warning
+    assert "secret-widget" not in warning
+    _submit(tui, "/quit")
+    assert app.exited is True
+
+
+def test_successful_export_clears_only_trajectory_warning_until_save(tmp_path, monkeypatch):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch)
+        tui, app = _tui(ctrl, monkeypatch)
+
+        _submit(tui, "/export")
+        await app.finish()
+        assert "Exported 2 trajectory step(s)" in _messages(tui)
+
+        _submit(tui, "/quit")
+        warning = _messages(tui)
+        assert app.exited is False
+        assert "recorded step(s) are unsaved" in warning
+        assert "trajectory step(s) are not exported" not in warning
+
+        _submit(tui, "/save Case Actions")
+        _submit(tui, "/quit")
+        assert app.exited is True
+
+    asyncio.run(journey())
+
+
+def test_quit_counts_only_steps_added_after_the_last_export(tmp_path, monkeypatch):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch)
+        tui, app = _tui(ctrl, monkeypatch)
+
+        _submit(tui, "/export")
+        await app.finish()
+        _submit(tui, "/save First Actions")
+        _record_keyword(ctrl, monkeypatch)
+        _submit(tui, "/save Second Actions")
+        _submit(tui, "/quit")
+
+        warning = _messages(tui)
+        assert app.exited is False
+        assert "2 trajectory step(s) are not exported" in warning
+        assert "4 trajectory step(s) are not exported" not in warning
+
+    asyncio.run(journey())
+
+
+def test_quit_warns_again_after_a_command_resumes_the_session(tmp_path, monkeypatch):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch)
+        tui, app = _tui(ctrl, monkeypatch)
+
+        _submit(tui, "/quit")
+        assert app.exited is False
+        assert "2 trajectory step(s) are not exported" in _messages(tui)
+
+        _submit(tui, "/export")
+        await app.finish()
+        _record_keyword(ctrl, monkeypatch)
+        _submit(tui, "/quit")
+
+        warning = _messages(tui)
+        assert app.exited is False
+        assert warning.count("trajectory step(s) are not exported") == 2
+        _submit(tui, "/quit")
+        assert app.exited is True
+
+    asyncio.run(journey())
+
+
+def test_failed_export_keeps_the_quit_warning(tmp_path, monkeypatch):
+    async def journey():
+        ctrl = _controller(tmp_path, {"press_element": lambda element: None})
+        _record_keyword(ctrl, monkeypatch, "press_element //secret-widget")
+        tui, app = _tui(ctrl, monkeypatch)
+
+        _submit(tui, "/export ../outside")
+        await app.finish()
+        assert "Export failed" in _messages(tui)
+        _submit(tui, "/quit")
+
+        warning = _messages(tui)
+        assert app.exited is False
+        assert "2 trajectory step(s) are not exported" in warning
+        assert "secret-widget" not in warning
+        _submit(tui, "/quit")
+        assert app.exited is True
+
+    asyncio.run(journey())
 
 
 def test_an_instruction_whose_keyword_loses_the_session_exports_that_keyword(tmp_path, monkeypatch):
