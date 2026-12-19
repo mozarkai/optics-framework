@@ -73,6 +73,41 @@ An exception leaving the block retains the traces, and `optics.run_artifact_path
 lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
 discards the traces.
 
+### Browsers behind other windows
+
+On macOS, set `capabilities.background: true` on a `playwright`, `selenium` or `chrome`
+driver to keep a headed browser behind the windows of the app you use, so you can work
+while the run goes on. Optics does not bring a browser window to the front, takes
+screenshots through the browser's debugger, and gives the front back when the browser
+takes it. The run log says so at the start of the session.
+
+```yaml
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: false
+        background: true
+```
+
+- `playwright`: Chromium, and an Electron app that `app` names. Optics opens its pages
+  behind your windows, and gives the front back when a browser or an app that it starts
+  on this Mac, or a window that a page opens, takes it. A browser that Optics reaches
+  through `url` also opens its pages behind, with no give-back. A headless browser has
+  no window, so the setting changes nothing there; a headed Firefox or WebKit stops the
+  session with `E0501`.
+- `selenium`: Chrome through a ChromeDriver. Chrome starts in front and a window switch
+  brings it to the front for a moment; with a ChromeDriver on this Mac, Optics gives the
+  front back after the start, after a window switch and after each action that opens a
+  window. A window that a page opens later, on its own, can stay in front. A headless
+  Chrome ignores the setting; another browser stops the session with `E0501`.
+- `chrome`: your own browser through the Optics extension. Optics does not focus its
+  window, and gives the front back after a start that opened the browser and after a
+  press that opens a popup. After you update Optics, run `optics chrome setup` and
+  reload the extension; an older extension stops the session with `E0501`. The give-back
+  starts when the bridge of the older Optics stops, after ten idle minutes.
+- On Windows or Linux, a headed browser on this computer stops the session with `E0501`.
+
 ### Android Appium failure recordings
 
 Set `capabilities.record_on_failure` to `true` on an Android Appium driver to
@@ -109,6 +144,7 @@ driver_sources:
         auto_setup: true          # bootstrap extension files and native host manifests on first run
         trusted_input: false      # dispatch real CDP mouse input for element presses
         capture_responses: false  # read fetch and XHR responses for Wait For Response
+        background: false         # keep the browser behind your windows (macOS)
         allowed_origins:          # optional allowlist of http(s)://host[:port] origins
           - "https://app.example.com"
         element_timeout_ms: 10000

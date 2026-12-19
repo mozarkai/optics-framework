@@ -68,24 +68,6 @@ def pid_alive(pid: int) -> bool:
     return bool(out) and not out.startswith("Z")
 
 
-@pytest.fixture(scope="session")
-def chromium_binary() -> str:
-    """A Chromium that accepts --load-extension: OPTICS_CHROME_E2E_BIN, else the one Playwright installed."""
-    override = os.environ.get("OPTICS_CHROME_E2E_BIN")
-    found = override or _playwright_chromium()
-    if found and os.path.isfile(found) and os.access(found, os.X_OK):
-        return found
-    if os.environ.get("CI"):
-        pytest.fail(f"no Chromium for the chrome bridge e2e (OPTICS_CHROME_E2E_BIN={override!r}, Playwright: {found!r})")
-    pytest.skip("no Chromium that accepts --load-extension: set OPTICS_CHROME_E2E_BIN or run `playwright install chromium`")
-
-
-def _playwright_chromium() -> str | None:
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as playwright:
-        return playwright.chromium.executable_path
-
-
 class _SiteHandler(http.server.SimpleHTTPRequestHandler):
     hits: Counter[str] = Counter()
 
@@ -225,10 +207,12 @@ class Bridge:
         return self.devtools.evaluate(token, expression)
 
 
-def _launch_chromium(binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str) -> subprocess.Popen:
+def _launch_chromium(
+    binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str, *, headless: bool = True,
+) -> subprocess.Popen:
     args = [
         binary,
-        "--headless=new",
+        *(["--headless=new"] if headless else []),
         # Containers and CI runners give Chromium no usable sandbox on Linux.
         *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
         "--use-mock-keychain",
@@ -278,8 +262,8 @@ def _stop_bridge_processes(bridge: Bridge) -> list[str]:
 
 
 @contextlib.contextmanager
-def running_bridge(binary: str, site_url: str, *, with_host: bool = True) -> Iterator[Bridge]:
-    """A headless Chromium wired to Optics the way a user's is: ``ensure_bootstrapped`` writes the launcher and manifest."""
+def running_bridge(binary: str, site_url: str, *, with_host: bool = True, headless: bool = True) -> Iterator[Bridge]:
+    """A Chromium wired to Optics the way a user's is: ``ensure_bootstrapped`` writes the launcher and manifest."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="ocbe", dir=tempfile.gettempdir()))
     user_data = work / "udd"
     with pytest.MonkeyPatch.context() as env:
@@ -294,7 +278,9 @@ def running_bridge(binary: str, site_url: str, *, with_host: bool = True) -> Ite
         install.ensure_bootstrapped()
         if not with_host:
             shutil.rmtree(user_data / "NativeMessagingHosts")
-        chrome = _launch_chromium(binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html")
+        chrome = _launch_chromium(
+            binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html", headless=headless,
+        )
         try:
             devtools = Devtools(user_data)
         except BaseException:
