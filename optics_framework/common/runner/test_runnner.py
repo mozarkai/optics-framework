@@ -9,6 +9,7 @@ import contextvars
 import importlib.util
 import tempfile
 import threading
+import shlex
 import shutil
 import sys
 import logging
@@ -287,12 +288,21 @@ _PYTEST_FAILED = "Pytest execution failed"
 
 
 def _pytest_cov_runs() -> bool:
-    """Whether pytest will load pytest-cov. Installed is not enough: ``-p no:cov`` in PYTEST_ADDOPTS, or turning plugin autoload off, leaves the flag unknown."""
+    """Whether pytest will load pytest-cov, which decides whether ``--no-cov`` is a flag it knows.
+
+    Following pytest: ``-p no:cov`` (or ``no:pytest_cov``) in PYTEST_ADDOPTS turns the plugin off, ``-p pytest_cov``
+    loads it even when PYTEST_DISABLE_PLUGIN_AUTOLOAD is set, and otherwise it loads when autoload is on.
+    """
     if importlib.util.find_spec("pytest_cov") is None:
         return False
-    if os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+    args = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    plugins = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-p"]
+    plugins += [arg[2:] for arg in args if arg.startswith("-p") and len(arg) > 2]
+    if any(name in ("no:cov", "no:pytest_cov") for name in plugins):
         return False
-    return not any(arg.endswith(("no:cov", "no:pytest_cov")) for arg in os.environ.get("PYTEST_ADDOPTS", "").split())
+    if "pytest_cov" in plugins:
+        return True
+    return not os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
 
 
 def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
