@@ -286,6 +286,15 @@ _STOPPED = "The run was stopped."
 _PYTEST_FAILED = "Pytest execution failed"
 
 
+def _pytest_cov_runs() -> bool:
+    """Whether pytest will load pytest-cov. Installed is not enough: ``-p no:cov`` in PYTEST_ADDOPTS, or turning plugin autoload off, leaves the flag unknown."""
+    if importlib.util.find_spec("pytest_cov") is None:
+        return False
+    if os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+        return False
+    return not any(arg.endswith(("no:cov", "no:pytest_cov")) for arg in os.environ.get("PYTEST_ADDOPTS", "").split())
+
+
 def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
     handler = get_junit_handler_registry().get_handler(session_id)
     if handler is not None:
@@ -1450,8 +1459,8 @@ def runner():
 
         junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
         loop = asyncio.get_running_loop()
-        # --no-cov keeps a --cov from the environment out of the run, but only pytest-cov knows the flag.
-        no_coverage = ["--no-cov"] if importlib.util.find_spec("pytest_cov") else []
+        # --no-cov keeps a --cov from the environment out of the run, but only a pytest that loads pytest-cov knows the flag.
+        no_coverage = ["--no-cov"] if _pytest_cov_runs() else []
 
         def invoke_pytest() -> int:
             # stdout carries the run's progress lines, bound before pytest starts: pytest
