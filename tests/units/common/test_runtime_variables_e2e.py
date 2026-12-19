@@ -451,12 +451,14 @@ def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, cap
     ([("Wait For Response", "/api/x", "method=EVENT", "path=$.items")], None),
     ([("Evaluate", "${code}", "200"), ("Wait For Response", "/api/x", "status=${code}")], None),
     ([("Evaluate", "${items}", "'$.items'"), ("Wait For Response", "/api/x", "path=${items}", "condition=len($) > 0")], None),
+    ([("Condition", "1 == 1", "Store Status"), ("Wait For Response", "/api/x", "${status_param}")], None),
 ], ids=["a status no response has", "a status with method=EVENT", "a condition without a path", "a JSONPath that does not parse",
         "a condition that does not parse", "a negative timeout", "a status from the elements no response has", "a valid wait",
-        "an event with a path", "a status an earlier step stores", "a path an earlier step stores, with a condition"])
+        "an event with a path", "a status an earlier step stores", "a path an earlier step stores, with a condition",
+        "a named status a branch stores over its elements value"])
 def test_a_dry_run_refuses_a_wait_for_response_the_run_refuses(run, device, steps, failure):
-    project = ({"M": steps}, {"TC": ["M"]})
-    elements = ELEMENTS | {"bad_status": "999"}
+    project = ({"M": steps, "Store Status": [("Evaluate", "${status_param}", "'status=200'")]}, {"TC": ["M"]})
+    elements = ELEMENTS | {"bad_status": "999", "status_param": "status=999"}
     checked = run(*project, elements=elements, dry=True)
     ran = run(*project, elements=elements)
 
