@@ -69,8 +69,11 @@ class TestValidateProject:
         ("name: []", "config: file", "fail", "name: Input should be a valid string", False),
         ("save_captures: []", "config: file", "fail", "save_captures: Input should be a valid boolean", False),
         ("include: smoke", "config: file", "fail", "include: Input should be a valid list", False),
+        ("123: metadata", "config: file", "fail", "123: put the key in quotes", False),
+        ("devices: [pixel, iphone]\nname: []", "config: devices", "info", "not a devices block", False),
     ], ids=["a devices block that the config refuses", "a devices key of the project's own",
-            "a name that is not a string", "a save_captures that is not a boolean", "an include that is not a list"])
+            "a name that is not a string", "a save_captures that is not a boolean", "an include that is not a list",
+            "a key that YAML reads as a number", "a devices key of the project's own, in a config the run refuses"])
     def test_the_config_is_checked_as_the_run_reads_it(self, tmp_path, extra, row, status, detail, runnable):
         raw = project_config.render_project_config(IOS_ANSWERS) + extra + "\n"
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}

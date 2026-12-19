@@ -756,6 +756,9 @@ def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: s
 
 def config_from(data: Mapping[str, Any]) -> Config:
     """``Config(**data)``; a value that is not valid raises E0501 naming its field and the value."""
+    if keys := [str(key) for key in data if not isinstance(key, str)]:
+        # YAML reads an unquoted 123 or true as a number or bool, which Config(**data) cannot take as a field name.
+        raise OpticsError(Code.E0501, message="; ".join(f"{key}: put the key in quotes" for key in keys))
     try:
         return Config(**data)
     except ValidationError as e:
