@@ -1819,9 +1819,10 @@ class Appium(DriverInterface):
         ``written_key`` does not know, such as ``MENU`` or ``VOLUME_UP``."""
         unmarked = utils.strip_sensitive_prefix(str(keycode))
         written = unmarked.strip()
-        if written.isascii() and written.isdigit():
-            return int(written)
-        name = written.strip("<>").upper()
+        bare = written.strip("<>").strip()
+        if bare.isascii() and bare.isdigit():
+            return int(bare)
+        name = bare.upper()
         code = _android_key(name) if name.startswith("KEYCODE_") else None
         if code is None:
             key = written_key(written)

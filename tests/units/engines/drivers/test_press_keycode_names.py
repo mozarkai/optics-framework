@@ -71,6 +71,7 @@ def _tn3270(monkeypatch, written):  # noqa: ARG001 - every driver is driven the 
 
 @pytest.mark.parametrize(("press", "written", "pressed"), [
     pytest.param(_android, "66", [66], id="Android, a keycode number"),
+    pytest.param(_android, "<66>", [66], id="Android, an angle-bracketed keycode number"),
     pytest.param(_android, "KEYCODE_ENTER", [66], id="Android, an Android key name"),
     pytest.param(_android, "<enter>", [66], id="Android, an angle-bracketed name"),
     pytest.param(_android, "esc", [111], id="Android, a synonym"),
