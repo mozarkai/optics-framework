@@ -24,6 +24,10 @@ def installed(monkeypatch):
     ("-p pytest_cov -p no:cov", False, False),            # a disable beats a load
     ("--deselect=no:cov --cov=sample", False, True),      # an option value is not a plugin switch
     ('--cov-report="-p no:cov"', False, True),            # quoted text is not a plugin switch
+    ("-p no:cov -p pytest_cov", False, True),             # the last -p entry decides, as pytest applies them in order
+    ("-p ' no:cov '", False, False),                      # pytest strips each operand
+    ("--disable-plugin-autoload", False, False),          # the command-line form of autoload off
+    ("--disable-plugin-autoload -p pytest_cov", False, True),
 ])
 def test_pytest_cov_runs_when_pytest_will_load_it(installed, monkeypatch, addopts, autoload_off, expected):
     if addopts is not None:
