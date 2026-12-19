@@ -81,6 +81,36 @@ devices:
             ctrl.teardown()
 
 
+class TestSwitchDevice:
+    def test_switching_the_device_keeps_the_apis_of_the_project(self, monkeypatch):
+        from appium import webdriver as appium_webdriver
+
+        from tests.units.fake_appium import AppiumServer
+
+        monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+        project_dir = _project("""
+driver_sources:
+  - appium: {enabled: true, url: "http://appium.test:4723", capabilities: {platformName: Android}}
+elements_sources:
+  - appium_find_element: {enabled: true}
+""")
+        with open(os.path.join(project_dir, "api.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "api:\n  collections:\n    shop:\n      name: Shop\n      base_url: http://127.0.0.1:9\n"
+                "      apis:\n        session:\n          name: Session\n          endpoint: /session\n"
+                "          request:\n            method: GET\n"
+            )
+        ctrl = LiveController(project_dir)
+        try:
+            loaded = ctrl.session.apis
+            assert list(loaded.collections) == ["shop"]
+            ctrl.switch_device("emulator-5556")
+            assert ctrl.active_target_label == "emulator-5556"
+            assert ctrl.session.apis is loaded
+        finally:
+            ctrl.teardown()
+
+
 class TestApiOnlyLiveMode:
     _API_ONLY = """
     driver_sources:

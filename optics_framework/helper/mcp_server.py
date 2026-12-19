@@ -1529,7 +1529,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ))] = None,
         text_detection: Annotated[list[str] | None, Field(description="OCR engines; omit for the default.")] = None,
         image_detection: Annotated[list[str] | None, Field(description="Image engines; omit for the default.")] = None,
-        project_path: Annotated[str, Field(description="Folder with image templates.")] = "",
+        project_path: Annotated[str, Field(description="Folder with image templates and API files.")] = "",
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
