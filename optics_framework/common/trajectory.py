@@ -173,11 +173,12 @@ class Builder:
     def agent(
         self, message: str, calls: Sequence[tuple[str, Mapping[str, Any]]], outcome: str, at: float, *,
         reasoning: str = "", deterministic: bool = False, heals: Sequence[dict[str, Any]] = (),
-        screenshot_png: bytes | None = None,
+        screenshot_png: bytes | None = None, screenshot_snap: Snapshot | None = None,
     ) -> None:
         """An agent step whose ``calls`` ran; ``outcome`` is what they did, the observation of the last one.
 
         ``deterministic`` marks Optics running what a person typed: no model chose it (ATIF ``llm_call_count`` 0).
+        Screenshots are always redacted against ``screenshot_snap`` and omitted if redaction fails.
         """
         n = len(self.steps) + 1
         tool_calls = [
@@ -185,8 +186,9 @@ class Builder:
             for i, (name, arguments) in enumerate(calls, 1)
         ]
         result: dict[str, Any] = {"content": outcome}
-        if screenshot_png is not None:
-            result["extra"] = {"screenshot": f"data:image/png;base64,{base64.b64encode(screenshot_png).decode('ascii')}"}
+        redacted = redact_screenshot(screenshot_png, screenshot_snap) if screenshot_png is not None else None
+        if redacted is not None:
+            result["extra"] = {"screenshot": f"data:image/png;base64,{base64.b64encode(redacted).decode('ascii')}"}
         if tool_calls:
             result["source_call_id"] = tool_calls[-1]["tool_call_id"]
         refs = [{"trajectory_id": self._embed(heal)} for heal in heals]
@@ -234,11 +236,17 @@ class Builder:
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
     """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole.
 
-    ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into MASK."""
+    ATIF's own fields and redacted PNG data URLs are left as they are: a secret that reads ``agent`` or ``a`` must
+    not turn a step's source into MASK or corrupt base64 image data."""
     if isinstance(value, str):
         return _masked_text(value, secrets)
     if isinstance(value, dict):
-        return {key: item if key in _PROTOCOL else masked(item, secrets) for key, item in value.items()}
+        return {
+            key: item
+            if key in _PROTOCOL or (key == "screenshot" and isinstance(item, str) and item.startswith("data:image/png;base64,"))
+            else masked(item, secrets)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [masked(item, secrets) for item in value]
     return value
@@ -314,6 +322,7 @@ def step_outcome(step: Step) -> str:
 def add_step(
     builder: Builder, step: Step, reasoning: str = "", *,
     include_screenshots: bool = False, screenshot_png: bytes | None = None,
+    screenshot_snap: Snapshot | None = None,
 ) -> None:
     """One ``AgentSession`` step, with the heals that ran inside it.
 
@@ -322,10 +331,12 @@ def add_step(
     """
     if step.secret and step.typed:
         builder.typed_secrets.add(step.typed)
-    redacted = redact_screenshot(screenshot_png, step.after) if (include_screenshots and screenshot_png) else None
+    snap = screenshot_snap if screenshot_snap is not None else step.after
     builder.agent(
         describe(step), step_calls(step), step_outcome(step), step.at,
-        reasoning=reasoning, heals=step.heals, screenshot_png=redacted,
+        reasoning=reasoning, heals=step.heals,
+        screenshot_png=screenshot_png if include_screenshots else None,
+        screenshot_snap=snap if include_screenshots else None,
     )
 
 
