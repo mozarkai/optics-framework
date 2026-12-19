@@ -733,3 +733,110 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def test_stdio_mcp_check_locators_drives_chrome_vary_screen_while_remote_serve_refuses_chrome(monkeypatch):
+    from optics_framework.common.elementsource_interface import ElementSourceInterface
+    from optics_framework.common.instance_fallback import InstanceFallback
+    from optics_framework.common.models import ElementData
+    from optics_framework.common.strategies import StrategyManager
+    from optics_framework.engines.drivers.chrome import Chrome
+
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    with TestClient(expose_api.app) as http_client:
+        refused = http_client.post("/v1/sessions/start", json={"driver_sources": ["chrome"]})
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["code"] == "E0501"
+    assert "chrome" in refused.json()["detail"]["message"]
+
+    driver = Chrome({"capabilities": {"auto_setup": False, "auto_launch": False, "settle_timeout_ms": 0}})
+    varied: list[tuple[str, object]] = []
+    monkeypatch.setattr(driver, "execute_script", lambda script, *a, **kw: (0, 120) if "scrollTo" not in script and "scrollY" in script else varied.append(("script", script)))
+
+    row_button = {
+        "text": "Pay now", "act": ["tap"], "bounds": [10, 10, 110, 50],
+        "extra": {"tag": "button", "id": "pay-btn"}, "loc": 'css=#pay-btn',
+    }
+
+    class _FakeSource(ElementSourceInterface):
+        def capture(self): return None
+        def assert_elements(self, elements, timeout=30, rule="any", polling_interval=0.5): pass
+        def locate(self, element, index=0):
+            return element if element in ("css=#pay-btn", "Pay now", "id:pay-btn") else None
+        def get_bbox_for_element(self, element):
+            return ((10, 10), (110, 50)) if element else None
+        def count(self, element):
+            return 1 if element in ("css=#pay-btn", "Pay now", "id:pay-btn") else 0
+        def get_interactive_elements(self, filter_config=None):
+            return [row_button]
+        def get_page_source(self): return ("", "")
+
+    _FakeSource.__abstractmethods__ = frozenset()
+    src = _FakeSource()
+    src.driver = driver
+    manager = StrategyManager(InstanceFallback([src]), None, None)
+
+    class _FakeSession:
+        session_id = "chrome-local"
+        device = ""
+        devices: dict = {}
+        keyword_lock = asyncio.Lock()
+        elements = ElementData()
+
+        def __init__(self):
+            self.group = self
+            self.driver = driver
+            self.optics = SimpleNamespace(build=lambda _cls: SimpleNamespace(strategy_manager=manager, element_source=InstanceFallback([src])))
+
+        def on_device(self, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+    fake_session = _FakeSession()
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "stdio-user")
+    monkeypatch.setitem(expose_api.session_manager.sessions, "chrome-local", fake_session)
+    from optics_framework.common.agent_core import AgentSession
+
+    async def read_rows(_png=None):
+        return [row_button]
+
+    async def run_kw(_kw, _params):
+        return None, None
+
+    agent = AgentSession(read_rows, run_kw, {})
+    monkeypatch.setitem(mcp_server._STATES, "chrome-local", mcp_server._Slot(agent, _no_screenshot, owner="stdio-user"))
+
+    try:
+        async def go():
+            async with Client(mcp_server.build_server("core")) as mcp_client:
+                tools = {t.name: t.annotations for t in await mcp_client.list_tools()}
+                await mcp_client.call_tool("observe", {"session_id": "chrome-local"})
+                before_clear = mcp_server._STATES["chrome-local"].session.refs.latest
+                by_ref = await mcp_client.call_tool(
+                    "check_locators",
+                    {"ref": "e1", "looks": ["reread", "scroll"], "session_id": "chrome-local"},
+                )
+                after_check = mcp_server._STATES["chrome-local"].session.refs.latest
+                by_explicit = await mcp_client.call_tool(
+                    "check_locators",
+                    {"locator": "css=#pay-btn", "looks": [], "session_id": "chrome-local"},
+                )
+                return tools["check_locators"], before_clear, by_ref, after_check, by_explicit
+
+        hints, before_clear, by_ref, after_check, by_explicit = _run(go())
+    finally:
+        mcp_server._STATES.pop("chrome-local", None)
+        expose_api.session_manager.sessions.pop("chrome-local", None)
+
+    assert not hints.read_only_hint
+    assert before_clear is not None
+    assert after_check is None
+    assert not by_ref.is_error
+    payload = json.loads(_shown(by_ref))
+    assert [look["name"] for look in payload["looks"]] == ["now", "reread 1", "scroll"]
+    assert any("scrollTo" in str(item) for item in varied)
+    assert payload["candidates"]
+    assert payload["candidates"][payload["order"][0]]["survived"] == len(payload["looks"])
+    explicit_payload = json.loads(_shown(by_explicit))
+    assert [look["name"] for look in explicit_payload["looks"]] == ["now"]
+    assert any(c["locator"] == "css=#pay-btn" for c in explicit_payload["candidates"])
