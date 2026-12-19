@@ -60,14 +60,28 @@ TAP_SCRIPT = r"""
     try {
       const ctx = ensureCtx();
       if (ctx && !hookedMedia.has(this) && typeof this.captureStream === 'function') {
-        hookedMedia.add(this);
-        const stream = this.captureStream();
-        if (stream && stream.getAudioTracks().length > 0) {
-          ctx.createMediaStreamSource(stream).connect(ctx.__opticsProc);
-        }
+        const attach = () => {
+          if (hookedMedia.has(this)) return true;
+          const stream = this.captureStream();
+          if (stream && stream.getAudioTracks().length > 0) {
+            hookedMedia.add(this);
+            ctx.createMediaStreamSource(stream).connect(ctx.__opticsProc);
+            return true;
+          }
+          return false;
+        };
+        if (!attach()) this.addEventListener('loadedmetadata', attach, { once: true });
       }
     } catch (_) {}
     return origPlay.apply(this, args);
+  };
+  window.__opticsAudioTapStop = () => {
+    try {
+      HTMLMediaElement.prototype.play = origPlay;
+      if (tapCtx && typeof tapCtx.close === 'function') tapCtx.close().catch(() => {});
+      tapCtx = null;
+      window.__opticsAudioTapInstalled = false;
+    } catch (_) {}
   };
 })();
 """
@@ -111,10 +125,6 @@ class PlaywrightAudio(AudioSourceInterface):
     def _on_chunk(self, payload: Any) -> None:
         import json
 
-        with self._lock:
-            if self._closed or self._sink is None:
-                return
-            sink = self._sink
         try:
             data = json.loads(payload) if isinstance(payload, str) else payload
             rate = int(data.get("rate") or DEFAULT_SAMPLE_RATE)
@@ -124,17 +134,19 @@ class PlaywrightAudio(AudioSourceInterface):
             return
         if samples.size == 0 or rate <= 0:
             return
-        self._remember(samples, rate)
-        sink.sound(samples, rate, CHANNEL, time.monotonic(), 0)
-
-    def _remember(self, samples: np.ndarray, rate: int) -> None:
-        cap = int(max(0.0, self._max_buffer_s) * rate)
         with self._lock:
-            self._buffer.append((samples, rate))
-            self._buffered_samples += int(samples.size)
-            while self._buffer and self._buffered_samples > cap:
-                dropped, _ = self._buffer.popleft()
-                self._buffered_samples -= int(dropped.size)
+            if self._closed or self._sink is None:
+                return
+            self._remember_locked(samples, rate)
+            self._sink.sound(samples, rate, CHANNEL, time.monotonic(), 0)
+
+    def _remember_locked(self, samples: np.ndarray, rate: int) -> None:
+        cap = int(max(0.0, self._max_buffer_s) * rate)
+        self._buffer.append((samples, rate))
+        self._buffered_samples += int(samples.size)
+        while self._buffer and self._buffered_samples > cap:
+            dropped, _ = self._buffer.popleft()
+            self._buffered_samples -= int(dropped.size)
 
     def close(self) -> None:
         with self._lock:
