@@ -623,6 +623,12 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
+def _values_by_slot(method: Callable[..., Any], params: list[str]) -> dict[int, str]:
+    """Each param's value by its slot: a ``key=value`` param's value when ``key`` names a param, any other param as written."""
+    positional, keywords, pos_slots, named_slots = _split_params_with_slots(method, params)
+    return {**dict(zip(pos_slots, positional)), **{slot: keywords[key] for key, slot in named_slots.items()}}
+
+
 def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> dict[str, Any] | None:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
@@ -637,19 +643,21 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
     try:
         passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
+        # The slot each value came from: a whole ${name} may expand to a key=value that binds by name.
+        _, _, pos_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, first, elements))
     except OpticsError:
         # The step's own check raises what binding these params raises.
         return None
-    (raw_passed, raw_named), (first_passed, first_named) = split_params_by_signature(method, written), split_params_by_signature(method, first)
+    raw = _values_by_slot(method, written)
 
-    def as_run_reads(raw: Any, candidate: Any, value: Any) -> Any:
-        unknown = _referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)
-        return None if utils.whole_var_name(raw) is not None and unknown else value
+    def as_run_reads(slot: int, value: Any) -> Any:
+        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(value, elements)
+        return None if utils.whole_var_name(raw[slot]) is not None and unknown else value
 
     try:
         arguments = signature.bind(
-            *(as_run_reads(*param) for param in zip(raw_passed, first_passed, passed)),
-            **{name: as_run_reads(raw_named.get(name, value), first_named.get(name, value), value) for name, value in named.items()},
+            *(as_run_reads(slot, value) for slot, value in zip(pos_slots, passed)),
+            **{name: as_run_reads(named_slots[name], value) for name, value in named.items()},
         ).arguments
     except TypeError:
         # Params the keyword cannot take fail the step's own check.
