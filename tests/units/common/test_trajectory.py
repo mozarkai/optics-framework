@@ -195,7 +195,7 @@ def test_builder_keeps_screenshots_off_by_default():
     doc_no_snap = builder_no_snap.document("s1", "mcp", include_screenshots=True)
     assert "extra" not in doc_no_snap["steps"][0]["observation"]["results"][0]
 
-    # With snapshot, image is redacted and preserved verbatim even if a secret matches base64 text.
+    # With snapshot, image is redacted and preserved verbatim.
     secret_row = SimpleNamespace(secret=True, act=("tap", "input"), bounds=(5, 5, 20, 20), rid="", cls="text_field")
     snap = SimpleNamespace(all_rows=(secret_row,))
     builder_with_img = trajectory.Builder()
@@ -203,7 +203,11 @@ def test_builder_keeps_screenshots_off_by_default():
         "tap Login", [("press_element", {"element": "Login"})], "ok", 1.0,
         screenshot_png=png, screenshot_snap=snap,
     )
-    doc_with_img = builder_with_img.document("s1", "mcp", secrets=("a",), include_screenshots=True)
+    doc_with_img = builder_with_img.document("s1", "mcp", include_screenshots=True)
     assert doc_with_img["extra"] == trajectory.CONTENT_NOTE_WITH_SCREENSHOTS
     url = doc_with_img["steps"][0]["observation"]["results"][0]["extra"]["screenshot"]
     assert url.startswith("data:image/png;base64,")
+
+    # Even a 1-char secret matching base64 alphabet must not corrupt the screenshot data URL.
+    doc_masked = builder_with_img.document("s1", "mcp", secrets=("a",), include_screenshots=True)
+    assert doc_masked["steps"][0]["observation"]["results"][0]["extra"]["screenshot"] == url
