@@ -225,7 +225,7 @@ def _http_method(value: Any) -> str:
         raise OpticsError(
             Code.E0403,
             message=(
-                f"'{method[:20]}' is not an HTTP method: Wait For Response takes url, method, status, path, "
+                "Not an HTTP method: Wait For Response takes url, method, status, path, "
                 "condition and timeout, so a misspelt param such as stauts=200 is read as the method"
             ),
         )
