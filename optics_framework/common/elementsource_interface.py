@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Optional, List, Tuple
 import numpy
 from optics_framework.common.image_decode import decode_image
+from optics_framework.common.page_masking import cached_masked_appium_source, cached_masked_page
 from optics_framework.common.session_liveness import raise_if_session_dead
 
 class ScreenPoint(tuple):
@@ -35,6 +36,15 @@ class ElementSourceInterface(ABC):
 
     def __init__(self, driver: Optional[Any] = None) -> None:
         self.driver = driver
+        self._masked_cache: dict = {}
+
+    def _cached_masked_page(self, html: str) -> Tuple[Any, str]:
+        """``masked_page`` reusing this source's previous parse when the page is unchanged."""
+        return cached_masked_page(self.__dict__.setdefault("_masked_cache", {}), html)
+
+    def _cached_masked_appium(self, driver: Any, source: str) -> Tuple[Any, str]:
+        """``masked_appium_source`` reusing this source's previous parse when unchanged."""
+        return cached_masked_appium_source(self.__dict__.setdefault("_masked_cache", {}), driver, source)
 
     def capture(self) -> numpy.ndarray:
         """Capture the current screen state."""

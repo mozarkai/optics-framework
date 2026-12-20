@@ -8,7 +8,6 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import drop_held_frames, view_held
-from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
 
@@ -68,7 +67,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if not self._reads_native_screen():
             return []
         with self.driver.web_context() as driver:
-            self.tree, _ = masked_page(driver.page_source)
+            self.tree, _ = self._cached_masked_page(driver.page_source)
             return self._web_interactive_elements(filter_config, compact)
 
     def _inspect_nodes(

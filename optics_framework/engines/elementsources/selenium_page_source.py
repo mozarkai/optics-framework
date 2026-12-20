@@ -5,7 +5,6 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
-from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
@@ -33,7 +32,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source
-        self.tree, page_source = masked_page(page_source)
+        self.tree, page_source = self._cached_masked_page(page_source)
         self.root = self.tree
         internal_logger.debug('Page source fetched at: %s', time_stamp)
         return str(page_source), str(time_stamp)
