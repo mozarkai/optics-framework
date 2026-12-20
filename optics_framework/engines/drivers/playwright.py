@@ -40,7 +40,7 @@ from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.network_capture import (
-    NetworkCapture, RawResponse, RequestStart, body_skip_reason, network_action, url_matches,
+    BODY_LIMIT, NetworkCapture, RawResponse, RequestStart, body_skip_reason, network_action, url_matches,
 )
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
@@ -623,16 +623,36 @@ class Playwright(DriverInterface):
                     await cdp.send("Fetch.continueRequest", {"requestId": request_id})
 
     @staticmethod
-    async def _remember_cdp_body(cdp, bodies: dict[tuple[str, str, int], deque[bytes]], params: dict) -> None:
+    def _paused_cdp_body_eligible(method: str, status: Any, headers: dict[str, str]) -> bool:
+        if not isinstance(status, int) or isinstance(status, bool):
+            return False
+        if method.upper() == "HEAD" or status in (204, 205, 304):
+            return False
+        if "chunked" in headers.get("transfer-encoding", "").lower():
+            return False
+        # Require a finite declared Content-Length so open streams (e.g. NDJSON/SSE) are never held until EOF.
+        content_length = headers.get("content-length", "").strip()
+        if not (content_length.isascii() and content_length.isdecimal()):
+            return False
+        if "text/event-stream" in headers.get("content-type", "").lower():
+            return False
+        return body_skip_reason(headers, redirected=300 <= status < 400 and "location" in headers) is None
+
+    @classmethod
+    async def _remember_cdp_body(cls, cdp, bodies: dict[tuple[str, str, int], deque[bytes]], params: dict) -> None:
         request = params.get("request") if isinstance(params.get("request"), dict) else {}
         url = request.get("url")
-        headers = params.get("responseHeaders") if isinstance(params.get("responseHeaders"), list) else []
-        content_type = next(
-            (str(header.get("value", "")).lower() for header in headers
-             if isinstance(header, dict) and str(header.get("name", "")).lower() == "content-type"),
-            "",
-        )
-        if not isinstance(url, str) or "text/event-stream" in content_type:
+        if not isinstance(url, str):
+            return
+        raw_headers = params.get("responseHeaders") if isinstance(params.get("responseHeaders"), list) else []
+        headers = {
+            str(header["name"]).lower(): str(header.get("value", ""))
+            for header in raw_headers
+            if isinstance(header, dict) and isinstance(header.get("name"), str)
+        }
+        method = str(request.get("method", ""))
+        status = params.get("responseStatusCode")
+        if not cls._paused_cdp_body_eligible(method, status, headers):
             return
         try:
             result = await cdp.send("Fetch.getResponseBody", {"requestId": params.get("requestId")})
@@ -644,8 +664,9 @@ class Playwright(DriverInterface):
             body = b64decode(result["body"], validate=True) if result.get("base64Encoded") else result["body"].encode()
         except ValueError:
             return
-        key = (str(request.get("method", "")), url, int(params["responseStatusCode"]))
-        bodies.setdefault(key, deque()).append(body)
+        if len(body) > BODY_LIMIT:
+            return
+        bodies.setdefault((method, url, status), deque()).append(body)
 
     @staticmethod
     def _take_cdp_body(bodies: dict[tuple[str, str, int], deque[bytes]], response) -> bytes | None:
