@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import tempfile
@@ -1174,14 +1175,20 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
     session = _require_session(session_id)
-    held = {name for name, path in session.group.inline_templates.items() if not path.endswith(RECORDING_EXT)}
-    if body.name not in held and len(held) >= MAX_TEMPLATES:
-        raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_TEMPLATES} templates; send one under a name that it has")
-    try:
-        raw = _decode_template_base64(body.image_base64)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
-    return await _keep_upload(session, body.name, raw, TEMPLATE_EXT_PNG)
+    # The count check and the insertion must be atomic per session group: uploads
+    # interleave at the file write, so two new names could otherwise both pass.
+    lock = getattr(session.group, "_template_lock", None)
+    if lock is None:
+        lock = session.group._template_lock = asyncio.Lock()
+    async with lock:
+        held = {name for name, path in session.group.inline_templates.items() if not path.endswith(RECORDING_EXT)}
+        if body.name not in held and len(held) >= MAX_TEMPLATES:
+            raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_TEMPLATES} templates; send one under a name that it has")
+        try:
+            raw = _decode_template_base64(body.image_base64)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
+        return await _keep_upload(session, body.name, raw, TEMPLATE_EXT_PNG)
 
 
 async def _keep_upload(session: Session, name: str, raw: bytes, extension: str) -> Dict[str, str]:
@@ -1195,7 +1202,12 @@ async def _keep_upload(session: Session, name: str, raw: bytes, extension: str) 
     path = os.path.join(base_dir, f"{safe_stem}{extension}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
     for sharing in _sharing(session):
+        displaced = sharing.inline_templates.get(name)
         sharing.inline_templates[name] = path
+        if displaced and displaced != path:
+            # A recording/template of the other kind under this name is replaced; its
+            # file must not linger uncounted on disk.
+            await asyncio.to_thread(pathlib.Path(displaced).unlink, missing_ok=True)
     return {"name": name, "status": STATUS_OK}
 
 
@@ -1272,9 +1284,11 @@ def _request_rows(text: str, field: str) -> list:
     headers = {h.strip().lower() for h in next(csv.reader(io.StringIO(text)), [])}
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
-    rows = csv_rows(io.StringIO(text))
-    if len(rows) > MAX_CSV_ROWS:
+    # Count rows streaming first: materializing every row dict before the cap would
+    # spend the memory the cap exists to bound.
+    if sum(1 for _ in csv.reader(io.StringIO(text))) - 1 > MAX_CSV_ROWS:
         raise OpticsError(Code.E0501, message=f"{field} has more than {MAX_CSV_ROWS} rows")
+    rows = csv_rows(io.StringIO(text))
     for n, row in enumerate(rows, 1):
         filled = any(str(value).strip() for key, value in row.items() if key is not None)
         if filled and not all(row.get(column, "").strip() for column in required):

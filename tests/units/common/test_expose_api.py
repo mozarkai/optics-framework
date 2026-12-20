@@ -319,6 +319,27 @@ def test_an_oversized_template_is_refused_before_it_is_decoded(client, session):
     assert session.inline_templates == {}
 
 
+def test_a_recording_replacing_a_template_removes_the_displaced_image(client, session):
+    payload = {"name": "clip.wav", "image_base64": base64.b64encode(_png(0)).decode("ascii")}
+    assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+    png_path = pathlib.Path(session.inline_templates["clip.wav"])
+
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 800)
+    recording = {"name": "clip.wav", "audio_base64": base64.b64encode(buffer.getvalue()).decode("ascii")}
+    assert client.post(f"/v1/sessions/{session.session_id}/recordings", json=recording).status_code == 200
+
+    assert not png_path.exists()
+    assert session.inline_templates["clip.wav"].endswith(".wav")
+
+
 def test_a_session_csv_past_the_row_cap_is_refused():
     text = "module_name,module_step\n" + "M,Press Element\n" * (expose_api.MAX_CSV_ROWS + 1)
 
