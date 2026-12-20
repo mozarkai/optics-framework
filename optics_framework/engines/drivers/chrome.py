@@ -302,13 +302,21 @@ class Chrome(DriverInterface):
 
     def _request(self, method: str, params: dict[str, Any] | None, timeout_ms: int) -> Any:
         # Once a click opens a window, the window stack cannot identify a front app that had no visible windows.
-        front = mac_front.front_pid() if self._browser_pid is not None and method in {"page.click", "cdp.click"} else None
+        front = None
+
+        def remember_front() -> None:
+            nonlocal front
+            front = mac_front.front_pid()
+
+        # A user can switch apps while a disconnected extension is coming back.
+        watch_click = self._browser_pid is not None and method in {"page.click", "cdp.click"}
         result = self._client.request(
             method,
             self._payload(params, timeout_ms),
             timeout_s=timeout_ms / 1000.0 + 2.0,
             target=self._instance_id,
             reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
+            before_send=remember_front if watch_click else None,
         )
         self._record_notices(result, front if front != self._browser_pid else None)
         return result
