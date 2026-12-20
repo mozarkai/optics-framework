@@ -138,3 +138,21 @@ class TestValidateProject:
         assert os.listdir(reports) == []
         # Doctor prints only its own report, so the dry run's logs must not reach the terminal.
         assert capsys.readouterr() == ("", "")
+
+    @pytest.mark.parametrize("make_unreadable", [
+        pytest.param(lambda path: os.chmod(path, 0), id="a file this account cannot open",
+                     marks=pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                                              reason="Windows and root can read a file whose mode is 0")),
+        pytest.param(lambda path: path.write_bytes(b'{"app": "caf\xe9"}'), id="a file that is not UTF-8"),
+    ])
+    def test_an_event_file_the_run_cannot_read_leaves_the_steps_checked(self, tmp_path, make_unreadable):
+        events = tmp_path / "events.json"
+        events.write_text("{}", encoding="utf-8")
+        make_unreadable(events)
+        folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG + f"event_attributes_json: '{events}'\n")
+        with open(os.path.join(folder, "test_cases.csv"), "w", encoding="utf-8") as fh:
+            fh.write("test_case,test_step\nT,M\n")
+        with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8") as fh:
+            fh.write("module_name,module_step,param_1,param_2\nM,Evaluate,y,1\n")
+        steps = {row.name: row for row in doctor.validate_project(folder)}["project: steps"]
+        assert (steps.status, steps.detail) == ("ok", "optics dry_run passes 1 test case(s)")
