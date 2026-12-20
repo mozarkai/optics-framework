@@ -14,7 +14,7 @@
 	"runArgs": [
 		"--add-host=host.docker.internal:host-gateway"
 	],
-	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install && if [ \"$(dpkg --print-architecture)\" = \"arm64\" ]; then poetry run playwright install-deps chromium && curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb -o /tmp/google-chrome.deb && sudo apt-get install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb; else poetry run playwright install --with-deps chrome; fi && poetry run pre-commit install",
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install --extras web && poetry run pre-commit install && if [ \"$(dpkg --print-architecture)\" = \"arm64\" ]; then poetry run playwright install-deps chromium && curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb -o /tmp/google-chrome.deb && sudo apt-get install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb; else poetry run playwright install --with-deps chrome; fi",
 	"customizations": {
 		"vscode": {
 			"extensions": [
