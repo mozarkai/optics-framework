@@ -1,5 +1,6 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
 import copy
+import logging
 import json
 import re
 import xml.etree.ElementTree as ET #nosec B405
@@ -254,9 +255,10 @@ class JUnitEventHandler(EventSubscriber):
             self.start_errors[session_id] = (start_error, start_code)
 
     async def on_event(self, event: Event) -> None:
-        internal_logger.debug(
-            f"JUnitEventHandler received event: {event.model_dump()}")
-        self.json_events.append(event.model_dump())
+        if internal_logger.isEnabledFor(logging.DEBUG):
+            internal_logger.debug(f"JUnitEventHandler received event: {event.model_dump()}")
+        if self.json_output_path is not None:
+            self.json_events.append(event.model_dump())
         session_id = event.extra.get("session_id") if event.extra else None
         if not session_id and event.entity_type == EntityType.TEST_CASE:
             internal_logger.warning(

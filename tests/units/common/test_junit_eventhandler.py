@@ -119,3 +119,16 @@ async def test_junit_writes_fallback_rescues_and_sanitizes_control_bytes(tmp_pat
     assert missed is not None
     assert "TopSecret42" not in (missed.get("locator") or "")
     assert (missed.get("position"), missed.get("code"), missed.get("time")) == ("1", "E0201", "1.250")
+
+
+@pytest.mark.parametrize("json_log", [False, True], ids=["no_json_log", "json_log"])
+async def test_events_are_retained_only_when_a_json_log_was_asked_for(tmp_path, json_log):
+    registry = JUnitHandlerRegistry()
+    sid = "retain"
+    registry.setup_junit_for_session(sid, _config(tmp_path, json_log=json_log, json_path=tmp_path / "logs.json"))
+    handler = registry.get_handler(sid)
+
+    await handler.on_event(_tc_event(sid, "tc-1", "TC Retain", EventStatus.RUNNING))
+    registry.cleanup_session(sid)
+
+    assert bool(handler.json_events) is json_log
