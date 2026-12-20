@@ -316,6 +316,8 @@ def test_an_oversized_template_is_refused_before_it_is_decoded(client, session):
     resp = client.post(f"/v1/sessions/{session.session_id}/templates", json=payload)
 
     assert resp.status_code == 400
+    # The size refusal, not the invalid-image one the NUL bytes would also earn.
+    assert "at most 7 MiB" in resp.json()["detail"]
     assert session.inline_templates == {}
 
 
@@ -338,6 +340,19 @@ def test_a_recording_replacing_a_template_removes_the_displaced_image(client, se
 
     assert not png_path.exists()
     assert session.inline_templates["clip.wav"].endswith(".wav")
+
+
+def test_a_refused_request_template_leaves_no_override_behind(session):
+    images = {
+        "good": base64.b64encode(_png(0)).decode("ascii"),
+        "huge": "A" * (expose_api.MAX_TEMPLATE_BYTES * 4 // 3 + 1024),
+    }
+
+    pending = expose_api._setup_request_template_overrides(session, images)
+    with pytest.raises(HTTPException):
+        asyncio.run(pending)
+
+    assert session.request_template_overrides == {}
 
 
 def test_a_session_csv_past_the_row_cap_is_refused():

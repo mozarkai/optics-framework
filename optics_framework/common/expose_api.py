@@ -1059,20 +1059,27 @@ async def _setup_request_template_overrides(
     if not template_images:
         return []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
-    for name, b64_value in template_images.items():
-        try:
-            safe_stem = _safe_template_filename(name)
-        except ValueError as e:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail=str(e)) from e  # NOSONAR delete_session turns this into a 500
-        try:
-            raw = _decode_template_base64(b64_value)
-        except (ValueError, OpticsError) as e:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
-        path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-        await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        session.request_template_overrides[name] = path
+    installed: list[str] = []
+    try:
+        for name, b64_value in template_images.items():
+            try:
+                safe_stem = _safe_template_filename(name)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e  # NOSONAR delete_session turns this into a 500
+            try:
+                raw = _decode_template_base64(b64_value)
+            except (ValueError, OpticsError) as e:
+                raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
+            path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
+            await asyncio.to_thread(_write_bytes_to_path, path, raw)
+            session.request_template_overrides[name] = path
+            installed.append(name)
+    except BaseException:
+        # No override may outlive the temp dir deleted below.
+        for name in installed:
+            session.request_template_overrides.pop(name, None)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
     return [temp_dir]
 
 
@@ -1162,6 +1169,14 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
                 )
 
 
+def _upload_lock(group: Session) -> asyncio.Lock:
+    """The lock serializing uploads into one session group, created on first use."""
+    lock = getattr(group, "_template_lock", None)
+    if lock is None:
+        lock = group._template_lock = asyncio.Lock()
+    return lock
+
+
 @app.post(
     "/v1/sessions/{session_id}/templates",
     responses={
@@ -1177,10 +1192,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     session = _require_session(session_id)
     # The count check and the insertion must be atomic per session group: uploads
     # interleave at the file write, so two new names could otherwise both pass.
-    lock = getattr(session.group, "_template_lock", None)
-    if lock is None:
-        lock = session.group._template_lock = asyncio.Lock()
-    async with lock:
+    async with _upload_lock(session.group):
         held = {name for name, path in session.group.inline_templates.items() if not path.endswith(RECORDING_EXT)}
         if body.name not in held and len(held) >= MAX_TEMPLATES:
             raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_TEMPLATES} templates; send one under a name that it has")
@@ -1224,14 +1236,17 @@ async def upload_recording(session_id: str, body: RecordingUpload):
     A recording is a 16-bit WAV file of at most 60 s and 7 MiB, and a session keeps at most 32. Overwrites a recording of the same name.
     """
     session = _require_session(session_id)
-    try:
-        raw = _decode_recording(body)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    held = {name for name, path in session.group.inline_templates.items() if path.endswith(RECORDING_EXT)}
-    if body.name not in held and len(held) >= MAX_RECORDINGS:
-        raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_RECORDINGS} recordings; send one under a name that it has")
-    return await _keep_upload(session, body.name, raw, RECORDING_EXT)
+    # Same lock as template uploads: a same-name template/recording pair must not
+    # interleave so one deletes the other's just-written file.
+    async with _upload_lock(session.group):
+        try:
+            raw = _decode_recording(body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        held = {name for name, path in session.group.inline_templates.items() if path.endswith(RECORDING_EXT)}
+        if body.name not in held and len(held) >= MAX_RECORDINGS:
+            raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_RECORDINGS} recordings; send one under a name that it has")
+        return await _keep_upload(session, body.name, raw, RECORDING_EXT)
 
 
 def _recent_clip(session: Session, last: float) -> Clip:
@@ -1284,9 +1299,12 @@ def _request_rows(text: str, field: str) -> list:
     headers = {h.strip().lower() for h in next(csv.reader(io.StringIO(text)), [])}
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
-    # Count rows streaming first: materializing every row dict before the cap would
-    # spend the memory the cap exists to bound.
-    if sum(1 for _ in csv.reader(io.StringIO(text))) - 1 > MAX_CSV_ROWS:
+    # Count the records csv_rows keeps streaming first: materializing every row dict
+    # before the cap would spend the memory the cap exists to bound. Blank records
+    # (which csv_rows skips) do not count; whitespace-only ones do, as csv_rows keeps them.
+    records = csv.reader(io.StringIO(text))
+    next(records, None)
+    if sum(1 for cells in records if cells) > MAX_CSV_ROWS:
         raise OpticsError(Code.E0501, message=f"{field} has more than {MAX_CSV_ROWS} rows")
     rows = csv_rows(io.StringIO(text))
     for n, row in enumerate(rows, 1):
