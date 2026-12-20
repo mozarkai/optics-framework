@@ -1,12 +1,13 @@
 """Capture policy for sources that report request starts and completed responses."""
 
 import asyncio
+import inspect
 from contextlib import suppress
 import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from threading import Lock
 from typing import Any
@@ -27,6 +28,7 @@ _BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
+_KEPT_BYTES = 20_000_000
 
 
 def network_action(method):
@@ -55,6 +57,53 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
+
+
+@dataclass(frozen=True)
+class _KeptResponse:
+    etag: str
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+
+class _Revalidations:
+    """The last 200 of each GET with an ETag, so a revalidated response reports what the page got.
+
+    A browser that kept a response asks the server whether it changed; on a 304 the page gets the kept response, with
+    the 304's headers merged in. Drivers report that differently: the 304 itself (Firefox, Selenium), or a 200 that
+    carries the 304's headers, so no Content-Type and a Content-Length of 0 (Chromium).
+    """
+
+    def __init__(self, size: int) -> None:
+        self._kept: dict[str, _KeptResponse] = {}
+        self._size, self._used = size, 0
+
+    def kept_for(self, raw: RawResponse) -> RawResponse | None:
+        """``raw`` as the page got it when it revalidates a kept response, else None."""
+        kept = self._kept.get(raw.url) if raw.method == "GET" else None
+        if kept is None or raw.headers.get("etag") != kept.etag:
+            return None
+        if raw.status != 304 and raw.headers.get("content-type"):
+            return None
+        updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
+        return replace(raw, status=kept.status, headers={**kept.headers, **updates}, read_body=lambda: kept.body,
+                       body_size=len(kept.body))
+
+    def keep(self, raw: RawResponse, payload: bytes | None) -> None:
+        etag = raw.headers.get("etag")
+        if raw.method != "GET" or raw.status != 200 or not etag or not payload or len(payload) > BODY_LIMIT:
+            return
+        if (old := self._kept.pop(raw.url, None)) is not None:
+            self._used -= len(old.body)
+        self._kept[raw.url] = _KeptResponse(etag, raw.status, dict(raw.headers), payload)
+        self._used += len(payload)
+        while self._used > self._size:
+            self._used -= len(self._kept.pop(next(iter(self._kept))).body)
+
+    def clear(self) -> None:
+        self._kept.clear()
+        self._used = 0
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -222,6 +271,7 @@ class NetworkCapture:
         # Events have a buffer of their own, so a busy stream never pushes a response out.
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         self._records_events = False
+        self._revalidations = _Revalidations(_KEPT_BYTES)
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
         self._completion_lock = asyncio.Lock()
@@ -238,6 +288,7 @@ class NetworkCapture:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._revalidations.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -273,12 +324,20 @@ class NetworkCapture:
         """Store a completed response from a synchronous source using the shared policy."""
         if start.scope not in self._scopes:
             return
+        raw = self._revalidations.kept_for(raw) or raw
         skip = _body_skip_reason(raw)
-        self._finish_capture(start, raw, None if skip else raw.read_body(), skip)  # type: ignore[arg-type]
+        payload = None if skip else raw.read_body()
+        self._revalidations.keep(raw, payload)  # type: ignore[arg-type]
+        self._finish_capture(start, raw, payload, skip)  # type: ignore[arg-type]
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
+        raw = self._revalidations.kept_for(raw) or raw
         skip = _body_skip_reason(raw)
-        self._finish_capture(start, raw, None if skip else await raw.read_body(), skip)  # type: ignore[misc]
+        payload = None if skip else raw.read_body()
+        if inspect.isawaitable(payload):
+            payload = await payload
+        self._revalidations.keep(raw, payload)
+        self._finish_capture(start, raw, payload, skip)
 
     def _finish_capture(
         self, start: RequestStart, raw: RawResponse, payload: bytes | None, skip: str | None,

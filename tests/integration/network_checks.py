@@ -80,6 +80,15 @@ def check_invalid_wait_leaves_matching_response_available(sdk, url, path, condit
     assert sdk.wait_for_response("/api/fail", path="$.error")["body"] == {"error": "boom"}
 
 
+def check_a_revalidated_response_is_what_the_page_got(sdk):
+    # The second GET is revalidated where the browser keeps the first: the server answers 304 with no body, and the
+    # page reads 200 and the kept JSON. The wait must report that, not the 304.
+    for _ in range(2):
+        sdk.execute_script("fetch('/api/profile')")
+        response = sdk.wait_for_response("/api/profile", path="$.name")
+        assert (response["status"], response["body"]) == (200, {"name": "ravi"})
+
+
 def check_binary_media_type_ignores_filename_parameter(sdk):
     sdk.execute_script("fetch('/api/binary')")
     assert sdk.wait_for_response("/api/binary")["reason"] == "binary"
