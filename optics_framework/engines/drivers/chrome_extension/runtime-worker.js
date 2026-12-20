@@ -24,7 +24,6 @@ const MAX_TIMEOUT_MS = 330000;
 const REPLY_MARGIN_MS = 250;
 const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
-const BODY_SETTLE_TIMEOUT_MS = 5000;
 const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
@@ -1772,12 +1771,14 @@ function restoreHold(session, key, existing, hold, epoch) {
   else session.holds.delete(key);
 }
 
-// Keep Document requests paused only long enough for response bodies already being read to finish, so a navigation
-// cannot clear Chrome's inspector cache under a wait.
+// Read and remember each fetch/XHR body as its response arrives, before a navigation can clear Chrome's inspector cache.
 function fetchPatterns(session) {
   const patterns = session.fetchEnable ? (session.fetchEnable.patterns || [{ urlPattern: '*' }]) : [];
-  if (!session.networkPinned || patterns.some((pattern) => pattern.resourceType === 'Document')) return patterns;
-  return [...patterns, { resourceType: 'Document' }];
+  if (!session.networkPinned) return patterns;
+  const responsePatterns = ['Fetch', 'XHR']
+    .filter((resourceType) => !patterns.some((pattern) => pattern.resourceType === resourceType && pattern.requestStage === 'Response'))
+    .map((resourceType) => ({ resourceType, requestStage: 'Response' }));
+  return [...patterns, ...responsePatterns];
 }
 
 async function syncFetch(session, { bestEffort = false } = {}) {
@@ -1866,12 +1867,46 @@ function urlFits(pattern, url) {
   return ends.includes(url.length);
 }
 
+function pausedContentType(headers) {
+  const header = Array.isArray(headers)
+    ? headers.find((item) => String(item.name).toLowerCase() === 'content-type')
+    : null;
+  return String(header?.value || '').toLowerCase();
+}
+
+async function rememberPausedBody(source, params) {
+  const network = tabStates.get(source.tabId)?.network;
+  if (!network || !params.networkId || pausedContentType(params.responseHeaders).includes('text/event-stream')) return;
+  const declared = Number((params.responseHeaders || []).find((item) => String(item.name).toLowerCase() === 'content-length')?.value);
+  if (Number.isFinite(declared) && declared > MAX_NETWORK_BODY_BYTES) return;
+  try {
+    const result = await cdpSend(source, 'Fetch.getResponseBody', { requestId: params.requestId });
+    if (!result || typeof result.body !== 'string') return;
+    if (bodyBytes(result.body, result.base64Encoded) > MAX_NETWORK_BODY_BYTES) return;
+    network.capturedBodies.set(params.networkId, result);
+    if (network.capturedBodies.size > MAX_NETWORK_EVENTS) {
+      network.capturedBodies.delete(network.capturedBodies.keys().next().value);
+    }
+  } catch {
+    // Chrome keeps no body for some responses; leave the later wait to report it.
+  }
+}
+
+async function answerResponsePaused(source, params) {
+  try {
+    await rememberPausedBody(source, params);
+  } finally {
+    await cdpSend(source, 'Fetch.continueResponse', { requestId: params.requestId })
+      .catch(() => cdpSend(source, 'Fetch.continueRequest', { requestId: params.requestId }).catch(() => {}));
+  }
+}
+
 // A request that fits a mock gets the run's answer, with the headers that let a page of another origin read it.
 // The preflight of such a request is allowed what it asks for, so the request itself is sent and gets the mock.
-async function answerPaused(source, { requestId, request, resourceType }) {
-  if (resourceType === 'Document') {
-    await settleNetworkBodies(tabStates.get(source.tabId)?.network);
-    cdpSend(source, 'Fetch.continueRequest', { requestId }).catch(() => {});
+async function answerPaused(source, params) {
+  const { requestId, request, resourceType } = params;
+  if ('responseStatusCode' in params || 'responseErrorReason' in params) {
+    await answerResponsePaused(source, params);
     return;
   }
   const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks')?.data || [];
@@ -1941,7 +1976,7 @@ async function armNetwork(tabId, buffers) {
     const nextSeq = state.network?.nextSeq ?? 0;
     capture = {
       events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins,
-      received: new Map(), declared: new Map(), pendingBodies: new Set(),
+      received: new Map(), declared: new Map(), pendingBodies: new Set(), capturedBodies: new Map(),
     };
     state.network = capture;
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
@@ -1992,6 +2027,7 @@ function keepNetworkEvent(tabId, method, params) {
     admitRequest(network, params);
     network.received.delete(params.requestId);
     network.declared.delete(params.requestId);
+    network.capturedBodies.delete(params.requestId);
   }
   if (!network.requests.has(params.requestId)) return;
   if (method === 'Network.responseReceived') network.declared.set(params.requestId, declaredBytes(params.response?.headers));
@@ -2005,15 +2041,22 @@ function keepNetworkEvent(tabId, method, params) {
   if (method === 'Network.loadingFinished') {
     const bodyState = { done: false, value: null };
     event.bodyState = bodyState;
-    const pending = keepResponseBody(network, tabId, params);
-    if (pending) {
-      network.pendingBodies.add(pending);
-      pending.then((body) => {
-        bodyState.value = body;
-        bodyState.done = true;
-      }).finally(() => network.pendingBodies.delete(pending));
-    } else {
+    const captured = network.capturedBodies.get(params.requestId);
+    network.capturedBodies.delete(params.requestId);
+    if (captured) {
+      bodyState.value = captured;
       bodyState.done = true;
+    } else {
+      const pending = keepResponseBody(network, tabId, params);
+      if (pending) {
+        network.pendingBodies.add(pending);
+        pending.then((body) => {
+          bodyState.value = body;
+          bodyState.done = true;
+        }).finally(() => network.pendingBodies.delete(pending));
+      } else {
+        bodyState.done = true;
+      }
     }
   }
   network.events.push(event);
@@ -2023,6 +2066,7 @@ function keepNetworkEvent(tabId, method, params) {
     network.requests.delete(params.requestId);
     network.received.delete(params.requestId);
     network.declared.delete(params.requestId);
+    network.capturedBodies.delete(params.requestId);
   }
 }
 
@@ -2039,13 +2083,6 @@ function bodyBytes(body, base64Encoded) {
     return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
   }
   return new TextEncoder().encode(body).length;
-}
-
-async function settleNetworkBodies(network) {
-  if (!network) return;
-  await delay(0);
-  const pending = [...network.pendingBodies];
-  if (pending.length) await waitAtMost(Promise.allSettled(pending), BODY_SETTLE_TIMEOUT_MS);
 }
 
 // Capture a fetch/XHR body while Chrome still holds it: navigation can evict it before a wait reads it.
