@@ -355,6 +355,31 @@ def test_a_refused_request_template_leaves_no_override_behind(session):
     assert session.request_template_overrides == {}
 
 
+def test_a_refused_setup_does_not_remove_a_newer_requests_override(session, monkeypatch):
+    real_decode = expose_api._decode_template_base64
+    calls = 0
+
+    def decode_then_replace(value):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            # A second, overlapping request installs its own override for the same name.
+            session.request_template_overrides["good"] = "newer.png"
+            raise ValueError("refused")
+        return real_decode(value)
+
+    monkeypatch.setattr(expose_api, "_decode_template_base64", decode_then_replace)
+    images = {
+        "good": base64.b64encode(_png(0)).decode("ascii"),
+        "other": base64.b64encode(_png(1)).decode("ascii"),
+    }
+    pending = expose_api._setup_request_template_overrides(session, images)
+    with pytest.raises(HTTPException):
+        asyncio.run(pending)
+
+    assert session.request_template_overrides == {"good": "newer.png"}
+
+
 def test_a_session_csv_past_the_row_cap_is_refused():
     text = "module_name,module_step\n" + "M,Press Element\n" * (expose_api.MAX_CSV_ROWS + 1)
 

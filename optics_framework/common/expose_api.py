@@ -955,6 +955,8 @@ def _decode_template_base64(value: str) -> bytes:
     if len(value) > MAX_TEMPLATE_BYTES * 4 // 3 + len(DATA_URL_PREFIX) + 64:
         raise ValueError(f"A template image is at most {MAX_TEMPLATE_BYTES // 2**20} MiB")
     data = _decode_base64(value)
+    if len(data) > MAX_TEMPLATE_BYTES:
+        raise ValueError(f"A template image is at most {MAX_TEMPLATE_BYTES // 2**20} MiB")
     image_size(data)
     return data
 
@@ -1059,7 +1061,7 @@ async def _setup_request_template_overrides(
     if not template_images:
         return []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
-    installed: list[str] = []
+    installed: list[tuple[str, str]] = []
     try:
         for name, b64_value in template_images.items():
             try:
@@ -1073,11 +1075,13 @@ async def _setup_request_template_overrides(
             path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
             await asyncio.to_thread(_write_bytes_to_path, path, raw)
             session.request_template_overrides[name] = path
-            installed.append(name)
+            installed.append((name, path))
     except BaseException:
-        # No override may outlive the temp dir deleted below.
-        for name in installed:
-            session.request_template_overrides.pop(name, None)
+        # No override may outlive the temp dir deleted below; a newer request's
+        # override for the same name is not this setup's to remove.
+        for name, path in installed:
+            if session.request_template_overrides.get(name) == path:
+                session.request_template_overrides.pop(name, None)
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     return [temp_dir]
@@ -1193,6 +1197,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     # The count check and the insertion must be atomic per session group: uploads
     # interleave at the file write, so two new names could otherwise both pass.
     async with _upload_lock(session.group):
+        _require_session(session_id)  # the group may have stopped while this upload queued
         held = {name for name, path in session.group.inline_templates.items() if not path.endswith(RECORDING_EXT)}
         if body.name not in held and len(held) >= MAX_TEMPLATES:
             raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_TEMPLATES} templates; send one under a name that it has")
@@ -1213,13 +1218,16 @@ async def _keep_upload(session: Session, name: str, raw: bytes, extension: str) 
     os.makedirs(base_dir, exist_ok=True)
     path = os.path.join(base_dir, f"{safe_stem}{extension}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
+    displaced: list[str] = []
     for sharing in _sharing(session):
-        displaced = sharing.inline_templates.get(name)
+        old = sharing.inline_templates.get(name)
         sharing.inline_templates[name] = path
-        if displaced and displaced != path:
-            # A recording/template of the other kind under this name is replaced; its
-            # file must not linger uncounted on disk.
-            await asyncio.to_thread(pathlib.Path(displaced).unlink, missing_ok=True)
+        if old and old != path:
+            displaced.append(old)
+    # Every mapping points at the new file before any displaced file goes, so no
+    # device action can observe a mapping to a missing file.
+    for old in displaced:
+        await asyncio.to_thread(pathlib.Path(old).unlink, missing_ok=True)
     return {"name": name, "status": STATUS_OK}
 
 
@@ -1239,6 +1247,7 @@ async def upload_recording(session_id: str, body: RecordingUpload):
     # Same lock as template uploads: a same-name template/recording pair must not
     # interleave so one deletes the other's just-written file.
     async with _upload_lock(session.group):
+        _require_session(session_id)  # the group may have stopped while this upload queued
         try:
             raw = _decode_recording(body)
         except ValueError as e:
