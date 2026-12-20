@@ -24,6 +24,7 @@ const MAX_TIMEOUT_MS = 330000;
 const REPLY_MARGIN_MS = 250;
 const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
+const BODY_SETTLE_TIMEOUT_MS = 5000;
 const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
@@ -1656,7 +1657,7 @@ async function unpinPageEvents(tabId) {
 
 function onDebuggerEvent(source, method, params) {
   if (method === 'Fetch.requestPaused') {
-    answerPaused(source, params);
+    answerPaused(source, params).catch(() => {});
     return;
   }
   if (NETWORK_EVENTS.has(method)) {
@@ -1688,7 +1689,7 @@ async function attachDebuggerSession(tabId) {
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
   const session = {
-    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, holds: new Map(), detaching: null,
+    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, fetchEnable: null, holds: new Map(), detaching: null,
   };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
@@ -1771,6 +1772,32 @@ function restoreHold(session, key, existing, hold, epoch) {
   else session.holds.delete(key);
 }
 
+// Keep Document requests paused only long enough for response bodies already being read to finish, so a navigation
+// cannot clear Chrome's inspector cache under a wait.
+function fetchPatterns(session) {
+  const patterns = session.fetchEnable ? (session.fetchEnable.patterns || [{ urlPattern: '*' }]) : [];
+  if (!session.networkPinned || patterns.some((pattern) => pattern.resourceType === 'Document')) return patterns;
+  return [...patterns, { resourceType: 'Document' }];
+}
+
+async function syncFetch(session) {
+  const patterns = fetchPatterns(session);
+  if (!patterns.length) return cdpSend(session.target, 'Fetch.disable').catch(() => {});
+  return cdpSend(session.target, 'Fetch.enable', { ...(session.fetchEnable || {}), patterns });
+}
+
+async function runHoldCommand(session, method, args) {
+  if (method === 'Fetch.enable') {
+    session.fetchEnable = { ...(args || {}) };
+    return syncFetch(session);
+  }
+  if (method === 'Fetch.disable') {
+    session.fetchEnable = null;
+    return syncFetch(session);
+  }
+  return cdpSend(session.target, method, args);
+}
+
 async function applyHold(target, session, { key, sig, data, commands, hold, epoch }) {
   const existing = session.holds.get(key);
   // Same commands are already in force (and some, like addVirtualAuthenticator, must not run twice); updated commands run.
@@ -1778,7 +1805,7 @@ async function applyHold(target, session, { key, sig, data, commands, hold, epoc
   if (hold) session.holds.set(key, { sig, data });
   else session.holds.delete(key);
   try {
-    for (const [method, args] of toRun) await cdpSend(target, method, args); // NOSONAR: the commands of a hold run in order.
+    for (const [method, args] of toRun) await runHoldCommand(session, method, args); // NOSONAR: the commands of a hold run in order.
     if (hold && !controlLive(epoch)) failPaused();
   } catch (error) {
     restoreHold(session, key, existing, hold, epoch);
@@ -1837,7 +1864,12 @@ function urlFits(pattern, url) {
 
 // A request that fits a mock gets the run's answer, with the headers that let a page of another origin read it.
 // The preflight of such a request is allowed what it asks for, so the request itself is sent and gets the mock.
-function answerPaused(source, { requestId, request }) {
+async function answerPaused(source, { requestId, request, resourceType }) {
+  if (resourceType === 'Document') {
+    await settleNetworkBodies(tabStates.get(source.tabId)?.network);
+    cdpSend(source, 'Fetch.continueRequest', { requestId }).catch(() => {});
+    return;
+  }
   const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks')?.data || [];
   const mock = mocks.find((candidate) => urlFits(candidate.url, request.url));
   if (!mock) {
@@ -1898,13 +1930,14 @@ async function armNetwork(tabId, buffers) {
   let capture = null;
   try {
     await enableNetworkDomains(session, buffers);
+    await syncFetch(session);
     assertArmLive(session, epoch);
     const state = tabState(tabId);
     // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
     const nextSeq = state.network?.nextSeq ?? 0;
     capture = {
       events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins,
-      received: new Map(), declared: new Map(),
+      received: new Map(), declared: new Map(), pendingBodies: new Set(),
     };
     state.network = capture;
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
@@ -1935,6 +1968,7 @@ async function disarmNetwork(tabId) {
     if (!session.holds.has('network')) await cdpSend(session.target, 'Network.disable').catch(() => {});
     await cdpSend(session.target, 'Performance.disable').catch(() => {});
   }
+  await syncFetch(session);
   touchDebugger(session);
 }
 
@@ -1969,10 +2003,11 @@ function keepNetworkEvent(tabId, method, params) {
     event.bodyState = bodyState;
     const pending = keepResponseBody(network, tabId, params);
     if (pending) {
+      network.pendingBodies.add(pending);
       pending.then((body) => {
         bodyState.value = body;
         bodyState.done = true;
-      });
+      }).finally(() => network.pendingBodies.delete(pending));
     } else {
       bodyState.done = true;
     }
@@ -2000,6 +2035,13 @@ function bodyBytes(body, base64Encoded) {
     return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
   }
   return new TextEncoder().encode(body).length;
+}
+
+async function settleNetworkBodies(network) {
+  if (!network) return;
+  await delay(0);
+  const pending = [...network.pendingBodies];
+  if (pending.length) await waitAtMost(Promise.allSettled(pending), BODY_SETTLE_TIMEOUT_MS);
 }
 
 // Capture a fetch/XHR body while Chrome still holds it: navigation can evict it before a wait reads it.
