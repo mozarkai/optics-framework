@@ -1,6 +1,6 @@
 {
 	"name": "Optics Framework",
-	"image": "mcr.microsoft.com/devcontainers/python:1-3.12-bullseye",
+	"image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
 	"features": {
 		"ghcr.io/devcontainers/features/common-utils:2": {},
 		"ghcr.io/devcontainers/features/docker-outside-of-docker:1": {},
@@ -14,7 +14,7 @@
 	"runArgs": [
 		"--add-host=host.docker.internal:host-gateway"
 	],
-	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install --extras web && poetry run pre-commit install && if [ \"$(dpkg --print-architecture)\" = \"arm64\" ]; then poetry run playwright install-deps chromium && curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb -o /tmp/google-chrome.deb && sudo apt-get install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb; else poetry run playwright install --with-deps chrome; fi",
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install --extras web && poetry run pre-commit install && if [ \"$(dpkg --print-architecture)\" = \"arm64\" ]; then poetry run playwright install --with-deps chromium && curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb -o /tmp/google-chrome.deb && sudo apt-get install -y /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb; else poetry run playwright install --with-deps chrome chromium; fi && poetry run python -c \"from selenium.webdriver.common.selenium_manager import SeleniumManager; SeleniumManager().binary_paths(['--browser', 'chrome'])\"",
 	"customizations": {
 		"vscode": {
 			"extensions": [
