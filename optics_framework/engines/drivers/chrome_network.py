@@ -44,6 +44,7 @@ class ChromeNetwork:
         # Events taken from the extension that no read has yet had time for, oldest first.
         self._backlog: deque[dict[str, Any]] = deque()
         self._refusal: str | None = None
+        self._bodies: dict[str, bytes | None] = {}
 
     def arm(self, tab_id: int) -> None:
         """Count, on ``tab_id``, only the requests that start from now on."""
@@ -80,6 +81,7 @@ class ChromeNetwork:
         if tab_id is None or tab_id == self.tab:
             self._responses.clear()
             self._backlog.clear()
+            self._bodies.clear()
             self._capture.clear()
             self.tab = None
             self._refusal = None
@@ -91,6 +93,7 @@ class ChromeNetwork:
     def _start(self, tab_id: int) -> None:
         self._responses.clear()
         self._backlog.clear()
+        self._bodies.clear()
         self._capture.clear()
         self._capture.action_started()
         self.tab = tab_id
@@ -142,13 +145,23 @@ class ChromeNetwork:
         self._enqueue_events(self._take_events(tab_id, deadline))
         while self._backlog:
             event = self._backlog[0]
+            params = event["params"]
+            request_id = params.get("requestId")
+            embedded = event["method"] == "Network.loadingFinished" and isinstance(request_id, str) and "body" in params
+            if embedded:
+                self._bodies[request_id] = decode_body(params)
             try:
-                self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id, deadline))
+                self._responses.event(tab_id, event["method"], params, lambda rid: self._read_body(tab_id, rid, deadline))
             except _OutOfTime:
                 return
+            finally:
+                if embedded:
+                    self._bodies.pop(request_id, None)
             self._backlog.popleft()
 
     def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
+        if request_id in self._bodies:
+            return self._bodies.pop(request_id)
         left_ms = int((deadline - monotonic()) * 1000)
         if left_ms <= 0:
             raise _OutOfTime

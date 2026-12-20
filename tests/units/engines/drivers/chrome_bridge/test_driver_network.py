@@ -105,6 +105,27 @@ def test_a_wait_claims_the_response_to_the_request_a_press_sent_and_masks_its_co
     assert {key: arm[key] for key in NETWORK_BUFFERS} == NETWORK_BUFFERS
 
 
+def test_a_body_the_extension_kept_is_used_though_chrome_no_longer_holds_it(broker):
+    network = FakeNetwork()
+
+    def press():
+        network.send(7, "r1")
+        params = network.events[7][-1][1]["params"]
+        params.update(body=json.dumps({"n": 2}), base64Encoded=False)
+        # Chrome has already evicted the body by the time the wait asks for it.
+        network.bodies["r1"] = None
+
+    network.on_press.append(press)
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        response = driver.wait_for_response("/api/orders", "GET", 200, 2)
+        driver.terminate()
+
+    assert response["body"] == {"n": 2}
+
+
 def test_a_request_that_began_before_the_press_is_not_claimed_though_its_events_come_after(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: network.send(7, "early", began=network.cutoff[7] - 0.5))

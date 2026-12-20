@@ -1343,6 +1343,10 @@ def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders
     network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 
 
+def test_sdk_response_body_survives_immediate_navigation(orders_sdk):
+    network_checks.check_a_response_body_survives_immediate_navigation(orders_sdk)
+
+
 def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
     network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, SHOP_SEARCH)
 
