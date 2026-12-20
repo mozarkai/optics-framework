@@ -84,7 +84,8 @@ class _Revalidations:
         kept = self._kept.get(raw.url) if raw.method == "GET" else None
         if kept is None or raw.headers.get("etag") != kept.etag:
             return None
-        if raw.status != 304 and raw.headers.get("content-type"):
+        # Only a 304, or Chromium's 200 that names no type, is a revalidation; a 204 or an error is its own answer.
+        if raw.status != 304 and (raw.status != 200 or raw.headers.get("content-type")):
             return None
         updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
         return replace(raw, status=kept.status, headers={**kept.headers, **updates}, read_body=lambda: kept.body,
