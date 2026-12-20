@@ -1867,18 +1867,38 @@ function urlFits(pattern, url) {
   return ends.includes(url.length);
 }
 
-function pausedContentType(headers) {
+const TEXT_MEDIA_TYPES = ['text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded'];
+
+function pausedHeader(headers, lowerName) {
   const header = Array.isArray(headers)
-    ? headers.find((item) => String(item.name).toLowerCase() === 'content-type')
+    ? headers.find((item) => String(item.name).toLowerCase() === lowerName)
     : null;
-  return String(header?.value || '').toLowerCase();
+  return header?.value === undefined ? '' : String(header.value);
+}
+
+function pausedBodyEligible(params) {
+  const status = params.responseStatusCode;
+  const method = String(params.request?.method || '').toUpperCase();
+  if (typeof status !== 'number' || method === 'HEAD' || status === 204 || status === 205 || status === 304) {
+    return false;
+  }
+  const headers = params.responseHeaders;
+  if (status >= 300 && status < 400 && pausedHeader(headers, 'location')) return false;
+  if (pausedHeader(headers, 'transfer-encoding').toLowerCase().includes('chunked')) return false;
+  // Require a finite declared Content-Length within the capture limit so open streams (e.g. NDJSON/SSE) are
+  // never held at the response stage waiting for EOF.
+  const rawLength = pausedHeader(headers, 'content-length').trim();
+  if (!/^\d+$/.test(rawLength)) return false;
+  const declared = Number(rawLength);
+  if (!Number.isSafeInteger(declared) || declared === 0 || declared > MAX_NETWORK_BODY_BYTES) return false;
+  const mediaType = pausedHeader(headers, 'content-type').split(';')[0].trim().toLowerCase();
+  if (mediaType.includes('text/event-stream')) return false;
+  return !mediaType || TEXT_MEDIA_TYPES.some((kind) => mediaType.includes(kind));
 }
 
 async function rememberPausedBody(source, params) {
   const network = tabStates.get(source.tabId)?.network;
-  if (!network || !params.networkId || pausedContentType(params.responseHeaders).includes('text/event-stream')) return;
-  const declared = Number((params.responseHeaders || []).find((item) => String(item.name).toLowerCase() === 'content-length')?.value);
-  if (Number.isFinite(declared) && declared > MAX_NETWORK_BODY_BYTES) return;
+  if (!network || !params.networkId || !network.requests.has(params.networkId) || !pausedBodyEligible(params)) return;
   try {
     const result = await cdpSend(source, 'Fetch.getResponseBody', { requestId: params.requestId });
     if (!result || typeof result.body !== 'string') return;
