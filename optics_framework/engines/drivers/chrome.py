@@ -817,6 +817,8 @@ class Chrome(DriverInterface):
                 message="Chrome blocked the popup that this press opened, because the press carried no user gesture.",
                 hint="Set capabilities.trusted_input: true on the chrome driver; its presses open popups.",
             )
+        if self.capabilities.background:
+            mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
         self._capture_event(event_name)
 
     @_network_action
