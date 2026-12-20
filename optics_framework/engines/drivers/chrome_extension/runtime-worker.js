@@ -29,6 +29,8 @@ const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
 const MAX_NETWORK_BODY_BYTES = 1000000;
+// Keep replies below the native protocol's 64 MiB limit with room for JSON framing and escaping.
+const MAX_NETWORK_TAKE_BYTES = 32 * 1024 * 1024;
 const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
@@ -1962,7 +1964,19 @@ function keepNetworkEvent(tabId, method, params) {
     }
   }
   const event = { seq: network.nextSeq, method, params: networkParams(method, params) };
-  if (method === 'Network.loadingFinished') event.responseBody = keepResponseBody(network, tabId, params);
+  if (method === 'Network.loadingFinished') {
+    const bodyState = { done: false, value: null };
+    event.bodyState = bodyState;
+    const pending = keepResponseBody(network, tabId, params);
+    if (pending) {
+      pending.then((body) => {
+        bodyState.value = body;
+        bodyState.done = true;
+      });
+    } else {
+      bodyState.done = true;
+    }
+  }
   network.events.push(event);
   network.nextSeq += 1;
   if (network.events.length > MAX_NETWORK_EVENTS) network.events.shift();
@@ -2022,22 +2036,36 @@ function responseBrief(response) {
   return response ? { url: response.url, status: response.status, headers: response.headers } : undefined;
 }
 
+function serializedBytes(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
 async function networkTake(params) {
   const tab = await resolveTab(params);
   const network = tabStates.get(tab.id)?.network;
   if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0 };
   const since = Number(params.sinceSeq) || 0;
   network.events = network.events.filter((event) => event.seq >= since);
+  const snapshot = network.events.slice();
+  const cursor = network.nextSeq;
   const events = [];
-  for (const event of network.events) {
+  let bytes = 32;
+  let nextSeq = since;
+  for (const event of snapshot) {
+    if (event.bodyState && !event.bodyState.done) break;
     const kept = { method: event.method, params: event.params };
-    if (event.responseBody) {
-      const body = await event.responseBody;
-      if (body) kept.params = { ...event.params, body: body.body, base64Encoded: Boolean(body.base64Encoded) };
+    if (event.bodyState?.value) {
+      const body = event.bodyState.value;
+      kept.params = { ...event.params, body: body.body, base64Encoded: Boolean(body.base64Encoded) };
     }
+    const size = serializedBytes(kept) + 1;
+    if (events.length && bytes + size > MAX_NETWORK_TAKE_BYTES) break;
     events.push(kept);
+    bytes += size;
+    nextSeq = event.seq + 1;
   }
-  return { events, nextSeq: network.nextSeq };
+  if (!snapshot.length) return { events, nextSeq: cursor };
+  return { events, nextSeq };
 }
 
 async function networkBody(params) {
