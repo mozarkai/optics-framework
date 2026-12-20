@@ -48,12 +48,11 @@ def cached_masked_page(cache: dict, html: str) -> Tuple[Any, str]:
     hash instead of a full parse and password-masking pass.
     """
     key = _source_key(html)
-    if cache.get("key") == key:
-        return cache["value"]
+    entry = cache.get("entry")
+    if entry is not None and entry[0] == key:
+        return entry[1]
     value = masked_page(html)
-    cache.clear()
-    cache["key"] = key
-    cache["value"] = value
+    cache["entry"] = (key, value)
     return value
 
 
@@ -66,12 +65,11 @@ def cached_masked_appium_source(cache: dict, driver: Any, source: str) -> Tuple[
     web = bool(callable(is_web_page) and is_web_page())
     is_web_ui = getattr(driver, "is_web_ui", None)
     key = (_source_key(source), web, bool(web and callable(is_web_ui) and is_web_ui()))
-    if cache.get("key") == key:
-        return cache["value"]
+    entry = cache.get("entry")
+    if entry is not None and entry[0] == key:
+        return entry[1]
     value = masked_appium_source(driver, source)
-    cache.clear()
-    cache["key"] = key
-    cache["value"] = value
+    cache["entry"] = (key, value)
     return value
 
 
