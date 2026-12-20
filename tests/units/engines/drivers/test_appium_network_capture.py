@@ -262,6 +262,23 @@ def test_a_body_is_read_when_the_action_ends_before_chrome_evicts_it(monkeypatch
     optics.close_and_terminate_app()
 
 
+def test_a_failed_eager_body_read_stays_pending_for_the_wait(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    fake.bodies["order"] = WebDriverException("temporary chrome error")
+
+    def on_tap(positions):
+        fake.push_events(*_fetch_events("order", "http://127.0.0.1/api/order", stamp=101.0))
+
+    fake.on_tap = on_tap
+    optics.press_by_coordinates("100", "200")
+    fake.bodies["order"] = {"body": '{"orderId": 42}', "base64Encoded": False}
+    response = optics.wait_for_response("/api/order", method="POST", timeout="1")
+
+    assert response["body"] == {"orderId": 42}
+    optics.close_and_terminate_app()
+
+
 def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
