@@ -301,6 +301,8 @@ class Chrome(DriverInterface):
         return payload
 
     def _request(self, method: str, params: dict[str, Any] | None, timeout_ms: int) -> Any:
+        # Once a click opens a window, the window stack cannot identify a front app that had no visible windows.
+        front = mac_front.front_pid() if self._browser_pid is not None and method in {"page.click", "cdp.click"} else None
         result = self._client.request(
             method,
             self._payload(params, timeout_ms),
@@ -308,7 +310,7 @@ class Chrome(DriverInterface):
             target=self._instance_id,
             reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
         )
-        self._record_notices(result)
+        self._record_notices(result, front if front != self._browser_pid else None)
         return result
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout_ms: int | None = None) -> Any:
@@ -493,16 +495,16 @@ class Chrome(DriverInterface):
         self._forget_tab(closed, _tab_ref(exc.data.get("openerTabId")))
         return self._tab_id is not None
 
-    def _on_notice(self, notice: dict[str, Any]) -> None:
+    def _on_notice(self, notice: dict[str, Any], front: int | None) -> None:
         kind, tab_id, opener = notice.get("kind"), _tab_ref(notice.get("tabId")), _tab_ref(notice.get("openerTabId"))
         if kind == "dialog" and notice.get("message") is not None:
             self._last_dialog_message = str(notice["message"])
         elif kind == "popup" and tab_id is not None and tab_id not in self._tabs:
-            self._adopt_popup(tab_id, opener)
+            self._adopt_popup(tab_id, opener, front)
         elif kind == "closed" and tab_id in self._tabs:
             self._forget_tab(tab_id, opener)
 
-    def _adopt_popup(self, tab_id: int, opener: int | None) -> None:
+    def _adopt_popup(self, tab_id: int, opener: int | None, front: int | None) -> None:
         """Act on a popup from now on; one that closed before the run could take it is let go, and the run stays where it is."""
         try:
             self._take_tab(tab_id, owned=True, opener=opener)
@@ -514,14 +516,14 @@ class Chrome(DriverInterface):
             self._forget_tab(tab_id)
         finally:
             if self.capabilities.background:
-                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
+                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front, owner=self)
 
-    def _record_notices(self, result: Any) -> None:
+    def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):
             return
         for notice in result.get("notices") or ():
             if isinstance(notice, dict):
-                self._on_notice(notice)
+                self._on_notice(notice, front)
         dialog = result.get("dialog")
         if isinstance(dialog, dict) and dialog.get("dialogMessage") is not None:
             self._last_dialog_message = str(dialog["dialogMessage"])
