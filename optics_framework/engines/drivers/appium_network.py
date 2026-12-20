@@ -55,7 +55,10 @@ def network_action(method):
             self._arm_network_capture()
             return method(self, *args, **kwargs)
         finally:
-            self._network_action_active = False
+            try:
+                self._finish_network_capture()
+            finally:
+                self._network_action_active = False
     return marked
 
 
@@ -158,6 +161,17 @@ class AppiumNetwork:
         execute_cdp(driver, "Network.enable", maxTotalBufferSize=20 * BODY_LIMIT, maxResourceBufferSize=BODY_LIMIT)
         execute_cdp(driver, "Performance.enable")
         self._configured = scope
+
+    @property
+    def armed(self) -> bool:
+        return self._active is not None
+
+    def finish(self, driver: WebDriver) -> None:
+        """Read the bodies of the responses the action started while Chrome still holds them."""
+        scope = _target(driver)
+        if scope != self._active:
+            return
+        self._drain(driver, scope, monotonic() + 2.0)
 
     def wait(
         self, driver: WebDriver, url: str, method: str | None,

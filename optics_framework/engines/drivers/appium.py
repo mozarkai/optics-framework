@@ -1272,6 +1272,7 @@ class Appium(DriverInterface):
                     session_id = self.start_session(event_name=event_name)
             self._arm_network_capture()
             self._open_deeplink(self._require_driver(), app_identifier)
+            self._finish_network_capture()
             return session_id
         self._arm_network_capture()
         if not alive:
@@ -1288,6 +1289,7 @@ class Appium(DriverInterface):
             # With no app named, bring back the session's own app: launch_other_app may have put another in front.
             self._bring_to_front(app_identifier or self._own_app())
 
+        self._finish_network_capture()
         internal_logger.debug(f"Launched application with event: {event_name}")
         return session_id if session_id else None
 
@@ -2182,6 +2184,17 @@ class Appium(DriverInterface):
             raise_if_session_dead(error)
             # A native screen or unsupported log transport must leave the action usable.
             network.action_started()
+
+    def _finish_network_capture(self) -> None:
+        network = self._network
+        if network is None or not network.armed or not self._android_network_enabled():
+            return
+        try:
+            with self.web_context(deadline=time.monotonic() + _CAPTURE_RESTORE_S) as driver:
+                network.finish(driver)
+        except (OpticsError, WebDriverException, *TRANSPORT_TIMEOUTS) as error:
+            raise_if_session_dead(error)
+            internal_logger.debug("[Appium] Network bodies were left for the next wait: %s", error)
 
     def _raise_unsupported_capture(self, cause: Exception) -> NoReturn:
         if self._is_remote_caller():
