@@ -109,12 +109,9 @@ class ChromeNetwork:
         # Even a zero-second wait reads the tab's events once, in the time one read may take.
         deadline = monotonic() + (timeout_s or _READ_TIMEOUT_MS / 1000)
 
-        def poll() -> None:
-            self._read_events(tab_id, deadline)
+        def poll() -> bool:
+            return self._read_events(tab_id, deadline)
 
-        if not timeout_s:
-            poll()
-            return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
         return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
 
     def _take_events(self, tab_id: int, deadline: float) -> Any:
@@ -139,10 +136,7 @@ class ChromeNetwork:
         if isinstance(next_seq, int) and not isinstance(next_seq, bool):
             self._next_seq = next_seq
 
-    def _read_events(self, tab_id: int, deadline: float) -> None:
-        """Take the tab's new events and record them in order, until a read finds the wait's time is up: that
-        event and the ones after it wait for the next read."""
-        self._enqueue_events(self._take_events(tab_id, deadline))
+    def _drain_backlog(self, tab_id: int, deadline: float) -> bool:
         while self._backlog:
             event = self._backlog[0]
             params = event["params"]
@@ -151,13 +145,33 @@ class ChromeNetwork:
             if embedded:
                 self._bodies[request_id] = decode_body(params)
             try:
-                self._responses.event(tab_id, event["method"], params, lambda rid: self._read_body(tab_id, rid, deadline))
+                self._responses.event(
+                    tab_id, event["method"], params, lambda rid: self._read_body(tab_id, rid, deadline)
+                )
             except _OutOfTime:
-                return
+                return False
             finally:
                 if embedded:
                     self._bodies.pop(request_id, None)
             self._backlog.popleft()
+        return True
+
+    def _read_events(self, tab_id: int, deadline: float) -> bool:
+        """Drain the tab's ready event batches in order. Returns whether a later event is still pending at the
+        extension, so a zero-second wait can finish its body within the read deadline."""
+        pending = False
+        while True:
+            taken = self._take_events(tab_id, deadline)
+            if taken is None:
+                return pending
+            self._enqueue_events(taken)
+            if not self._drain_backlog(tab_id, deadline) or not isinstance(taken, dict):
+                return pending
+            pending = bool(taken.get("pending"))
+            if pending or not bool(taken.get("more")):
+                return pending
+            if monotonic() >= deadline:
+                return True
 
     def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
         if request_id in self._bodies:

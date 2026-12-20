@@ -369,19 +369,24 @@ class NetworkCapture:
         status: int | None,
         timeout_s: float,
         *,
-        poll: Callable[[], None] | None = None,
+        poll: Callable[[], bool | None] | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
-        """Claim a matching response synchronously, calling ``poll`` between checks when provided."""
+        """Claim a matching response synchronously, calling ``poll`` between checks when provided.
+
+        A zero-second wait stops at once after a poll that reports no pending work.
+        """
         method = self._wanted_method(method)
         end = time.monotonic() + timeout_s if deadline is None else deadline
         while (found := self._claim(scope, url, method, status)) is None:
             if end - time.monotonic() <= 0 or scope not in self._scopes:
                 raise self._timeout(scope, url, method, status, timeout_s)
             if poll is not None:
-                poll()
+                more = poll()
                 if (found := self._claim(scope, url, method, status)) is not None:
                     return found
+                if timeout_s == 0 and not more:
+                    raise self._timeout(scope, url, method, status, timeout_s)
             self._sleep_until(end)
         return found
 

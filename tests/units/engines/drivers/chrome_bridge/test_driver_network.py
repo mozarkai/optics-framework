@@ -280,6 +280,63 @@ def test_a_zero_second_wait_claims_a_response_that_already_came(broker):
     assert (missed.value.code, waited < 1.0) == (Code.E0401, True)
 
 
+def test_a_zero_second_wait_finishes_a_body_the_extension_still_marks_pending(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1"))
+    takes = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            takes.append(params["sinceSeq"])
+            if len(takes) == 1:
+                return {"events": [], "nextSeq": params["sinceSeq"], "pending": True, "more": False}
+            taken = network.handler(method, params)
+            return {**taken, "pending": False, "more": False}
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        response = driver.wait_for_response("/api/orders", None, None, 0)
+        driver.terminate()
+
+    assert response["body"] == {"n": 2}
+    assert len(takes) >= 2
+
+
+def test_a_zero_second_wait_drains_batched_events_before_checking(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: [
+        network.send(7, "other", "https://shop.test/api/other"),
+        network.send(7, "orders"),
+    ])
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method != "network.take":
+            return network.handler(method, params)
+        since = params["sinceSeq"]
+        ready = [(seq, event) for seq, event in network.events.get(7, []) if seq >= since]
+        if not ready:
+            return {"events": [], "nextSeq": since, "pending": False, "more": False}
+        batch = ready[:4]
+        return {
+            "events": [event for _, event in batch],
+            "nextSeq": batch[-1][0] + 1,
+            "pending": False,
+            "more": len(ready) > len(batch),
+        }
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        response = driver.wait_for_response("/api/orders", None, None, 0)
+        driver.terminate()
+
+    assert response["body"] == {"n": 2}
+
+
 def test_a_wait_ends_at_its_timeout_though_bodies_read_slowly_and_leaves_the_rest_for_the_next_wait(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: [network.send(7, f"r{n}", f"https://shop.test/api/item/{n}") for n in range(3)])

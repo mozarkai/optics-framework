@@ -1780,20 +1780,24 @@ function fetchPatterns(session) {
   return [...patterns, { resourceType: 'Document' }];
 }
 
-async function syncFetch(session) {
+async function syncFetch(session, { bestEffort = false } = {}) {
   const patterns = fetchPatterns(session);
-  if (!patterns.length) return cdpSend(session.target, 'Fetch.disable').catch(() => {});
-  return cdpSend(session.target, 'Fetch.enable', { ...(session.fetchEnable || {}), patterns });
+  const command = patterns.length
+    ? cdpSend(session.target, 'Fetch.enable', { ...(session.fetchEnable || {}), patterns })
+    : cdpSend(session.target, 'Fetch.disable');
+  return bestEffort ? command.catch(() => {}) : command;
 }
 
 async function runHoldCommand(session, method, args) {
-  if (method === 'Fetch.enable') {
-    session.fetchEnable = { ...(args || {}) };
-    return syncFetch(session);
-  }
-  if (method === 'Fetch.disable') {
-    session.fetchEnable = null;
-    return syncFetch(session);
+  if (method === 'Fetch.enable' || method === 'Fetch.disable') {
+    const previous = session.fetchEnable;
+    session.fetchEnable = method === 'Fetch.enable' ? { ...(args || {}) } : null;
+    try {
+      return await syncFetch(session);
+    } catch (error) {
+      session.fetchEnable = previous;
+      throw error;
+    }
   }
   return cdpSend(session.target, method, args);
 }
@@ -1968,7 +1972,7 @@ async function disarmNetwork(tabId) {
     if (!session.holds.has('network')) await cdpSend(session.target, 'Network.disable').catch(() => {});
     await cdpSend(session.target, 'Performance.disable').catch(() => {});
   }
-  await syncFetch(session);
+  await syncFetch(session, { bestEffort: true });
   touchDebugger(session);
 }
 
@@ -2085,7 +2089,7 @@ function serializedBytes(value) {
 async function networkTake(params) {
   const tab = await resolveTab(params);
   const network = tabStates.get(tab.id)?.network;
-  if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0 };
+  if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0, pending: false, more: false };
   const since = Number(params.sinceSeq) || 0;
   network.events = network.events.filter((event) => event.seq >= since);
   const snapshot = network.events.slice();
@@ -2093,8 +2097,14 @@ async function networkTake(params) {
   const events = [];
   let bytes = 32;
   let nextSeq = since;
-  for (const event of snapshot) {
-    if (event.bodyState && !event.bodyState.done) break;
+  let pending = false;
+  let index = 0;
+  for (; index < snapshot.length; index += 1) {
+    const event = snapshot[index];
+    if (event.bodyState && !event.bodyState.done) {
+      pending = true;
+      break;
+    }
     const kept = { method: event.method, params: event.params };
     if (event.bodyState?.value) {
       const body = event.bodyState.value;
@@ -2106,8 +2116,8 @@ async function networkTake(params) {
     bytes += size;
     nextSeq = event.seq + 1;
   }
-  if (!snapshot.length) return { events, nextSeq: cursor };
-  return { events, nextSeq };
+  if (!snapshot.length) return { events, nextSeq: cursor, pending: false, more: false };
+  return { events, nextSeq, pending, more: !pending && index < snapshot.length };
 }
 
 async function networkBody(params) {
