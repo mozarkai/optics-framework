@@ -8,11 +8,12 @@ import shutil
 import sys
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
+from base64 import b64decode
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
@@ -272,7 +273,9 @@ class Playwright(DriverInterface):
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
+        self._responses: WeakKeyDictionary[Request, tuple[Any, bytes | None]] = WeakKeyDictionary()
         self._response_bodies: WeakKeyDictionary[Request, asyncio.Task[bytes | None]] = WeakKeyDictionary()
+        self._cdp_bodies: WeakKeyDictionary[Page, dict[tuple[str, str, int], deque[bytes]]] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs, self._main_logs = SessionLog(), SessionLog()
@@ -487,6 +490,9 @@ class Playwright(DriverInterface):
         await self._allow_page_copies()
         await self._record_streams()
         self._follow_pages()
+        if self._setting("browser", "chromium") == "chromium":
+            for page in self._context.pages:
+                await self._capture_responses(page)
         await self._start_failure_trace()
 
     def _session_config(self) -> Any:
@@ -575,6 +581,83 @@ class Playwright(DriverInterface):
             str(event.get("data", "")), str(event.get("id", "")),
         )
 
+    async def _capture_responses(self, page: Page) -> None:
+        if page in self._cdp_bodies:
+            return
+        bodies: dict[tuple[str, str, int], deque[bytes]] = {}
+        self._cdp_bodies[page] = bodies
+        try:
+            cdp = await self._context.new_cdp_session(page)
+            cdp.on("Fetch.requestPaused", lambda params: self._answer_cdp_paused(cdp, bodies, params))
+            await cdp.send("Fetch.enable", {"patterns": [
+                {"resourceType": "Fetch", "requestStage": "Response"},
+                {"resourceType": "XHR", "requestStage": "Response"},
+            ]})
+        except PlaywrightError:
+            self._cdp_bodies.pop(page, None)
+
+    def _answer_cdp_paused(self, cdp, bodies: dict[tuple[str, str, int], deque[bytes]], params: dict) -> None:
+        asyncio.Task(
+            self._continue_cdp_paused(cdp, bodies, params),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+
+    async def _continue_cdp_paused(self, cdp, bodies: dict[tuple[str, str, int], deque[bytes]], params: dict) -> None:
+        request_id = params.get("requestId")
+        response_stage = params.get("responseStatusCode") is not None
+        try:
+            if response_stage:
+                await self._remember_cdp_body(cdp, bodies, params)
+        finally:
+            await self._continue_cdp(cdp, request_id, response_stage)
+
+    @staticmethod
+    async def _continue_cdp(cdp, request_id, response_stage: bool) -> None:
+        command = "Fetch.continueResponse" if response_stage else "Fetch.continueRequest"
+        try:
+            await cdp.send(command, {"requestId": request_id})
+        except PlaywrightError:
+            if response_stage:
+                with contextlib.suppress(PlaywrightError):
+                    await cdp.send("Fetch.continueRequest", {"requestId": request_id})
+
+    @staticmethod
+    async def _remember_cdp_body(cdp, bodies: dict[tuple[str, str, int], deque[bytes]], params: dict) -> None:
+        request = params.get("request") if isinstance(params.get("request"), dict) else {}
+        url = request.get("url")
+        headers = params.get("responseHeaders") if isinstance(params.get("responseHeaders"), list) else []
+        content_type = next(
+            (str(header.get("value", "")).lower() for header in headers
+             if isinstance(header, dict) and str(header.get("name", "")).lower() == "content-type"),
+            "",
+        )
+        if not isinstance(url, str) or "text/event-stream" in content_type:
+            return
+        try:
+            result = await cdp.send("Fetch.getResponseBody", {"requestId": params.get("requestId")})
+        except PlaywrightError:
+            return
+        if not isinstance(result, dict) or not isinstance(result.get("body"), str):
+            return
+        try:
+            body = b64decode(result["body"], validate=True) if result.get("base64Encoded") else result["body"].encode()
+        except ValueError:
+            return
+        key = (str(request.get("method", "")), url, int(params["responseStatusCode"]))
+        bodies.setdefault(key, deque()).append(body)
+
+    @staticmethod
+    def _take_cdp_body(bodies: dict[tuple[str, str, int], deque[bytes]], response) -> bytes | None:
+        key = (response.request.method, response.url, response.status)
+        queue = bodies.get(key)
+        if not queue:
+            return None
+        body = queue.popleft()
+        if not queue:
+            bodies.pop(key, None)
+        return body
+
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
@@ -590,6 +673,12 @@ class Playwright(DriverInterface):
 
     def _on_page_opened(self, page: Page):
         self._watch(page)
+        if self._setting("browser", "chromium") == "chromium":
+            asyncio.Task(
+                self._capture_responses(page),
+                loop=asyncio.get_running_loop(),
+                eager_start=True,
+            )
         self.page = page
         if self._behind:
             self._behind.watch(WINDOW_WATCH_S)
@@ -614,29 +703,37 @@ class Playwright(DriverInterface):
 
     def _on_response(self, response):
         request = response.request
-        if request not in self._started:
+        start = self._started.get(request)
+        if start is None:
             return
-        # Start the protocol request during the response event: a navigation in the same event batch can evict it.
-        self._response_bodies[request] = asyncio.Task(
-            self._read_response_body(response),
+        bodies = self._cdp_bodies.get(start.scope) if isinstance(start.scope, Page) else None
+        captured = self._take_cdp_body(bodies, response) if bodies is not None else None
+        self._responses[request] = (response, captured)
+
+    def _start_response_body(self, response, captured: bytes | None = None) -> asyncio.Task[bytes | None]:
+        return asyncio.Task(
+            self._read_response_body(response, captured),
             loop=asyncio.get_running_loop(),
             eager_start=True,
         )
 
     @staticmethod
-    async def _read_response_body(response) -> bytes | None:
+    async def _read_response_body(response, captured: bytes | None = None) -> bytes | None:
         try:
             if body_skip_reason(response.headers, redirected=response.request.redirected_to is not None):
                 return None
+            if captured is not None:
+                return captured
             return await response.body()
         except PlaywrightError:
             return None
 
     def _on_request_failed(self, request: Request):
         self._started.pop(request, None)
-        self._forget_response_body(request)
+        self._forget_response(request)
 
-    def _forget_response_body(self, request: Request):
+    def _forget_response(self, request: Request):
+        self._responses.pop(request, None)
         self._cancel_response_body(self._response_bodies.pop(request, None))
 
     @staticmethod
@@ -644,39 +741,56 @@ class Playwright(DriverInterface):
         if task is not None and not task.done():
             task.cancel()
 
-    async def _on_request_finished(self, request: Request):
+    def _on_request_finished(self, request: Request):
+        # A finished request is the earliest point the body is safe to read; start the read before the
+        # connection delivers the next event, which can be the navigation that evicts it.
+        asyncio.Task(
+            self._on_request_finished_async(request),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+
+    async def _on_request_finished_async(self, request: Request):
         start = self._started.pop(request, None)
+        response_entry = self._responses.pop(request, None)
         if start is None:
             return
-        body = self._response_bodies.pop(request, None)
-
-        async def describe() -> RawResponse | None:
-            response = await request.response()
-            if response is None:
-                return None
-
-            async def read() -> bytes | None:
-                if body is not None:
-                    try:
-                        return await body
-                    except PlaywrightError:
-                        return None
-                try:
-                    return await response.body()
-                except PlaywrightError:
-                    return None
-
-            return RawResponse(
-                response.url, request.method, response.status,
-                await response.all_headers(), read, request.redirected_to is not None,
-            )
-
+        response, captured = response_entry if response_entry is not None else (None, None)
+        body = (
+            self._start_response_body(response, captured)
+            if response is not None
+            else self._response_bodies.pop(request, None)
+        )
         try:
-            await self._network.request_finished(start, describe)
+            await self._network.request_finished(
+                start, lambda: self._describe_response(request, response, body)
+            )
         except PlaywrightError:
             internal_logger.debug("[Playwright] A completed response was unavailable")
         finally:
             self._cancel_response_body(body)
+
+    @staticmethod
+    async def _describe_response(request: Request, response, body) -> RawResponse | None:
+        response = response or await request.response()
+        if response is None:
+            return None
+
+        async def read() -> bytes | None:
+            if body is not None:
+                try:
+                    return await body
+                except PlaywrightError:
+                    return None
+            try:
+                return await response.body()
+            except PlaywrightError:
+                return None
+
+        return RawResponse(
+            response.url, request.method, response.status,
+            await response.all_headers(), read, request.redirected_to is not None,
+        )
 
     def _on_console(self, message: ConsoleMessage):
         self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
@@ -737,7 +851,7 @@ class Playwright(DriverInterface):
         for request, start in list(self._started.items()):
             if start.scope is page:
                 self._started.pop(request, None)
-                self._forget_response_body(request)
+                self._forget_response(request)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -2050,8 +2164,10 @@ class Playwright(DriverInterface):
         self._downloads.clear()
         self._network.clear()
         self._started.clear()
+        self._responses.clear()
+        self._cdp_bodies.clear()
         for request in list(self._response_bodies):
-            self._forget_response_body(request)
+            self._forget_response(request)
         self._clipboard_origins.clear()
         self._clipboard_used = False
         if self._repeat_requests is not None:
