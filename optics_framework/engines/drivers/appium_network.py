@@ -195,17 +195,23 @@ class AppiumNetwork:
     def _drain(
         self, driver: WebDriver, scope: tuple[str, str, str], deadline: float, *, defer_failures: bool = False,
     ) -> None:
+        failed: deque[dict[str, Any]] = deque()
         try:
             self._backlog.extend(_performance_log(driver))
             while self._backlog and monotonic() < deadline:
-                self._event(driver, scope, self._backlog[0], defer_failures=defer_failures)
+                record = self._backlog[0]
+                try:
+                    self._event(driver, scope, record, defer_failures=defer_failures)
+                except BodyReadPending:
+                    failed.append(self._backlog.popleft())
+                    continue
                 self._backlog.popleft()
-        except BodyReadPending:
-            return
         except TRANSPORT_TIMEOUTS as error:
             raise_if_session_dead(error)
             if monotonic() < deadline:
                 raise
+        finally:
+            self._backlog.extendleft(reversed(failed))
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
