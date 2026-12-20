@@ -616,7 +616,12 @@ class Playwright(DriverInterface):
         request = response.request
         if request not in self._started:
             return
-        self._response_bodies[request] = asyncio.ensure_future(self._read_response_body(response))
+        # Start the protocol request during the response event: a navigation in the same event batch can evict it.
+        self._response_bodies[request] = asyncio.Task(
+            self._read_response_body(response),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
 
     @staticmethod
     async def _read_response_body(response) -> bytes | None:
