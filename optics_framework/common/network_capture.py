@@ -166,19 +166,25 @@ def _declared_length_reason(headers: dict[str, str]) -> str | None:
     return "empty" if length == "0" else None
 
 
-def _body_skip_reason(response: RawResponse) -> str | None:
-    if response.redirected:
+def body_skip_reason(
+    headers: dict[str, str], *, redirected: bool = False, body_size: int | None = None,
+) -> str | None:
+    if redirected:
         return "redirect"
-    if response.body_size == 0:
+    if body_size == 0:
         return "empty"
-    if response.body_size is not None and response.body_size > BODY_LIMIT:
+    if body_size is not None and body_size > BODY_LIMIT:
         return _TOO_LARGE
-    if reason := _declared_length_reason(response.headers):
+    if reason := _declared_length_reason(headers):
         return reason
-    content_type = _media_type(response.headers.get("content-type", ""))
+    content_type = _media_type(headers.get("content-type", ""))
     if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
         return "binary"
     return None
+
+
+def _body_skip_reason(response: RawResponse) -> str | None:
+    return body_skip_reason(response.headers, redirected=response.redirected, body_size=response.body_size)
 
 
 def _decode(raw: bytes, content_type: str) -> Any:

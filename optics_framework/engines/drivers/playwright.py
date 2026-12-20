@@ -38,7 +38,9 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
+from optics_framework.common.network_capture import (
+    NetworkCapture, RawResponse, RequestStart, body_skip_reason, network_action, url_matches,
+)
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead, restarting
@@ -619,6 +621,8 @@ class Playwright(DriverInterface):
     @staticmethod
     async def _read_response_body(response) -> bytes | None:
         try:
+            if body_skip_reason(response.headers, redirected=response.request.redirected_to is not None):
+                return None
             return await response.body()
         except PlaywrightError:
             return None
@@ -628,7 +632,10 @@ class Playwright(DriverInterface):
         self._forget_response_body(request)
 
     def _forget_response_body(self, request: Request):
-        task = self._response_bodies.pop(request, None)
+        self._cancel_response_body(self._response_bodies.pop(request, None))
+
+    @staticmethod
+    def _cancel_response_body(task: asyncio.Task[bytes | None] | None) -> None:
         if task is not None and not task.done():
             task.cancel()
 
@@ -663,6 +670,8 @@ class Playwright(DriverInterface):
             await self._network.request_finished(start, describe)
         except PlaywrightError:
             internal_logger.debug("[Playwright] A completed response was unavailable")
+        finally:
+            self._cancel_response_body(body)
 
     def _on_console(self, message: ConsoleMessage):
         self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
