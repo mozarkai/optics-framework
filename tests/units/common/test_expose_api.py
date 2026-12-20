@@ -298,6 +298,36 @@ def test_uploading_a_template_again_under_the_same_name_replaces_it(client, sess
     assert pathlib.Path(session.inline_templates["Pay Now!"]).read_bytes() == _png(255)
 
 
+def test_a_session_keeps_at_most_64_templates(client, session):
+    payload = {"name": "btn", "image_base64": base64.b64encode(_png(0)).decode("ascii")}
+    for i in range(64):
+        assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                           json={**payload, "name": f"btn{i}"}).status_code == 200
+
+    # A 65th new name is refused; overwriting one already held still works.
+    assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                       json={**payload, "name": "btn64"}).status_code == 400
+    assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                       json={**payload, "name": "btn0"}).status_code == 200
+
+
+def test_an_oversized_template_is_refused_before_it_is_decoded(client, session):
+    payload = {"name": "huge", "image_base64": "A" * (expose_api.MAX_TEMPLATE_BYTES * 4 // 3 + 1024)}
+    resp = client.post(f"/v1/sessions/{session.session_id}/templates", json=payload)
+
+    assert resp.status_code == 400
+    assert session.inline_templates == {}
+
+
+def test_a_session_csv_past_the_row_cap_is_refused():
+    text = "module_name,module_step\n" + "M,Press Element\n" * (expose_api.MAX_CSV_ROWS + 1)
+
+    with pytest.raises(OpticsError) as err:
+        expose_api._request_rows(text, "modules_csv")
+
+    assert err.value.code == Code.E0501
+
+
 def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(session):
     images = {"Pay Now!": base64.b64encode(_png(0)).decode("ascii"), "Pay Now?": base64.b64encode(_png(255)).decode("ascii")}
 

@@ -154,6 +154,10 @@ MIN_RECORDING_RATE, MAX_RECORDING_RATE = 4000, 192000
 # As base64 in JSON, this is below the size of a request body that the server takes.
 MAX_RECORDING_BYTES = 7 * 1024 * 1024
 MAX_RECORDINGS = 32
+# Templates get the recordings' treatment: a decoded-size cap checked before decoding, and a count cap per session.
+MAX_TEMPLATE_BYTES = 7 * 1024 * 1024
+MAX_TEMPLATES = 64
+MAX_CSV_ROWS = 200_000
 TEMP_DIR_PREFIX = "optics_request_"
 PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
@@ -947,6 +951,8 @@ def _decode_base64(value: str) -> bytes:
 
 def _decode_template_base64(value: str) -> bytes:
     """Decode base64 image bytes; supports raw base64 or data URL (data:...;base64,...)."""
+    if len(value) > MAX_TEMPLATE_BYTES * 4 // 3 + len(DATA_URL_PREFIX) + 64:
+        raise ValueError(f"A template image is at most {MAX_TEMPLATE_BYTES // 2**20} MiB")
     data = _decode_base64(value)
     image_size(data)
     return data
@@ -1168,6 +1174,9 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
     session = _require_session(session_id)
+    held = {name for name, path in session.group.inline_templates.items() if not path.endswith(RECORDING_EXT)}
+    if body.name not in held and len(held) >= MAX_TEMPLATES:
+        raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_TEMPLATES} templates; send one under a name that it has")
     try:
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
@@ -1264,6 +1273,8 @@ def _request_rows(text: str, field: str) -> list:
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
     rows = csv_rows(io.StringIO(text))
+    if len(rows) > MAX_CSV_ROWS:
+        raise OpticsError(Code.E0501, message=f"{field} has more than {MAX_CSV_ROWS} rows")
     for n, row in enumerate(rows, 1):
         filled = any(str(value).strip() for key, value in row.items() if key is not None)
         if filled and not all(row.get(column, "").strip() for column in required):
