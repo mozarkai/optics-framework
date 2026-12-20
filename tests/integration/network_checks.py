@@ -122,5 +122,6 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
 
 def check_a_response_body_survives_immediate_navigation(sdk):
     sdk.press_element("Place order")
+    sdk.assert_presence("Thank you", timeout="5")
     response = sdk.wait_for_response("/api/order", method="POST", path="$.orderId")
     assert response["body"] == {"orderId": 42}
