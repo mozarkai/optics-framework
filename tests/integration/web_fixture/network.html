@@ -21,7 +21,7 @@
       });
     }
     function placeOrder() {
-      return fetch('/api/order', {method: 'POST'}).then(() => {
+      return fetch('/api/order', {method: 'POST'}).then(response => response.json()).then(() => {
         window.location.href = '/thanks.html';
       });
     }

@@ -24,7 +24,10 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty"):
+        if route in (
+            "/network.html", "/events.html", "/named-events.html", "/thanks.html",
+            "/api/events", "/api/named", "/api/press", "/api/chatty",
+        ):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
