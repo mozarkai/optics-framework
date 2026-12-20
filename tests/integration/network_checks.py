@@ -118,3 +118,9 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")
     assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
+
+
+def check_a_response_body_survives_immediate_navigation(sdk):
+    sdk.press_element("Place order")
+    response = sdk.wait_for_response("/api/order", method="POST", path="$.orderId")
+    assert response["body"] == {"orderId": 42}

@@ -270,6 +270,7 @@ class Playwright(DriverInterface):
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
+        self._response_bodies: WeakKeyDictionary[Request, asyncio.Task[bytes | None]] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs, self._main_logs = SessionLog(), SessionLog()
@@ -598,8 +599,9 @@ class Playwright(DriverInterface):
         self._watch_repeat_page(page)
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
+        page.on("response", self._on_response)
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -608,10 +610,33 @@ class Playwright(DriverInterface):
         if request.resource_type in self._CAPTURED_RESOURCES:
             self._started[request] = self._network.request_started(page)
 
+    def _on_response(self, response):
+        request = response.request
+        if request not in self._started:
+            return
+        self._response_bodies[request] = asyncio.ensure_future(self._read_response_body(response))
+
+    @staticmethod
+    async def _read_response_body(response) -> bytes | None:
+        try:
+            return await response.body()
+        except PlaywrightError:
+            return None
+
+    def _on_request_failed(self, request: Request):
+        self._started.pop(request, None)
+        self._forget_response_body(request)
+
+    def _forget_response_body(self, request: Request):
+        task = self._response_bodies.pop(request, None)
+        if task is not None and not task.done():
+            task.cancel()
+
     async def _on_request_finished(self, request: Request):
         start = self._started.pop(request, None)
         if start is None:
             return
+        body = self._response_bodies.pop(request, None)
 
         async def describe() -> RawResponse | None:
             response = await request.response()
@@ -619,6 +644,11 @@ class Playwright(DriverInterface):
                 return None
 
             async def read() -> bytes | None:
+                if body is not None:
+                    try:
+                        return await body
+                    except PlaywrightError:
+                        return None
                 try:
                     return await response.body()
                 except PlaywrightError:
@@ -693,6 +723,7 @@ class Playwright(DriverInterface):
         for request, start in list(self._started.items()):
             if start.scope is page:
                 self._started.pop(request, None)
+                self._forget_response_body(request)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -2005,6 +2036,8 @@ class Playwright(DriverInterface):
         self._downloads.clear()
         self._network.clear()
         self._started.clear()
+        for request in list(self._response_bodies):
+            self._forget_response_body(request)
         self._clipboard_origins.clear()
         self._clipboard_used = False
         if self._repeat_requests is not None:

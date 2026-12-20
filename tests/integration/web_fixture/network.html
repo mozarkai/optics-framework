@@ -11,12 +11,18 @@
   <button onclick="load('/api/fail', 'broken')">Load broken</button>
   <button onclick="load('/api/slow', 'slow')">Load slow</button>
   <button onclick="load('/api/legacy', 'legacy')">Load legacy</button>
+  <button onclick="placeOrder()">Place order</button>
   <label>Search <input oninput="releaseOrder()"></label>
   <p id="outcome"></p>
   <script>
     function load(url, label) {
       return fetch(url).then(() => {
         document.getElementById('outcome').textContent = 'Loaded ' + label;
+      });
+    }
+    function placeOrder() {
+      return fetch('/api/order', {method: 'POST'}).then(() => {
+        window.location.href = '/thanks.html';
       });
     }
     function releaseOrder() {

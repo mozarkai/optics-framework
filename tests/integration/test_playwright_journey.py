@@ -2390,6 +2390,10 @@ def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
 
 
+def test_sdk_response_body_survives_immediate_navigation(orders_sdk):
+    network_checks.check_a_response_body_survives_immediate_navigation(orders_sdk)
+
+
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
     sdk = Optics()
     sdk.setup(config=CONFIG, execution_output_path_param=str(tmp_path))

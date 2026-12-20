@@ -63,6 +63,16 @@ class _Shop(BaseHTTPRequestHandler):
         else:
             self._send(404, "text/plain", b"")
 
+    def do_POST(self):
+        route = urlsplit(self.path).path
+        if route != "/api/order":
+            self._send(404, "text/plain", b"")
+            return
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length:
+            self.rfile.read(length)
+        self._send_json(200, {"orderId": 42})
+
     def _send_limited(self, route):
         if route == "/api/large":
             self._send(200, "text/plain", b"x" * 1_000_001)
