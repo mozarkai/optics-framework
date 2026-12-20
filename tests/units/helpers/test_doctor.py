@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
+import logging
 import os
 
 import pytest
 
-from optics_framework.common.logging_config import execution_logger, internal_logger
+from optics_framework.common.logging_config import execution_logger, internal_logger, logging_manager
 from optics_framework.helper import doctor, project_config
 
 IOS_ANSWERS = {
@@ -53,9 +55,10 @@ file_log: true
 """
 
 
-def _file_logs() -> list[str]:
-    return [handler.baseFilename for logger in (internal_logger, execution_logger) for handler in logger.handlers
-            if hasattr(handler, "baseFilename")]
+def _logging_state() -> list:
+    return [(list(logger.handlers), logger.level) for logger in (internal_logger, execution_logger)] + [
+        logging_manager.internal_console_handler.level]
+
 
 def _write_config(tmp_path, answers=None, raw=None) -> str:
     folder = str(tmp_path / "demo")
@@ -108,19 +111,30 @@ class TestValidateProject:
                                                                  detail):
         reports = tmp_path / "demo" / "reports"
         folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG + f"json_log: true\njson_path: '{reports / 'logs.json'}'\n"
-                                                                  f"log_path: '{reports / 'run.log'}'\n")
+                                                                  f"log_path: '{reports / 'run.log'}'\nlog_level: WARNING\n")
         reports.mkdir()
         with open(os.path.join(folder, "test_cases.csv"), "w", encoding="utf-8") as fh:
             fh.write(f"test_case,test_step\n{test_cases}\n")
         with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(f"module_name,module_step,param_1,param_2,param_3,param_4\n{modules}\n")
-        logs_before = _file_logs()
-        rows = {row.name: row for row in doctor.validate_project(folder)}
+        # A process that already ran a project: its loggers log DEBUG, into a log of that earlier run.
+        earlier_run = [logging.StreamHandler(io.StringIO()) for _ in range(2)]
+        levels = [internal_logger.level, execution_logger.level]
+        for logger, handler in zip((internal_logger, execution_logger), earlier_run):
+            logger.setLevel(logging.DEBUG)
+            logger.addHandler(handler)
+        logging_before = _logging_state()
+        try:
+            rows = {row.name: row for row in doctor.validate_project(folder)}
+            assert _logging_state() == logging_before
+            assert [handler.stream.getvalue() for handler in earlier_run] == ["", ""]
+        finally:
+            for logger, handler, level in zip((internal_logger, execution_logger), earlier_run, levels):
+                logger.removeHandler(handler)
+                logger.setLevel(level)
         steps = rows.get("project: steps")
         assert (steps and (steps.status, steps.detail)) == (status and (status, detail))
         assert sorted(os.listdir(folder)) == ["config.yaml", "modules.csv", "reports", "test_cases.csv"]
         assert os.listdir(reports) == []
-        # Windows cannot remove a folder holding a file that is still open, so the dry run's logs must be closed.
-        assert _file_logs() == logs_before
         # Doctor prints only its own report, so the dry run's logs must not reach the terminal.
         assert capsys.readouterr() == ("", "")

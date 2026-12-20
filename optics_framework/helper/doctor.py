@@ -22,6 +22,7 @@ import threading
 import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
@@ -42,7 +43,9 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.common.logging_config import escape_control, execution_logger, internal_logger, mask_secrets
+from optics_framework.common.logging_config import (
+    escape_control, execution_logger, internal_logger, mask_secrets, preserved_logging_state,
+)
 from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
@@ -529,7 +532,7 @@ def _step_rows(folder: str) -> list[Check]:
     """
     see_why = f"Run optics dry_run {folder} to see every step it refuses."
     with (tempfile.TemporaryDirectory() as output, contextlib.redirect_stderr(io.StringIO()),
-          contextlib.redirect_stdout(io.StringIO())):
+          contextlib.redirect_stdout(io.StringIO()), _logs_set_aside()):
         try:
             if not load_test_cases(find_files(folder)[0]):
                 return []
@@ -544,8 +547,6 @@ def _step_rows(folder: str) -> list[Check]:
                           see_why)]
         except SystemExit:
             return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot start this project", see_why)]
-        finally:
-            _close_logs_in(output)
     failures = [failure for case in results.values() if (failure := _first_failure(case))]
     if not failures:
         return [Check(_PROJECT_STEPS, "ok", f"optics dry_run passes {len(results)} test case(s)")]
@@ -555,12 +556,19 @@ def _step_rows(folder: str) -> list[Check]:
     return [Check(_PROJECT_STEPS, "fail", detail, " ".join(filter(None, [hint, see_why])))]
 
 
-def _close_logs_in(folder: str) -> None:
-    """Close the file logs a project's file_log opened in ``folder``: Windows cannot remove a folder holding an open file."""
-    for logger in (internal_logger, execution_logger):
-        for handler in [h for h in logger.handlers if Path(getattr(h, "baseFilename", "/")).is_relative_to(folder)]:
-            logger.removeHandler(handler)
-            handler.close()
+@contextlib.contextmanager
+def _logs_set_aside() -> Iterator[None]:
+    """Run the dry run with no handler of the process attached, then give back the handlers and levels it found.
+
+    A handler attached before, such as the log file of an earlier run in this process, gets none of the dry run's
+    records. The handlers the dry run opens are closed on the way out, before its temporary folder is removed: Windows
+    cannot remove a folder that holds an open file.
+    """
+    with preserved_logging_state():
+        for logger in (internal_logger, execution_logger):
+            for handler in list(logger.handlers):
+                logger.removeHandler(handler)
+        yield
 
 
 def _first_failure(case: Any) -> tuple[str, str] | None:
