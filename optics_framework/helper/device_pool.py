@@ -26,6 +26,7 @@ from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
+from optics_framework.helper import execute as execute_module
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import (
@@ -709,16 +710,18 @@ def _dry_run_stop_wait(link: Connection) -> None:
     The pipe closing without a stop means the pool is gone (killed outright): exit at
     once without publishing, so no orphan worker outlives its parent to overwrite a
     retry's report at the same entry path. A forwarded user stop, by contrast, raises
-    in the main thread and keeps its graceful report write.
+    in the main thread and keeps its graceful report write — and the watcher keeps
+    monitoring afterwards, so a parent dying during that cleanup still exits unpublished.
     """
-    try:
-        (signum,) = link.recv()
-    except (EOFError, OSError):
-        os._exit(128 + signal.SIGTERM)
-    if sys.platform == "win32":
-        signal.raise_signal(signal.SIGINT)
-    else:
-        signal.pthread_kill(threading.main_thread().ident, signum)
+    while True:
+        try:
+            (signum,) = link.recv()
+        except (EOFError, OSError):
+            os._exit(128 + signal.SIGTERM)
+        if sys.platform == "win32":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            signal.pthread_kill(threading.main_thread().ident, signum)
 
 
 def _dry_run_entry(link_connection: Connection, stop_connection: Connection, args: RunnerArgs) -> None:
@@ -727,12 +730,30 @@ def _dry_run_entry(link_connection: Connection, stop_connection: Connection, arg
     link = _DryLink(link_connection)
     threading.Thread(target=_dry_run_stop_wait, args=(stop_connection,), daemon=True).start()
     worker_args = args.model_copy(update={"output": OutputMode.NONE, "use_printer": False})
+    # Startup aborts render a panel and exit in the serial path; in a worker they must
+    # reach the parent as a problem message instead, with their message and code intact.
+    original_abort = execute_module.abort_with_panel
+
+    def _forward_abort(lines, code=None, status=1):
+        try:
+            error_code = Code(code) if code else Code.E0701
+        except ValueError:
+            error_code = Code.E0701
+        raise OpticsError(error_code, "\n".join(lines))
+
+    execute_module.abort_with_panel = _forward_abort
     try:
         runner = DryRunRunner(worker_args)
     except OpticsError as error:
         with suppress(OSError):
             link.send(("problem", [error.summary], error.code.value))
         return
+    except SystemExit as exit_:
+        with suppress(OSError):
+            link.send(("problem", [f"worker exited ({exit_.code})"], ""))
+        return
+    finally:
+        execute_module.abort_with_panel = original_abort
     get_event_manager(runner.session_id).subscribe("dry_run_pool", _DryForward(link))
     passed = False
     try:

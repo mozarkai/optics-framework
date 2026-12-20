@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import shutil
 import signal
+import sys
+import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
 
 import pytest
 
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper.device_pool import _dry_run_stop_wait, dry_run_pool_main
+from optics_framework.helper.device_pool import _dry_run_entry, _dry_run_stop_wait, dry_run_pool_main
+from optics_framework.helper.execute import RunnerArgs
 
 CONFIG = """\
 elements_sources:
@@ -116,3 +119,73 @@ def test_a_worker_exits_without_publishing_when_the_parents_stop_pipe_closes(mon
         _dry_run_stop_wait(closed)
 
     assert exited == [128 + int(signal.SIGTERM)]
+
+
+def test_a_worker_keeps_watching_for_parent_loss_after_forwarding_a_stop(monkeypatch):
+    # A forwarded stop keeps its graceful report write only while the parent lives:
+    # if the parent then dies during cleanup, the watcher must still exit unpublished.
+    import optics_framework.helper.device_pool as device_pool
+
+    exited: list[int] = []
+
+    def fake_exit(code):
+        exited.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(device_pool.os, "_exit", fake_exit)
+    received: list[int] = []
+    delivered = signal.SIGINT if sys.platform == "win32" else signal.SIGTERM
+    previous = signal.signal(delivered, lambda signum, _frame: received.append(signum))
+
+    class _Link:
+        def __init__(self):
+            self.calls = 0
+
+        def recv(self):
+            self.calls += 1
+            if self.calls == 1:
+                return (int(signal.SIGTERM),)
+            raise EOFError
+
+    try:
+        watcher = threading.Thread(target=_dry_run_stop_wait, args=(_Link(),), daemon=True)
+        watcher.start()
+        watcher.join(timeout=2)
+        for _ in range(100):
+            if exited:
+                break
+            threading.Event().wait(0.01)
+    finally:
+        signal.signal(delivered, previous)
+
+    assert received == [int(delivered)]
+    assert exited == [128 + int(signal.SIGTERM)]
+
+
+def test_a_worker_forwards_a_startup_abort_without_rendering_it(tmp_path, monkeypatch, capsys):
+    import optics_framework.helper.device_pool as device_pool
+    from optics_framework.helper import execute as execute_module
+
+    class _AbortingRunner:
+        def __init__(self, args):
+            execute_module.abort_with_panel(["no driver boom"], "E0104")
+
+    class _Link:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, message):
+            self.sent.append(message)
+
+    class _BlockingStop:
+        def recv(self):
+            threading.Event().wait()
+
+    monkeypatch.setattr(device_pool, "DryRunRunner", _AbortingRunner)
+    link = _Link()
+    args = RunnerArgs(folder_path=str(tmp_path), use_printer=False, output=OutputMode.NONE, device="first")
+
+    _dry_run_entry(link, _BlockingStop(), args)
+
+    assert link.sent == [("problem", ["no driver boom"], "E0104")]
+    assert "Cannot start" not in capsys.readouterr().err
