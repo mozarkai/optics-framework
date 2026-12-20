@@ -157,21 +157,15 @@ class ChromeNetwork:
         return True
 
     def _read_events(self, tab_id: int, deadline: float) -> bool:
-        """Drain the tab's ready event batches in order. Returns whether a later event is still pending at the
-        extension, so a zero-second wait can finish its body within the read deadline."""
-        pending = False
-        while True:
-            taken = self._take_events(tab_id, deadline)
-            if taken is None:
-                return pending
-            self._enqueue_events(taken)
-            if not self._drain_backlog(tab_id, deadline) or not isinstance(taken, dict):
-                return pending
-            pending = bool(taken.get("pending"))
-            if pending or not bool(taken.get("more")):
-                return pending
-            if monotonic() >= deadline:
-                return True
+        """Read one ready event batch from the extension. Returns whether more ready events or a pending body
+        remain, so ``wait_sync`` can check for a match between batches and a zero-second wait can keep draining."""
+        taken = self._take_events(tab_id, deadline)
+        if taken is None:
+            return False
+        self._enqueue_events(taken)
+        if not self._drain_backlog(tab_id, deadline) or not isinstance(taken, dict):
+            return False
+        return bool(taken.get("pending")) or bool(taken.get("more"))
 
     def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
         if request_id in self._bodies:

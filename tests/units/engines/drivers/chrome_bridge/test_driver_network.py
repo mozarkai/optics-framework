@@ -308,14 +308,17 @@ def test_a_zero_second_wait_finishes_a_body_the_extension_still_marks_pending(br
 def test_a_zero_second_wait_drains_batched_events_before_checking(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: [
+        network.send(7, "first", "https://shop.test/api/first"),
         network.send(7, "other", "https://shop.test/api/other"),
         network.send(7, "orders"),
     ])
+    takes: list[int] = []
 
     def handler(method: str, params: dict[str, Any]) -> Any:
         if method != "network.take":
             return network.handler(method, params)
         since = params["sinceSeq"]
+        takes.append(since)
         ready = [(seq, event) for seq, event in network.events.get(7, []) if seq >= since]
         if not ready:
             return {"events": [], "nextSeq": since, "pending": False, "more": False}
@@ -331,10 +334,12 @@ def test_a_zero_second_wait_drains_batched_events_before_checking(broker):
         driver = Chrome({"capabilities": CAPTURE})
         driver.launch_app()
         driver.press_element(BUTTON)
+        first = driver.wait_for_response("/api/first", None, None, 0)
+        takes_after_first = len(takes)
         response = driver.wait_for_response("/api/orders", None, None, 0)
         driver.terminate()
 
-    assert response["body"] == {"n": 2}
+    assert (first["body"], takes_after_first, response["body"], len(takes)) == ({"n": 2}, 1, {"n": 2}, 3)
 
 
 def test_a_wait_ends_at_its_timeout_though_bodies_read_slowly_and_leaves_the_rest_for_the_next_wait(broker):
