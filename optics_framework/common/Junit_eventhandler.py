@@ -580,18 +580,16 @@ def _clean_tree(root: ET.Element) -> None:
 
 
 def _clean_text(text: str, *, masked: bool) -> str:
-    # Masking is idempotent, so a stage that leaves the text unchanged needs no re-mask.
+    # Every masking stage runs unconditionally: masking is not idempotent (masking one
+    # secret can form another, e.g. "alpha" -> "****beta"), so skipping a re-mask on
+    # unchanged text would leak the formed secret.
     if masked:
         text = mask_secrets(text)
-    cleaned = _readable(text)
-    if masked and cleaned != text:
-        text = mask_secrets(cleaned)
-    else:
-        text = cleaned
-    cleaned = _xml_chars(text)
-    if masked and cleaned != text:
-        return mask_secrets(cleaned)
-    return cleaned
+    text = _readable(text)
+    if masked:
+        text = mask_secrets(text)
+    text = _xml_chars(text)
+    return mask_secrets(text) if masked else text
 
 
 _TERMINAL_COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
