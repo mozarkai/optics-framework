@@ -83,7 +83,13 @@ def _var_refs_cached(text: str) -> tuple[VarRef, ...]:
 
 
 def var_refs(text: str) -> Iterator[VarRef]:
-    """The ``${name}`` references in ``text``; param texts repeat across steps, so the scan is cached."""
+    """The ``${name}`` references in ``text``; param texts repeat across steps, so short scans are cached.
+
+    Long texts (API request bodies) bypass the cache: one scan of them is already the
+    anomaly, and caching would pin their refs for the process's lifetime.
+    """
+    if len(text) > 4096:
+        return _var_refs_uncached(text)
     return iter(_var_refs_cached(text))
 
 
