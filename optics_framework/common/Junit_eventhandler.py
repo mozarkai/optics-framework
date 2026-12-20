@@ -4,7 +4,7 @@ import json
 import re
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import Callable, List, Dict, NamedTuple, Optional
+from typing import List, Dict, NamedTuple, Optional
 import time
 from datetime import datetime
 import threading
@@ -438,13 +438,10 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Mask around each clean-up, since removing colour codes, joining surrogate pairs or replacing what XML
-            # cannot hold can each turn text into a secret.
-            _mask_tree(self.testsuites)
-            _map_tree_text(self.testsuites, _readable)
-            _mask_tree(self.testsuites)
-            _map_tree_text(self.testsuites, _xml_chars)
-            _mask_tree(self.testsuites)
+            # One walk applies the clean-up sequence per string (mask around each stage, since
+            # removing colour codes, joining surrogate pairs or replacing what XML cannot hold
+            # can each turn text into a secret) instead of five whole-tree passes.
+            _clean_tree(self.testsuites)
             report = copy.deepcopy(self.testsuites)
             ET.indent(report, space="  ")
             # ElementTree escapes tabs, newlines and carriage returns in attributes but leaves a carriage return raw in
@@ -562,14 +559,39 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
             ET.SubElement(module_kw, "kw", name=keyword, **_device(module.device), status=EventStatus.NOT_RUN.value)
 
 
-def _mask_tree(root: ET.Element) -> None:
-    """Mask secrets in the report's text, messages, heal summaries and fallback locators, but not in its names, ids and times."""
+_MASKED_ATTRIBUTES = ("message", "summary", "locator")
+
+
+def _clean_tree(root: ET.Element) -> None:
+    """One walk applying mask → readable → mask → XML-safety → mask to the report's strings.
+
+    Masking covers text, messages, heal summaries and fallback locators, but not names, ids
+    and times; tails and the remaining attributes get only the readable/XML stages, exactly
+    as the separate mask/map passes applied them. Each string is independent, so fusing the
+    stages per string yields the same result as the five whole-tree passes did.
+    """
     for element in root.iter():
         if element.text:
-            element.text = mask_secrets(element.text)
-        for key in ("message", "summary", "locator"):
-            if key in element.attrib:
-                element.set(key, mask_secrets(element.attrib[key]))
+            element.text = _clean_text(element.text, masked=True)
+        if element.tail:
+            element.tail = _clean_text(element.tail, masked=False)
+        for key, value in list(element.attrib.items()):
+            element.set(key, _clean_text(value, masked=key in _MASKED_ATTRIBUTES))
+
+
+def _clean_text(text: str, *, masked: bool) -> str:
+    # Masking is idempotent, so a stage that leaves the text unchanged needs no re-mask.
+    if masked:
+        text = mask_secrets(text)
+    cleaned = _readable(text)
+    if masked and cleaned != text:
+        text = mask_secrets(cleaned)
+    else:
+        text = cleaned
+    cleaned = _xml_chars(text)
+    if masked and cleaned != text:
+        return mask_secrets(cleaned)
+    return cleaned
 
 
 _TERMINAL_COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -578,8 +600,13 @@ _NOT_XML = dict.fromkeys(
 )
 
 
+_SURROGATES = re.compile(r"[\ud800-\udfff]")
+
+
 def _readable(text: str) -> str:
     """The text without colour codes, with each surrogate pair joined into the character it encodes."""
+    if "\x1b" not in text and _SURROGATES.search(text) is None:
+        return text
     joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
     return _TERMINAL_COLOUR.sub("", joined)
 
@@ -587,17 +614,6 @@ def _readable(text: str) -> str:
 def _xml_chars(text: str) -> str:
     """Each character XML 1.0 cannot hold shown as U+FFFD; one of them would leave the whole report unwritten."""
     return text.translate(_NOT_XML)
-
-
-def _map_tree_text(root: ET.Element, change: Callable[[str], str]) -> None:
-    """Apply ``change`` to every text and attribute of the report."""
-    for element in root.iter():
-        if element.text:
-            element.text = change(element.text)
-        if element.tail:
-            element.tail = change(element.tail)
-        for key, value in element.attrib.items():
-            element.set(key, change(value))
 
 
 def _masked_event(event: dict) -> dict:
