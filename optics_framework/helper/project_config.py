@@ -82,8 +82,13 @@ def _confirm(question: str, **kwargs) -> bool:
 def _ask_pixels(question: str, default: int) -> int:
     while True:
         value = _ask(question, default=str(default)).strip()
-        if value.isdigit() and int(value) > 0:
-            return int(value)
+        try:
+            pixels = int(value) if value.isdecimal() else 0
+        except ValueError:
+            # Python also rejects digit strings beyond its integer conversion limit.
+            continue
+        if pixels > 0:
+            return pixels
 
 
 def _detected_dongle() -> str:
