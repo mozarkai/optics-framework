@@ -15,6 +15,7 @@ _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 _round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
 _elsewhere: ContextVar[Callable[[], bool] | None] = ContextVar("poll_elsewhere", default=None)
 _try: ContextVar["Try | None"] = ContextVar("poll_try", default=None)
+_snapshot: ContextVar[object | None] = ContextVar("page_snapshot", default=None)
 
 
 class Try:
@@ -40,6 +41,21 @@ def _holding[T](var: ContextVar[T], value: T) -> Iterator[None]:
         yield
     finally:
         var.reset(token)
+
+
+def current_snapshot() -> object | None:
+    """The page-snapshot token of the look in progress, or None outside one."""
+    return _snapshot.get()
+
+
+@contextmanager
+def page_snapshot() -> Iterator[None]:
+    """Inside, page-source reads share one snapshot (a fresh token per block, as one look at the screen)."""
+    token = _snapshot.set(object())
+    try:
+        yield
+    finally:
+        _snapshot.reset(token)
 
 
 def during(waiter: Waiter) -> AbstractContextManager[None]:

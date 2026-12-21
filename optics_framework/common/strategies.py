@@ -1069,7 +1069,8 @@ class StrategyManager:
         )
         while state.strategies:
             round_start = time.monotonic()
-            result = self._assert_round(state)
+            with poll_wait.page_snapshot():
+                result = self._assert_round(state)
             if result is not None:
                 return result
             state.first_round = False

@@ -64,3 +64,24 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     )
     src = source(strict=True, page=mixed_page)
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
+
+
+def test_reads_inside_one_snapshot_fetch_the_page_source_once(source, monkeypatch):
+    from optics_framework.common import poll_wait
+
+    src = source(strict=True)
+    fetches = []
+    real_fetch = src._fetch_page_source
+
+    def counting_fetch():
+        fetches.append(1)
+        return real_fetch()
+
+    monkeypatch.setattr(src, "_fetch_page_source", counting_fetch)
+
+    with poll_wait.page_snapshot():
+        assert src.check_elements(["Buy 101 devices"]) == [True]
+        assert src.check_elements(["Add"]) == [True]
+    assert src.check_elements(["Add"]) == [True]
+
+    assert len(fetches) == 2  # one fetch for the whole snapshot look, one outside it
