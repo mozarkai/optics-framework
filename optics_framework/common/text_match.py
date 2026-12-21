@@ -1,9 +1,12 @@
-"""Exact matching of a text locator against OCR detections, the same for every OCR engine."""
+"""Exact matching of a text locator: against OCR detections, the same for every OCR engine, and against element labels."""
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
+
+from rapidfuzz import fuzz
 
 # Scripts written without spaces between words: each character is a token there.
 _UNSPACED = (
@@ -31,6 +34,83 @@ class _Token(NamedTuple):
 
 def _normalized(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip()
+
+
+_LOOK_ALIKES = str.maketrans(
+    dict.fromkeys("‘’‛′", "'") | dict.fromkeys("“”„″", '"')
+    | dict.fromkeys("‐‑‒–—−", "-")
+)
+_JOINING_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
+# A word with one of these in front reads as its opposite, though it is only a few letters away.
+_OPPOSING_PREFIXES = ("un", "dis", "de", "in", "im", "ir", "il", "non", "mis", "re")
+
+
+def _visible(text: str) -> str:
+    return "".join(char for char in _normalized(text) if unicodedata.category(char) != "Cf").translate(_LOOK_ALIKES)
+
+
+def _label_key(text: str) -> str:
+    """A label as a person reads it: no invisible characters; case, spacing, quotes, ``&`` and a hyphen inside a word
+    folded; no closing punctuation."""
+    folded = _JOINING_HYPHEN.sub("", _visible(text).casefold().replace("&", " and "))
+    return " ".join(folded.split()).rstrip(".,:;!?…").rstrip()
+
+
+def same_label(have: str, wanted: str) -> bool:
+    """Whether two labels read the same: equal as written, else equal once normalized, with or without their spaces."""
+    if have == wanted:
+        return True
+    have_key, wanted_key = _label_key(have), _label_key(wanted)
+    return bool(wanted_key) and (have_key == wanted_key or have_key.replace(" ", "") == wanted_key.replace(" ", ""))
+
+
+def holds_words(have: str, wanted: str, ignore_case: bool = True) -> bool:
+    """Whether label ``have`` shows the words of ``wanted`` whole and side by side, so ``Sign in`` is in
+    ``Sign in with email`` but ``Account Found`` is not in ``Account Not Found``."""
+    have_words, wanted_words = _label_words(have, ignore_case), _label_words(wanted, ignore_case)
+    size = len(wanted_words)
+    return size > 0 and any(have_words[i:i + size] == wanted_words for i in range(len(have_words) - size + 1))
+
+
+def holds_phrase(have: str, wanted: str, ignore_case: bool = True) -> bool:
+    """``holds_words`` for a phrase of two or more words: one word alone, such as ``Login``, never picks a longer label
+    such as ``Login, it appears you already have an account``."""
+    words = _label_words(wanted, ignore_case)
+    return sum(_in_word(word[0]) for word in words) >= 2 and holds_words(have, wanted, ignore_case)
+
+
+def close_label(have: str, wanted: str) -> bool:
+    """Whether ``have`` is ``wanted`` with typos: the same words in order, where each word that differs has four or more
+    letters, scores 80 against its pair and is not its pair with a prefix such as ``un``. Numbers and signs must be equal."""
+    have_words, wanted_words = _typo_words(have), _typo_words(wanted)
+    return bool(wanted_words) and len(have_words) == len(wanted_words) and all(map(_typo, have_words, wanted_words))
+
+
+def _typo_words(text: str) -> list[str]:
+    key = _label_key(text)
+    return [key[start:end] for start, end in token_spans(key) if not _droppable(key, start, end)]
+
+
+def _droppable(key: str, start: int, end: int) -> bool:
+    """A mark between words, such as a comma; a sign and a mark beside a digit, as in ``1.5`` or ``10:30``, are kept."""
+    piece, beside = key[start:end], key[start - 1:start] + key[end:end + 1]
+    return piece not in "%-" and all(unicodedata.category(char)[0] == "P" for char in piece) and not any(c.isdigit() for c in beside)
+
+
+def _typo(have: str, wanted: str) -> bool:
+    if have == wanted:
+        return True
+    if not (have.isalpha() and wanted.isalpha()) or min(len(have), len(wanted)) < 4:
+        return False
+    if any(have == prefix + wanted or wanted == prefix + have for prefix in _OPPOSING_PREFIXES):
+        return False
+    return round(fuzz.ratio(have, wanted)) >= 80
+
+
+def _label_words(text: str, ignore_case: bool) -> list[str]:
+    """Its words and signs, so ``A+`` and ``A-`` or ``₹500`` and ``$500`` stay apart, without closing punctuation."""
+    visible = (_visible(text).casefold() if ignore_case else _visible(text)).rstrip(".,:;!?… ")
+    return [visible[start:end] for start, end in token_spans(visible)]
 
 
 def _in_word(char: str) -> bool:
@@ -108,7 +188,7 @@ def _slots(text: str) -> list[int]:
     return slots
 
 
-def _spans(text: str) -> Iterable[tuple[int, int]]:
+def token_spans(text: str) -> Iterable[tuple[int, int]]:
     """A token is a word, or one character of an unspaced script or punctuation, with its combining marks."""
     end = 0
     while end < len(text):
@@ -131,7 +211,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     step = (right - left) / len(text)
     slots = _slots(text)
     tokens = []
-    for order, (start, end) in enumerate(_spans(text)):
+    for order, (start, end) in enumerate(token_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
         tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens

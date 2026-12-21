@@ -84,7 +84,7 @@ class AppiumPageSource(ElementSourceInterface):
         """Whether project config requests exact-only matching (Config.strict_element_match).
 
         Governs both locate and presence/assert checks so the two stay uniform -- see
-        assert_elements. Defaults False (fuzzy) when the config chain is unavailable.
+        assert_elements. Defaults False (loose) when the config chain is unavailable.
         """
         try:
             return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
@@ -336,7 +336,7 @@ class AppiumPageSource(ElementSourceInterface):
         Args:
             texts (list): List of text strings to search for.
             rule (str): Rule for matching ('any' or 'all').
-            strict (bool): if True, only exact matches are considered -- no partial/fuzzy fallback.
+            strict (bool): if True, only exact matches are considered -- no normalized or partial fallback.
 
         Returns:
             bool: True if the condition is met, otherwise False.

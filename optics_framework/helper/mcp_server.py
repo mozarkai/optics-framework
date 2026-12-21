@@ -1200,7 +1200,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
-        strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
+        strict_element_match: Annotated[bool, Field(description="Exact text matches only.")] = False,
     ) -> Any:
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(

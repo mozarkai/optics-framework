@@ -43,9 +43,9 @@ def test_a_near_miss_is_found_only_when_matching_is_loose(source, strict):
     locate = source(strict=strict).locate
     if strict:
         with pytest.raises(RuntimeError):
-            locate("Buy 102 devices")
+            locate("Buy 101 devcies")
     else:
-        assert locate("Buy 102 devices").rect == BUY_101
+        assert locate("Buy 101 devcies").rect == BUY_101
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -53,15 +53,15 @@ def test_a_near_miss_passes_a_presence_check_only_when_matching_is_loose(source,
     check = source(strict=strict).assert_elements
     if strict:
         with pytest.raises(TimeoutError):
-            check(["Buy 102 devices"], timeout=0.05, rule="any")
+            check(["Buy 101 devcies"], timeout=0.05, rule="any")
     else:
-        assert check(["Buy 102 devices"], timeout=0.05, rule="any")[0] is True
+        assert check(["Buy 101 devcies"], timeout=0.05, rule="any")[0] is True
 
 
 @pytest.mark.parametrize("xpath", [
     pytest.param('//*[@text="Buy 101"]', id="in part"),
     pytest.param("//*[@text='Buy 101']", id="in part, single quotes"),
-    pytest.param('//*[@resource-id="com.app:id/buy_1O1"]', id="a close id"),
+    pytest.param('//*[@resource-id="com.app.debug:id/buy_101"]', id="the id in another build of the app"),
 ])
 @pytest.mark.parametrize("strict", [False, True])
 def test_a_loose_xpath_is_found_only_when_matching_is_loose(source, xpath, strict):
@@ -80,7 +80,7 @@ def test_a_loose_xpath_keeps_its_other_conditions(source):
 
 
 def test_an_ios_xpath_is_found_in_part_by_its_label(source):
-    assert source(page=IOS_PAGE, capabilities=IOS).locate('//*[@label="101"]').rect == BUY_101
+    assert source(page=IOS_PAGE, capabilities=IOS).locate('//*[@label="Buy 101"]').rect == BUY_101
 
 
 def test_an_index_picks_that_match_of_a_repeated_name(source):

@@ -22,7 +22,7 @@ def _helper(page_source: str) -> UIHelper:
     return helper
 
 
-@pytest.mark.parametrize("text, strict", [("Buy 102 devices", False), ("Buy 101 devices", True)], ids=["fuzzy when not strict", "exact when strict"])
+@pytest.mark.parametrize("text, strict", [("Buy 101 devcies", False), ("Buy 101 devices", True)], ids=["typo when not strict", "exact when strict"])
 def test_a_label_is_found_by_its_text(text, strict):
     result = _helper(ANDROID_TREE).get_locator_and_strategy(text, strict=strict)
 
