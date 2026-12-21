@@ -26,6 +26,8 @@ _ANY_SHOWN_JS = (
     " && (!v || (part[2] > v.offsetLeft && part[0] < v.offsetLeft + v.width"
     " && part[3] > v.offsetTop && part[1] < v.offsetTop + v.height)));"
 )
+_RENDERED_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], false)[0] !== null;"
+_SHOWN_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], true)[0] !== null;"
 _CENTER_IN_VIEWPORT_JS = (
     "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
     "if (!v) return true; const x = r.left + r.width / 2; const y = r.top + r.height / 2;"
@@ -112,7 +114,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                     message=f"'{element}' matched {len(matches)} web element(s); index {position} is out of range.",
                 )
             target = matches[position]
-            if not target.is_displayed():
+            if not driver.execute_script(_RENDERED_JS, target):
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             if self.driver.native_ui_platform() == "ios":
                 self._await_keyboard(driver, target)
@@ -123,6 +125,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                 moved = driver.execute_script(_CENTER_JS, target)
                 if self._uncover(driver, target) or moved:
                     drop_held_frames()
+            if not driver.execute_script(_SHOWN_JS, target):
+                raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
