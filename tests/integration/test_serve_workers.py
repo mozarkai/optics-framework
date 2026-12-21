@@ -25,8 +25,7 @@ pytestmark = [
     pytest.mark.skipif(
         sys.platform == "win32",
         reason="Windows: uvicorn stops a worker with a console Ctrl-Break, which reaches every process of the "
-               "console, so no drain starts; and a worker can wait in accept() on the shared socket until the next "
-               "connection comes, so a request on its kept-alive connection may get no reply (#2013)",
+               "console, so no drain starts",
     ),
 ]
 
