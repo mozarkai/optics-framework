@@ -4,10 +4,18 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+
+
+@dataclass(frozen=True)
+class AlertButton:
+    """A button on a system alert outside the app's page source, pressed through ``DriverInterface.answer_alert``."""
+
+    label: str
 
 
 @functools.cache

@@ -1,5 +1,6 @@
 """An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
 import re
+from types import SimpleNamespace
 
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
@@ -100,6 +101,10 @@ class AppiumServer:
             @property
             def active_element(self):
                 return server.received("active_element")
+
+            @property
+            def alert(self):
+                return SimpleNamespace(text=server.received("alert_text"))
 
             def context(self, name):
                 server.received("context", name)

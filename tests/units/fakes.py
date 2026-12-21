@@ -15,6 +15,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.optics import Optics
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common.text_interface import TextInterface
@@ -107,9 +108,10 @@ class Phone:
     A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
     The first ``drawing`` screenshots show nothing, as a screen that is still loading."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, platform="android"):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.alert, self.answered, self.platform = None, [], platform
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -148,6 +150,11 @@ class Phone:
     def page_source(self):
         self.source_reads += 1
         nodes = [node for node in [*self.app, *(n for layer in self.layers for n in layer.nodes)] if not node.ocr]
+        if self.platform == "ios":
+            return '<AppiumAUT><XCUIElementTypeApplication name="App">' + "".join(
+                f'<XCUIElementTypeStaticText label={_attr(n.text)} name={_attr(n.resource_id or n.text)} '
+                f'x="{n.at[0] - 5}" y="{n.at[1] - 5}" width="10" height="10"/>' for n in nodes
+            ) + "</XCUIElementTypeApplication></AppiumAUT>"
         return "<hierarchy>" + "".join(
             f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
             f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes
@@ -207,11 +214,31 @@ class PhoneDriver(DriverInterface):
     def get_window_size(self):
         return {"width": 100, "height": 100}
 
+    def device_platform(self):
+        return self.phone.platform
+
+    def supports(self, capability):
+        if capability in ("read_alert", "answer_alert"):
+            return self.phone.platform == "ios"
+        return super().supports(capability)
+
     def popup_screen(self, source):
         return AppiumScreen(source)
 
     def read_alert(self):
-        return None
+        if self.phone.platform != "ios":
+            self._unsupported("read_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        return self.phone.alert
+
+    def answer_alert(self, button):
+        if self.phone.platform != "ios":
+            self._unsupported("answer_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        self.phone.answered.append(button)
+        self.phone.alert = None
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
@@ -359,6 +386,14 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
         InstanceFallback([PhoneOCR(phone)]) if ocr else None,
         InstanceFallback([PhoneImages(phone)]) if images else None,
     )
+
+
+def optics_over(**keyword_objects):
+    """The Optics facade with these keyword objects (``action_keyword``, ``verifier``, ...) in place of those a setup builds."""
+    facade = Optics()
+    for name, keyword_object in keyword_objects.items():
+        setattr(facade, name, keyword_object)
+    return facade
 
 
 def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):

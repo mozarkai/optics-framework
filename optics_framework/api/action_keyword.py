@@ -9,8 +9,9 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, including_alerts, one_capture_per_source,
 )
+from optics_framework.common.driver_interface import AlertButton
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import keyword_outcome, test_context, utils
@@ -295,9 +296,10 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source, self.text_detection, self.image_detection, driver=self.driver
         )
         session_config = builder.session_config
+        self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
@@ -375,7 +377,7 @@ class ActionKeyword:
                 guide=HEAL_GUIDE,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
-        with changing_screen():
+        with changing_screen(), including_alerts(False):
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
@@ -749,20 +751,31 @@ class ActionKeyword:
     def _popup_run_module(self, name: str) -> None:
         if self._module_runner is None:
             raise OpticsError(Code.E0601, message=f"Module '{name}' cannot run: these keywords were not built with build_keywords.")
-        self._module_runner(name)
+        with including_alerts(False):
+            self._module_runner(name)
+
+    def _answer_alert(self, label: str, event_name: Optional[str] = None) -> None:
+        """Press ``label`` on the open system alert through the routed driver; the answer closes the alert, so once."""
+        internal_logger.info(f"Pressing '{label}' on the system alert")
+        self.driver.answer_alert(label)
+        if event_name and self._event_sdk is not None:
+            self._event_sdk.capture_event(event_name)
 
     def _popup_tap(self, target: str) -> bool:
         """Tap ``target`` through the locate ladder and the driver. Not through press_element, which would ask the guard again."""
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label)
+            elif isinstance(located, tuple):
                 self.driver.press_coordinates(*located)
             else:
                 self.driver.press_element(located, 1)
 
         try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
+            with including_alerts():
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
         except OpticsError as e:
             internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
@@ -807,7 +820,9 @@ class ActionKeyword:
         count, dx, dy = _repeat(repeat), _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
 
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label, event_name=event_name)
+            elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
                 self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
@@ -815,10 +830,11 @@ class ActionKeyword:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
 
-        self._locate_and_act(
-            element, "press_element", act, (repeat, offset_x, offset_y),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
-        )
+        with including_alerts():
+            self._locate_and_act(
+                element, "press_element", act, (repeat, offset_x, offset_y),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            )
 
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:
         """

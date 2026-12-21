@@ -652,13 +652,20 @@ class Appium(DriverInterface):
             buttons = driver.execute_script("mobile: alert", {"action": "getButtons"})
             return driver.switch_to.alert.text, [str(b) for b in buttons or []]
         except Exception as e:  # noqa: BLE001 - no alert open is an error to the driver and the common case
+            raise_if_session_dead(e)
             internal_logger.debug(f"No system alert on screen: {e}")
             return None
 
     @supported_on(IOS)
     def answer_alert(self, button: str) -> None:
         """Press ``button`` (by its label) on the system alert on screen, such as a permission prompt."""
-        self._require_driver().execute_script("mobile: alert", {"action": "accept", "buttonLabel": button})
+        try:
+            self._require_driver().execute_script("mobile: alert", {"action": "accept", "buttonLabel": button})
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise OpticsError(
+                Code.E0401, message=f"Could not press '{button}' on the system alert: {plain(e)}", cause=e
+            ) from e
 
     def get_session_id(self) -> Optional[str]:
         """Return the current Appium session id, if a session is active."""
