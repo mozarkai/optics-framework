@@ -38,7 +38,7 @@ WEB_INLINE_TAGS = frozenset({
     "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "dfn", "em", "i", "kbd",
     "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
 }) | WEB_MEDIA_TAGS | WEB_SKIP_TAGS
-WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy")
+WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy", "data-automation-id")
 WEB_COMPACT_LABEL_MAX_CHARS = 120
 
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
@@ -100,7 +100,7 @@ BOUNDS_JS = r"""
 # Per xpath: a locator matching only that node, or null. Rungs run most durable first.
 SUGGEST_LOCATORS_JS = r"""
 (xpaths) => {
-    const TEST_ATTRS = ['data-testid', 'data-test', 'data-test-id', 'data-qa', 'data-cy'];
+    const TEST_ATTRS = ['data-testid', 'data-test', 'data-test-id', 'data-qa', 'data-cy', 'data-automation-id'];
     const NAMING_ATTRS = ['name', 'placeholder', 'aria-label', 'title', 'alt'];
     const TEXT_ATTRS = new Set(['aria-label', 'title', 'alt']);
     const STATE_CLASS = /^(is-|has-)?(active|selected|current|open|closed|disabled|hidden|focus(ed)?|hover|checked|expanded|collapsed|show(n)?|visible|loading)$/i;
@@ -250,7 +250,7 @@ SUGGEST_LOCATORS_JS = r"""
 """
 
 
-_WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
+_WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "data-automation-id", "name")
 _WEB_PAIR_ATTRIBUTES = (*_WEB_UNIQUE_ATTRIBUTES, "aria-label", "placeholder", "title", "alt", "role", "type")
 _WEB_MAYBE_UNIQUE_ATTRIBUTES = ("aria-label", "placeholder", "title", "alt", "role", "type", "class")
 _SIMPLE_XPATH_ATTRIBUTES = ("id", "data-testid", "name")
