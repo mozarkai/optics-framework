@@ -625,12 +625,16 @@ class Playwright(DriverInterface):
 
         An Electron app's first window and the tabs of a ``context: existing`` browser load before Optics attaches.
         """
-        for page in self._context.pages:
+        pages = list(self._context.pages)
+        # Every open document gets the recorder before any is searched for earlier streams, so that a search that
+        # outlasts the limit still leaves each document recording the streams it opens from then on.
+        for page in pages:
             for frame in page.frames:
                 try:
                     await frame.evaluate(self._STREAM_RECORDER)
                 except PlaywrightError as e:
                     internal_logger.debug("[Playwright] A frame open before Optics attached records no streams: %s", e)
+        for page in pages:
             # A blank tab, such as each one Optics opens itself, has opened no stream yet; a frame in a blank tab may have.
             if any(frame.url != "about:blank" for frame in page.frames):
                 await self._adopt_open_streams(page)

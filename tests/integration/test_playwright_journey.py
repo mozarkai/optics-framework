@@ -2607,18 +2607,51 @@ def test_a_stream_a_frame_from_another_site_opened_before_optics_attached_is_cla
     assert run_project(project, use_printer=False) is True
 
 
-def test_adopting_many_earlier_streams_leaves_the_launch_its_time(tmp_path, shop, remote_headless_chromium):
-    # Before Optics attached, the page opened, closed and kept thousands of streams, each of which adoption visits.
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
-                        "() => { window.earlier = Array.from({length: 5000}, () => {"
-                        " const stream = new EventSource('/api/events'); stream.close(); return stream; }); }")
-    config = _existing_tab_config(remote_headless_chromium).replace("        context: existing", (
+# The page opens, closes and keeps thousands of streams, each of which adoption visits.
+_MANY_STREAMS = ("() => { window.earlier = Array.from({length: 5000}, () => {"
+                 " const stream = new EventSource('/api/events'); stream.close(); return stream; }); }")
+
+
+def _short_launch_config(endpoint):
+    """``context: existing`` with a launch budget of 9 s, of which recording the open pages gets one action of 3 s."""
+    return _existing_tab_config(endpoint).replace("        context: existing", (
         "        context: existing\n        connect_timeout_ms: 3000\n        navigation_timeout_ms: 3000\n"
         "        action_timeout_ms: 3000"), 1)
+
+
+def _open_tab_before_attach(endpoint, url, ready):
+    """Open url in a second tab of the remote browser and wait for its text, before Optics attaches."""
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            page = await browser.contexts[0].new_page()
+            await page.goto(url)
+            await page.get_by_text(ready).wait_for(timeout=5000)
+
+    asyncio.run(load())
+
+
+def test_adopting_many_earlier_streams_leaves_the_launch_its_time(tmp_path, shop, remote_headless_chromium):
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", _MANY_STREAMS)
     project = _project(tmp_path, [
         "Execute Script,() => fetch('/api/orders')",
         "Wait For Response,/api/orders,path=$.items,condition=len($) == 3",
-    ], config=config, launch_url="")
+    ], config=_short_launch_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_tab_behind_one_whose_streams_take_the_whole_limit_records_a_stream_it_opens_later(
+        tmp_path, shop, remote_headless_chromium):
+    # Both tabs loaded before Optics attached; adopting the first one's streams outlasts the limit.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", _MANY_STREAMS)
+    _open_tab_before_attach(remote_headless_chromium,
+                            f"{shop}/named-events.html?" + urlencode({"name": "update", "data": '{"n": 1}'}), "Waiting")
+    project = _project(tmp_path, [
+        "Switch Window,Named events",
+        "Press Element,Connect",
+        "Assert Presence,Got update with data,5",
+        "Wait For Response,/api/named,method=EVENT,path=$.n,condition=$ == 1,timeout=3",
+    ], config=_short_launch_config(remote_headless_chromium), launch_url="")
     assert run_project(project, use_printer=False) is True
 
 
