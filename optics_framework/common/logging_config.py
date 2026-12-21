@@ -1,3 +1,4 @@
+import collections
 import functools
 import json
 import logging
@@ -263,7 +264,7 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
     # before any is masked, so one cannot cut into another secret (a logged list or dict escapes a quote as Python does).
     plain, forms = _escaped_order(ordered)
     candidates = forms if _has_escape_mark(text) else plain
-    text = _masked_spans(text, [(at, at + len(form)) for form in candidates if form for at in _occurrences(text, form)], mask)
+    text = _masked_spans(text, _form_spans(text, candidates), mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
     text = mask_secret_url_params(text, functools.partial(_log_value_end, text), lambda _value: mask)
     # A marked value logged before its keyword registers it, or in a process that never does.
@@ -279,8 +280,8 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
     such end is masked, since one character of a password is still one.
     """
-    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
-    spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+    forms = _log_forms(frozenset(_active_secrets.get() or ()), _process_order)
+    spans = _form_spans(text, forms)
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
@@ -395,6 +396,66 @@ def _occurrences(text: str, form: str):
     while start != -1:
         yield start
         start = text.find(form, start + 1)
+
+
+@functools.lru_cache(maxsize=8)
+def _automaton(forms: tuple[str, ...]) -> tuple[list[dict[str, int]], list[int], list[list[int]]]:
+    """Aho–Corasick goto/failure/output tables for ``forms``, built once per form set."""
+    goto: list[dict[str, int]] = [{}]
+    fail = [0]
+    out: list[list[int]] = [[]]
+    for form in forms:
+        node = 0
+        for char in form:
+            nxt = goto[node].get(char)
+            if nxt is None:
+                nxt = len(goto)
+                goto[node][char] = nxt
+                goto.append({})
+                fail.append(0)
+                out.append([])
+            node = nxt
+        out[node].append(len(form))
+    queue: collections.deque[int] = collections.deque(goto[0].values())
+    while queue:
+        node = queue.popleft()
+        for char, nxt in goto[node].items():
+            link = fail[node]
+            while link and char not in goto[link]:
+                link = fail[link]
+            fail[nxt] = goto[link].get(char, 0)
+            out[nxt].extend(out[fail[nxt]])
+            queue.append(nxt)
+    return goto, fail, out
+
+
+def _form_spans(text: str, forms: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Every occurrence span of every form in ``text``, overlaps included.
+
+    The span set is exactly what searching each form separately (``_occurrences``) finds;
+    `_masked_spans` then merges overlaps the same way. Small form sets keep the per-form
+    C-speed ``find``; larger ones switch to the one-pass automaton, whose per-character
+    Python loop only pays off once there are forms enough to amortize it.
+    """
+    if not forms:
+        return []
+    if len(forms) <= 256:
+        return [(at, at + len(form)) for form in forms if form for at in _occurrences(text, form)]
+    goto, fail, out = _automaton(forms)
+    spans: list[tuple[int, int]] = []
+    node = 0
+    for index, char in enumerate(text):
+        while node and char not in goto[node]:
+            node = fail[node]
+        node = goto[node].get(char, 0)
+        spans.extend((index - length + 1, index + 1) for length in out[node])
+    return spans
+
+
+@functools.lru_cache(maxsize=8)
+def _log_forms(active: frozenset[str], process_order: tuple[str, ...]) -> tuple[str, ...]:
+    """Every written form of the active and process secrets, once per secret set."""
+    return tuple(sorted({form for secret in {*active, *process_order} if secret for form in _written_forms(secret)}))
 
 
 def _cut_prefix(text: str, secret: str) -> int:
