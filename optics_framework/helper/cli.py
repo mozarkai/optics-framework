@@ -28,7 +28,7 @@ try:
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
     from optics_framework.common.error import OpticsError
-    from optics_framework.common.logging_config import mask_secrets
+    from optics_framework.common.logging_config import internal_logger, mask_secrets
 except ImportError as exc:
     _abort_on_import_error(exc)
 
@@ -421,6 +421,13 @@ def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
     )
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 class DryRunCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser(
@@ -438,6 +445,10 @@ class DryRunCommand(Command):
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
         _add_on_argument(parser, "Check the suite for these devices of the devices block in config.yaml; none is opened or leased.")
+        parser.add_argument(
+            "--jobs", type=_positive_int, default=1, metavar="N",
+            help="With --on, check up to N device entries at once (default: 1).",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -451,8 +462,11 @@ class DryRunCommand(Command):
                 exclude=args.exclude,
                 output=args.output,
                 runner=args.runner,
+                jobs=args.jobs,
             )
             return
+        if args.jobs > 1:
+            internal_logger.warning("--jobs %d ignored: it applies with --on, to checking device entries at once.", args.jobs)
         from optics_framework.helper.execute import dryrun_main
 
         dryrun_main(
