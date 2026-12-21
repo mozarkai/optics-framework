@@ -91,3 +91,20 @@ def test_empty_and_ended_session_behavior(internal_log):
     with pytest.raises(OpticsError) as exc_info:
         ended.fetch("item")
     assert exc_info.value.code is Code.E0106
+
+
+def test_in_place_instances_mutation_keeps_snapshot_and_error_logging(internal_log):
+    class _ClearingBackend:
+        def fetch(self, key: str) -> str:
+            fallback.instances.clear()
+            raise RuntimeError(f"cleared on {key}")
+
+    fallback: InstanceFallback[object] = InstanceFallback([_ClearingBackend(), _SecondBackend()])
+
+    with pytest.raises(ValueError, match="second failed on item"):
+        fallback.call_with_instance("fetch", "item")
+
+    assert fallback.current_instance is None
+    assert [level for level, _ in internal_log] == ["WARNING", "ERROR"]
+    assert "_ClearingBackend" in internal_log[0][1]
+    assert "_SecondBackend" in internal_log[1][1]
