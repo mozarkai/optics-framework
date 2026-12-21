@@ -64,3 +64,15 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     )
     src = source(strict=True, page=mixed_page)
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
+
+
+@pytest.mark.parametrize(("label", "wanted", "found"), [
+    pytest.param("Sign in with email", "Sign in", True, id="the first words of a label"),
+    pytest.param("Total: $5.99", "Total: $5", False, id="a price cut at its decimal mark"),
+    pytest.param("Price $1,299", "Price $1", False, id="a price cut at its group mark"),
+    pytest.param("Version 2.10.3", "Version 2.10", False, id="a version cut at a dot"),
+])
+def test_a_loose_check_finds_a_phrase_in_a_label_only_as_its_whole_words(source, label, wanted, found):
+    page = ('<hierarchy rotation="0"><android.widget.TextView class="android.widget.TextView" '
+            f'text="{label}" content-desc="" resource-id="" bounds="[0,0][400,50]"/></hierarchy>')
+    assert source(page=page).check_elements([wanted]) == [found]
