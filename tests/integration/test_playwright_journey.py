@@ -2607,6 +2607,21 @@ def test_a_stream_a_frame_from_another_site_opened_before_optics_attached_is_cla
     assert run_project(project, use_printer=False) is True
 
 
+def test_adopting_many_earlier_streams_leaves_the_launch_its_time(tmp_path, shop, remote_headless_chromium):
+    # Before Optics attached, the page opened, closed and kept thousands of streams, each of which adoption visits.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        "() => { window.earlier = Array.from({length: 5000}, () => {"
+                        " const stream = new EventSource('/api/events'); stream.close(); return stream; }); }")
+    config = _existing_tab_config(remote_headless_chromium).replace("        context: existing", (
+        "        context: existing\n        connect_timeout_ms: 3000\n        navigation_timeout_ms: 3000\n"
+        "        action_timeout_ms: 3000"), 1)
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/orders')",
+        "Wait For Response,/api/orders,path=$.items,condition=len($) == 3",
+    ], config=config, launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_page_class_that_extends_event_source_does_not_claim_every_stream(tmp_path, shop):
     project = _project(tmp_path, [
         "Assert Presence,Stream ready,5",

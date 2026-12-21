@@ -525,7 +525,7 @@ class Playwright(DriverInterface):
         await self._allow_page_copies()
         await self._record_streams()
         self._follow_pages()
-        await self._record_open_pages()
+        await self._record_streams_in_open_pages()
         await self._start_failure_trace()
 
     def _session_config(self) -> Any:
@@ -603,6 +603,18 @@ class Playwright(DriverInterface):
             self._network.record_events()
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
+
+    async def _record_streams_in_open_pages(self):
+        """Record the streams of the pages open before Optics attached for at most one action, so that a page slow to
+        answer or holding many streams takes no more of the launch."""
+        budget_s = self._action_timeout_s()
+        try:
+            await asyncio.wait_for(self._record_open_pages(), budget_s)
+        except TimeoutError:
+            internal_logger.warning(
+                "[Playwright] Pages open before Optics attached took over %gs to record; streams not reached by then "
+                "are not recorded", budget_s,
+            )
 
     async def _record_open_pages(self):
         """Record streams in the pages open before the context was configured, which no init script reached.
