@@ -14,7 +14,7 @@ from optics_framework.engines.drivers.appium_tv import element_ref
 from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.common.page_masking import masked_appium_source
 
-_SHOWN_ON_TV_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], true)[0] !== null;"
+_SHOWN_IN_WEB_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], true)[0] !== null;"
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -189,8 +189,9 @@ class AppiumFindElement(ElementSourceInterface):
             located = self.locate(element)
             if located is None:
                 return False
-            if self._web_ui():
-                return bool(self._require_driver().execute_script(_SHOWN_ON_TV_JS, element_ref(located)))
+            if self._web_ui() or self._web_page():
+                target = element_ref(located) if self._web_ui() else located
+                return bool(self._require_driver().execute_script(_SHOWN_IN_WEB_JS, target))
             return bool(located.is_displayed() and self._is_within_screen_bounds(located))
         except (OpticsError, WebDriverException) as e:
             raise_if_session_dead(e)
