@@ -108,7 +108,8 @@ def holds_phrase(have: str, wanted: str, ignore_case: bool = True) -> bool:
 
 def close_label(have: str, wanted: str) -> bool:
     """Whether ``have`` is ``wanted`` with typos: the same words in order, where each word that differs has four or more
-    letters, scores 80 against its pair and is not its pair with a prefix such as ``un``. Numbers and signs must be equal."""
+    letters, keeps its first letter, scores 80 against its pair and is not its pair with a prefix such as ``un``. Numbers
+    and signs must be equal."""
     have_words, wanted_words = _typo_words(have), _typo_words(wanted)
     return bool(wanted_words) and len(have_words) == len(wanted_words) and all(map(_typo, have_words, wanted_words))
 
@@ -128,6 +129,9 @@ def _typo(have: str, wanted: str) -> bool:
     if have == wanted:
         return True
     if not (have.isalpha() and wanted.isalpha()) or min(len(have), len(wanted)) < 4:
+        return False
+    # Words that differ at the start are often opposites (Light/Night, Male/Female, Ascending/Descending); a typo rarely is.
+    if have[0] != wanted[0]:
         return False
     if any(have == prefix + wanted or wanted == prefix + have for prefix in _OPPOSING_PREFIXES):
         return False
