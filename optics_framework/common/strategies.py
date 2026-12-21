@@ -534,17 +534,7 @@ class ImageDetectionStrategy(_VisionLocatorStrategy):
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
-        hits = []
-        annotated_frame = None
-        for element in elements:
-            try:
-                found, marked = self.image_detection.assert_elements(frame.copy(), [element], "any")
-            except RuntimeError:  # TemplateMatch reports a miss by raising
-                found, marked = False, None
-            hits.append(bool(found))
-            if found and marked is not None:
-                annotated_frame = marked
-        return hits, annotated_frame
+        return self.image_detection.assert_each(frame, elements)
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
