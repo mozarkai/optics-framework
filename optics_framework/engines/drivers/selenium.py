@@ -157,6 +157,8 @@ class SeleniumDriver(DriverInterface):
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    # chromedriver and msedgedriver share Chromium's network conditions command; geckodriver has none.
+    _NETWORK_BROWSERS = frozenset({"chrome", "microsoftedge"})
     # Chrome's real headless switches only; --headless-fake / --headless=false must not pass as headless.
     _HEADLESS_ARGS = frozenset({"--headless", "--headless=new", "--headless=old"})
     _CLIPBOARD_CLEAR_LOAD_S = 10
@@ -399,7 +401,7 @@ class SeleniumDriver(DriverInterface):
             return str(capabilities.get("browserName", "")).lower() == "chrome"
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
-        if capability == "set_network" and self._browser_name() != "chrome":
+        if capability == "set_network" and self._browser_name() not in self._NETWORK_BROWSERS:
             return False
         if capability == "wait_for_response":
             # Before a session starts, only an old Selenium is known to rule it out.
@@ -946,11 +948,11 @@ class SeleniumDriver(DriverInterface):
 
     @_acting
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
-        """Take Chrome offline or back online through chromedriver's network conditions, which hold for the tab in
-        use and each tab the session switches to; geckodriver has none, so Firefox refuses."""
+        """Take Chrome or Edge offline or back online through the driver's network conditions, which hold for the tab
+        in use and each tab the session switches to; geckodriver has none, so Firefox refuses."""
         browser = self._browser_name()
-        if browser != "chrome":
-            raise OpticsError(Code.E0105, f"Set Network is not supported in {browser or 'this browser'}; use chrome.")
+        if browser not in self._NETWORK_BROWSERS:
+            raise OpticsError(Code.E0105, f"Set Network is not supported in {browser or 'this browser'}; use chrome or MicrosoftEdge.")
         driver = self.require_webdriver()
         try:
             if state == "offline":
