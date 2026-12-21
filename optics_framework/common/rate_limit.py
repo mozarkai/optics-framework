@@ -1,7 +1,7 @@
 """Per-caller request limits and failed-sign-in throttling for the HTTP servers.
 
-Off until ``OPTICS_RATE_LIMIT`` or ``OPTICS_AUTH_FAIL_LIMIT`` is set. Counts live in this process only, so several
-workers each count on their own.
+Off until ``OPTICS_RATE_LIMIT``, ``OPTICS_RATE_LIMIT_READS`` or ``OPTICS_AUTH_FAIL_LIMIT`` is set. Counts live in this
+process only, so several workers each count on their own.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from starlette.responses import JSONResponse
@@ -21,8 +21,11 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 ENV_RATE_LIMIT = "OPTICS_RATE_LIMIT"
+ENV_READ_LIMIT = "OPTICS_RATE_LIMIT_READS"
 ENV_AUTH_FAIL_LIMIT = "OPTICS_AUTH_FAIL_LIMIT"
 _MAX_KEYS = 4096
+# What a screen that polls asks for. The two event streams are not here: a client that reconnects in a loop must count.
+_READ_ROUTES = frozenset({"screenshot", "screen_elements", "source", "elements", "variables", "driver-id", "logs"})
 _LIMIT = re.compile(
     r"(?P<count>[1-9]\d{0,8})\s*/\s*(?P<unit>s|sec|secs|second|seconds|"
     r"m|min|mins|minute|minutes|h|hr|hrs|hour|hours)",
@@ -42,6 +45,7 @@ class Limit:
 
     capacity: int
     window_s: float
+    bucket: str = ""
 
     @property
     def refill_per_s(self) -> float:
@@ -66,8 +70,9 @@ def parse_limit(name: str) -> Limit | None:
 
 
 def validate() -> None:
-    """Refuse to start when either limit variable is set to a value that cannot be read."""
+    """Refuse to start when a limit variable is set to a value that cannot be read."""
     parse_limit(ENV_RATE_LIMIT)
+    parse_limit(ENV_READ_LIMIT)
     parse_limit(ENV_AUTH_FAIL_LIMIT)
 
 
@@ -104,6 +109,7 @@ class _Buckets:
 
 
 _requests = _Buckets()
+_reads = _Buckets()
 _failures = _Buckets()
 
 
@@ -116,8 +122,14 @@ def _too_many(wait_s: int) -> JSONResponse:
     return JSONResponse({"detail": "Too many requests"}, status_code=429, headers={"Retry-After": str(wait_s)})
 
 
+def _is_read(scope: Any) -> bool:
+    """A GET of a route that only looks at a session, such as ``/v1/sessions/<id>/screenshot``."""
+    parts = scope["path"].split("/")
+    return scope["method"] == "GET" and len(parts) == 5 and parts[1:3] == ["v1", "sessions"] and parts[4] in _READ_ROUTES
+
+
 class _LimitGuard:
-    """Pass a request on untouched while ``env`` is unset or the path is open; otherwise apply ``limited``."""
+    """Pass a request on untouched while its limit is unset or the path is open; otherwise apply ``limited``."""
 
     env: str
 
@@ -125,12 +137,16 @@ class _LimitGuard:
         self.app = app
         self.open_paths = open_paths
 
+    def limit_for(self, _scope: Any) -> Limit | None:
+        """The limit this request counts against; ``None`` while that limit is off. A subclass may choose by route."""
+        return parse_limit(self.env)
+
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http" or scope["path"] in self.open_paths:
             await self.app(scope, receive, send)
             return
         try:
-            limit = parse_limit(self.env)
+            limit = self.limit_for(scope)
         except OpticsError as e:
             internal_logger.error("Refusing a request: %s", e)
             await JSONResponse({"detail": "The server's rate limit is misconfigured"}, status_code=500)(scope, receive, send)
@@ -169,7 +185,13 @@ class AuthThrottle(_LimitGuard):
 
 
 class RateLimit(_LimitGuard):
-    """Count each request against the caller the token guard named, or the client address when it named none."""
+    """Count each request against the caller the token guard named, or the client address when it named none.
+
+    The routes that only look at a session (``_READ_ROUTES``) count against ``OPTICS_RATE_LIMIT_READS`` once it is set,
+    apart from every other request, so a screen that polls neither uses up ``OPTICS_RATE_LIMIT`` nor goes unlimited.
+    Each budget keeps its own store, so callers of one cannot push the other's spent balances out. Without the read
+    limit, those routes count against ``OPTICS_RATE_LIMIT`` like any request.
+    """
 
     env = ENV_RATE_LIMIT
 
@@ -177,10 +199,14 @@ class RateLimit(_LimitGuard):
         super().__init__(app, open_paths)
         self.caller = caller
 
+    def limit_for(self, scope: Any) -> Limit | None:
+        reads = parse_limit(ENV_READ_LIMIT) if _is_read(scope) else None
+        return replace(reads, bucket="reads") if reads else super().limit_for(scope)
+
     async def limited(self, scope: Any, receive: Any, send: Any, limit: Limit) -> None:
         name = self.caller()
-        key = f"caller:{name}" if name else f"address:{_client_address(scope)}"
-        wait_s = _requests.take(key, limit, _now())
+        who = f"caller:{name}" if name else f"address:{_client_address(scope)}"
+        wait_s = (_reads if limit.bucket == "reads" else _requests).take(who, limit, _now())
         if wait_s is not None:
             await _too_many(wait_s)(scope, receive, send)
             return
