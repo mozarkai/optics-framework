@@ -82,7 +82,7 @@ from optics_framework.engines.drivers.appium_platforms import (
 from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
-from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
+from optics_framework.engines.drivers.appium_logs import APP_SCOPES, LOG_TYPES, SKIP_CAPTURE, WHOLE_DEVICE, AppScope, appium_record
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -478,7 +478,7 @@ class Appium(DriverInterface):
         self._attached_tabs: list[str] = []
         self._page_unlisted = False
         self._logs = SessionLog()
-        self._app_logcat: dict[str, AppLogcat] = {}
+        self._app_scopes: dict[tuple[str, str], AppScope] = {}
         self._session_server_url: str = self.appium_server_url
         # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by _network_owner; terminate restores.
         self._network_before: dict[tuple[str, str, str], dict[str, bool]] = {}
@@ -723,7 +723,7 @@ class Appium(DriverInterface):
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
-        self._app_logcat = {}
+        self._app_scopes = {}
         all_caps = self.capabilities.copy() if self.capabilities else {}
         all_caps.pop("capture_responses", None)
         if self._capture_responses and self._is_android(all_caps) and can_keep_chromedriver(all_caps):
@@ -2590,19 +2590,16 @@ class Appium(DriverInterface):
         return records
 
     def _app_lines(self, kind: str, records: list[LogRecord], own_only: bool) -> list[LogRecord]:
-        """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
-        app = self._own_app() if kind == "logcat" else None
-        if not app:
+        """A log type cut to the lines of the app the session names; the whole device's when it names none."""
+        scope = APP_SCOPES.get(kind)
+        app = self._own_app() if scope else None
+        if not scope or not app:
             return records
-        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, own_only)
+        return self._app_scopes.setdefault((kind, app), scope(app)).lines(records, own_only)
 
     def unscoped_logs(self) -> Optional[str]:
         platform = self._active_platform()
-        if platform == self.PLATFORM_IOS:
-            return "the iOS system and crash logs hold every app on the device"
-        if platform == self.PLATFORM_ANDROID and not self._own_app():
-            return "the session names no app (appium:appPackage), so logcat holds every app on the device"
-        return None
+        return WHOLE_DEVICE.get(platform) if not self._own_app() else None
 
     def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
         if not self._record_on_failure or self._active_platform() != ANDROID:

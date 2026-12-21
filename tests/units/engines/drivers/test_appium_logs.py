@@ -13,6 +13,7 @@ ANDROID = {"platformName": "Android", "appium:automationName": "UiAutomator2", "
 IOS = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundleId": "in.app"}
 MAC = {"platformName": "Mac", "appium:automationName": "Mac2", "appium:bundleId": "in.app"}
 ANDROID_WITHOUT_APP = {key: value for key, value in ANDROID.items() if key != "appium:appPackage"}
+IOS_WITHOUT_APP = {key: value for key, value in IOS.items() if key != "appium:bundleId"}
 EPOCH_MS = 1_796_000_000_000
 
 
@@ -147,7 +148,7 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
 
 
 @pytest.mark.parametrize(("capabilities", "kind", "says"), [
-    pytest.param(IOS, "syslog", "system and crash logs", id="ios"),
+    pytest.param(IOS_WITHOUT_APP, "syslog", "appium:bundleId", id="ios naming no app"),
     pytest.param(ANDROID_WITHOUT_APP, "logcat", "appium:appPackage", id="android naming no app"),
 ])
 def test_a_remote_session_is_refused_a_log_of_the_whole_device(monkeypatch, tmp_path, capabilities, kind, says):
@@ -159,6 +160,65 @@ def test_a_remote_session_is_refused_a_log_of_the_whole_device(monkeypatch, tmp_
     assert caught.value.code == Code.E0501
     assert says in str(caught.value)
     assert logs.pending[kind], "refused before the read, so the server's lines stay unread"
+
+
+# The app "in.app" runs as the executable "Shop": syslog names the process, never the bundle id, so only RunningBoard's
+# and FrontBoard's lines tie the two together through the process id.
+DEVICE_SYSLOG = [
+    "Dec 21 10:52:16 Moksh's iPhone MobileMail(CoreData)[901] <Notice>: fetched 3 messages",
+    "Dec 21 10:52:17 Moksh's iPhone runningboardd(RunningBoard)[33] <Notice>: Executing launch request for application<in.app> (FBApplicationProcess)",
+    "Dec 21 10:52:17 Moksh's iPhone Shop(UIKitCore)[880] <Notice>: scene will connect",
+    "Dec 21 10:52:17 Moksh's iPhone runningboardd(RunningBoard)[33] <Notice>: [app<application.in.app.4431.4432(501)>:880] Now tracking process.",
+    "Dec 21 10:52:17 Moksh's iPhone SpringBoard(FrontBoard)[57] <Notice>: [app<application.in.app.4431.4432(501)>:880] Bootstrap success!",
+    "Dec 21 10:52:18 Moksh's iPhone Shop(CFNetwork)[880] <Error>: Task <5C1D>.<1> finished with error [-1001]",
+    "Dec 21 10:52:18 Moksh's iPhone WebDriverAgentRunner-Runner[700] <Notice>: Getting the state of in.app",
+    "Dec 21 10:52:18 Moksh's iPhone MobileMail(CoreData)[901] <Error>: sync failed",
+    "Dec 21 10:52:23 Moksh's iPhone SpringBoard(FrontBoard)[57] <Notice>: Application 'UIKitApplication:in.app[2c1e][rb-legacy]' exited abnormally via signal 6 (Abort trap: 6)",
+]
+SIMULATOR_SYSLOG = [
+    "2026-12-21 10:52:16.900 Df MobileMail[901:2b3c] (CoreData) fetched 3 messages",
+    "2026-12-21 10:52:17.000 Df Shop[880:1a2b] (UIKitCore) scene will connect",
+    "2026-12-21 10:52:17.082 Df runningboardd[33:1c2] [com.apple.runningboard:process] [app<in.app(5B1E8E05-2C1E-4F3A-9D2B-77A0C1D2E3F4)>:880] Now tracking process.",
+    "2026-12-21 10:52:18.100 E  Shop[880:1a2b] [in.app:net] Task <5C1D>.<1> finished with error [-1001]",
+    "2026-12-21 10:52:18.200 Df WebDriverAgentRunner-Runner[700:9f1] (XCTestCore) Getting the state of in.app",
+    "2026-12-21 10:52:18.300 E  MobileMail[901:2b3c] (CoreData) sync failed",
+]
+
+
+@pytest.mark.parametrize(("lines", "kept"), [
+    pytest.param(DEVICE_SYSLOG, [1, 2, 3, 4, 5, 8], id="device"),
+    pytest.param(SIMULATOR_SYSLOG, [1, 2, 3], id="simulator"),
+])
+def test_ios_syslog_keeps_the_apps_process_lines_though_it_runs_under_another_name(monkeypatch, tmp_path, lines, kept):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, IOS, logs)
+    logs.arrive("syslog", *lines)
+    assert [r["message"] for r in optics.get_logs(level="all")] == [lines[index] for index in kept]
+
+
+def ips_report(bundle, process, reason):
+    """An .ips crash report: a one-line JSON header, then the report as JSON."""
+    header = f'{{"app_name":"{process}","bug_type":"309","os_version":"iPhone OS 18.1 (22B83)","bundleID":"{bundle}","name":"{process}"}}'
+    return header + f'\n{{\n  "procName" : "{process}",\n  "pid" : 880,\n  "exception" : {{"type":"EXC_CRASH","signal":"SIGABRT"}},\n  "reason" : "{reason}"\n}}'
+
+
+def test_a_remote_ios_session_gets_only_the_lines_and_crash_reports_of_its_app(monkeypatch, tmp_path):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, IOS, logs, remote=True)
+    # Any app can write a line naming the bundle id or quoting RunningBoard; only runningboardd's and SpringBoard's count.
+    forged = ["Dec 21 10:52:16 Moksh's iPhone MobileMail[901] <Notice>: [app<in.app>:901] Now tracking process.",
+              "Dec 21 10:52:16 Moksh's iPhone MobileMail[901] <Notice>: token for in.app: 4111"]
+    logs.arrive("syslog", *forged, "Dec 21 10:52:16 Moksh's iPhone Shop(UIKitCore)[880] <Notice>: before tracking")
+    before = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("syslog", *DEVICE_SYSLOG, *forged)
+    own_report = ips_report("in.app", "Shop", "abort() called")
+    other_report = ("Incident Identifier: 9F3A\nProcess:             MobileMail [901]\nIdentifier:          com.apple.mobilemail\n\n"
+                    "Application Specific Information:\nIdentifier:          in.app\n")
+    logs.arrive("crashlog", other_report, own_report, ips_report("com.apple.mobilemail", "MobileMail", '\\"bundleID\\":\\"in.app\\"'))
+
+    assert before == []
+    # The app's process id counts from RunningBoard's line on, as an id may have been another process's before it.
+    assert [r["message"] for r in optics.get_logs(level="all", since_last_call="true")] == [DEVICE_SYSLOG[5], own_report]
 
 
 def test_a_new_session_starts_a_new_log(monkeypatch, tmp_path):
