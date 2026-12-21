@@ -309,6 +309,39 @@ def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(serv
     assert dict(zip(PINNED_SHOWN, shown)) == PINNED_SHOWN
 
 
+def test_appium_web_locate_matches_visibility_on_pinned_page(server_url):
+    """``AppiumWeb.locate`` accepts the same elements on ``pinned.html`` that ``check_elements(..., visible=True)``
+    shows, and rejects the hidden ones with ``E0201``."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+    from tests.units.fake_appium import ChromeOnAPhone
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    source = AppiumWeb(ChromeOnAPhone(browser))
+    located: dict[str, bool] = {}
+    errors: dict[str, OpticsError] = {}
+    try:
+        browser.get((FIXTURE / "pinned.html").as_uri())
+        for label in PINNED_SHOWN:
+            try:
+                located[label] = source.locate(f"//div[text()='{label}']") is not None
+            except OpticsError as err:
+                errors[label] = err
+                located[label] = False
+    finally:
+        browser.quit()
+    assert located == PINNED_SHOWN
+    assert all(
+        err.code is Code.E0201 and "is in the page but not displayed" in str(err)
+        for err in errors.values()
+    )
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
