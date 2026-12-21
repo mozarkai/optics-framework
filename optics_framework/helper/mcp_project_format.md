@@ -123,6 +123,8 @@ A website, run in a local browser:
       - playwright_screenshot: { enabled: true }
 
 and the first module step opens the site: `Open Site,Launch App,https://...`.
+On macOS, `background: true` in `capabilities` keeps a headed browser behind the
+user's windows (`playwright` with Chromium or an Electron app, `selenium` with Chrome, `chrome`).
 
 A desktop app (macOS, Windows, Linux) through Appium and appium-xa11y-driver,
 which runs on the machine that shows the app. Install it there with

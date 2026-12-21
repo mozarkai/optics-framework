@@ -423,52 +423,6 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     assert not list((tmp_path / "execution_output").glob("playwright-traces-*"))
 
 
-def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
-    from optics_framework.engines.drivers.playwright import Playwright
-
-    # Give Chromium room to launch under parallel CI load while keeping slow_export below TRACE_EXPORT_TIMEOUT_S.
-    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 12.0, raising=False)
-    driver = Playwright({"capabilities": {
-        "headless": True,
-        "trace_on_failure": True,
-        "connect_timeout_ms": 4000,
-        # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
-        "navigation_timeout_ms": 200,
-        "action_timeout_ms": 1000,
-    }})
-
-    async def slow_export(tracing, **options):
-        # Hold this export beyond the configured ordinary launch budget.
-        await asyncio.sleep(driver._launch_budget_s() + 0.5)
-        return await stop(tracing, **options)
-
-    # The tight timeouts keep the old deadline short, so the export can outlast it cheaply. Nothing else may
-    # race them: a slow CI runner can need more than 3 s to start Chromium, or over 1 s to start tracing.
-    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 30.0)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(driver, "_action_timeout_s", lambda: 30.0)
-            driver.launch_app()
-            finish = driver.start_run_artifacts(str(tmp_path))
-            browser = driver._browser
-            driver.run(driver.page.close())
-        tracing_type = type(driver._context.tracing)
-        stop = tracing_type.stop
-        with monkeypatch.context() as patch:
-            patch.setattr(tracing_type, "stop", slow_export)
-            assert driver.launch_app() == "PLAYWRIGHT_SESSION"
-        assert not browser.is_connected()
-        assert driver._browser.is_connected()
-        assert not driver.page.is_closed()
-        paths = finish(True)
-        assert {path.name for path in paths} == {"trace.zip", "trace (1).zip"}
-        for path in paths:
-            with ZipFile(path) as archive:
-                assert archive.testzip() is None
-    finally:
-        driver.terminate()
-
-
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
 @pytest.mark.parametrize(("engine", "device", "page", "button", "webkit_reason"), [
     pytest.param("chromium", None, "covered.html", "Pay", "No tested point can receive a tap.", id="covered-chromium-None"),

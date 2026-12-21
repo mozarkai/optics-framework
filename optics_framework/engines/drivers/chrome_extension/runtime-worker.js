@@ -543,6 +543,7 @@ async function bridgeInfo(params) {
     version: BRIDGE_VERSION,
     tabsCount: tabs.length,
     debuggerApiAvailable: Boolean(chrome.debugger),
+    background: true,
   };
   if (params.viewport === true) info.viewport = await measuredViewport(await resolveTab(params));
   return info;
@@ -611,7 +612,7 @@ async function tabSelect(params) {
   if (params.tabId === undefined || params.tabId === null) fail('bad_params', 'tabId is required');
   const tab = await resolveTab(params);
   const updated = await chrome.tabs.update(tab.id, { active: true });
-  await chrome.windows.update(updated.windowId, { focused: true }).catch(() => {});
+  if (!params.background) await chrome.windows.update(updated.windowId, { focused: true }).catch(() => {});
   return { tab: tabBrief(updated) };
 }
 
@@ -1496,7 +1497,8 @@ async function pageScreenshot(params) {
   const tab = await resolveTab(params);
   if (tab.discarded) fail('not_scriptable', `Tab ${tab.id} is discarded and has no page to capture; select it in the browser to load it again.`, { tabId: tab.id });
   const viewport = await measuredViewport(tab);
-  const dataUrl = await captureOnScreen(tab) || await captureViaCdp(tab.id);
+  // A covered window gives captureVisibleTab nothing, and in background mode the run leaves the shown tab alone.
+  const dataUrl = (!params.background && await captureOnScreen(tab)) || await captureViaCdp(tab.id);
   const scaled = await scaleToCssPng(dataUrl, viewport);
   return {
     tab: tabBrief(tab),
