@@ -12,7 +12,6 @@ from optics_framework.common import poll_wait, utils
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement
 from optics_framework.engines.elementsources.playwright_page_source import html_with_frames
 
@@ -60,7 +59,7 @@ class ChromeScreen(EncodedScreenshotSource):
         return self._require_driver().capture_png()
 
     def get_page_source(self) -> tuple[str, str]:
-        _, safe_html = masked_page(_nested(self._require_driver().page_source()))
+        _, safe_html = self._cached_masked_page(_nested(self._require_driver().page_source()))
         return safe_html, str(utils.get_timestamp())
 
     def get_interactive_elements(

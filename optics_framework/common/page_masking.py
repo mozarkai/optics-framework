@@ -1,4 +1,5 @@
 """Web password fields masked out of a page source, for every source that reads a page."""
+import hashlib
 from typing import Any, Tuple
 
 from lxml import etree  # type: ignore
@@ -34,6 +35,42 @@ def masked_page(html: str) -> Tuple[Any, str]:
     if not masked and not depth_error:
         return tree, html
     return tree, etree.tostring(tree.getroottree(), method="html", encoding="unicode")
+
+
+def _source_key(source: str) -> bytes:
+    return hashlib.blake2b(source.encode("utf-8"), digest_size=16).digest()
+
+
+def cached_masked_page(cache: dict, html: str) -> Tuple[Any, str]:
+    """``masked_page(html)``, reusing the previous parse when the source is unchanged.
+
+    ``cache`` is the caller's one-entry dict; a poll that re-reads the same page pays a
+    hash instead of a full parse and password-masking pass.
+    """
+    key = _source_key(html)
+    entry = cache.get("entry")
+    if entry is not None and entry[0] == key:
+        return entry[1]
+    value = masked_page(html)
+    cache["entry"] = (key, value)
+    return value
+
+
+def cached_masked_appium_source(cache: dict, driver: Any, source: str) -> Tuple[Any, str]:
+    """``masked_appium_source(driver, source)`` with the same one-entry reuse as ``cached_masked_page``.
+
+    The key includes the driver's web-page state, which selects the HTML vs XML parse.
+    """
+    is_web_page = getattr(driver, "is_web_page", None)
+    web = bool(callable(is_web_page) and is_web_page())
+    is_web_ui = getattr(driver, "is_web_ui", None)
+    key = (_source_key(source), web, bool(web and callable(is_web_ui) and is_web_ui()))
+    entry = cache.get("entry")
+    if entry is not None and entry[0] == key:
+        return entry[1]
+    value = masked_appium_source(driver, source)
+    cache["entry"] = (key, value)
+    return value
 
 
 def masked_appium_source(driver: Any, source: str) -> Tuple[Any, str]:

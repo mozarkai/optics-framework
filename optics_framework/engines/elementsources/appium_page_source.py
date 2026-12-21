@@ -9,7 +9,6 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
-from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -37,7 +36,7 @@ class AppiumPageSource(ElementSourceInterface):
         time_stamp = utils.get_timestamp()
 
         self._require_webdriver()
-        self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
+        self.tree, page_source = self._cached_masked_appium(self.driver, str(utils.appium_page_source(self.driver)))
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:

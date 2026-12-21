@@ -10,7 +10,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
-from optics_framework.common.page_masking import mask_passwords, masked_page
+from optics_framework.common.page_masking import mask_passwords
 from optics_framework.common.xpath_index import XPathIndex
 from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
@@ -1086,7 +1086,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
         )
-        self.tree, html = masked_page(html)
+        self.tree, html = self._cached_masked_page(html)
         self.root = self.tree
         self._frames = read_frames(self.driver, page) if self.tree is not None else []
         for _, document in self._frames:

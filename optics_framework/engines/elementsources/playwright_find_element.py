@@ -6,7 +6,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
-from optics_framework.common.page_masking import mask_passwords, masked_page
+from optics_framework.common.page_masking import mask_passwords
 from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
@@ -35,7 +35,7 @@ class PlaywrightFindElement(ElementSourceInterface):
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
-        tree, html = masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
+        tree, html = self._cached_masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
         timestamp = utils.get_timestamp()
         frames = read_frames(self.driver, page) if tree is not None else []
         for _, document in frames:

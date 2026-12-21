@@ -12,7 +12,6 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
 from optics_framework.engines.drivers.appium_tv import element_ref
 from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
-from optics_framework.common.page_masking import masked_appium_source
 
 _SHOWN_ON_TV_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], true)[0] !== null;"
 
@@ -31,7 +30,7 @@ class AppiumFindElement(ElementSourceInterface):
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current screen."""
         self._require_driver()
-        self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
+        self.tree, page_source = self._cached_masked_appium(self.driver, str(utils.appium_page_source(self.driver)))
         timestamp = utils.get_timestamp()
         if self.tree is not None:
             self.root = self.tree.getroot()
