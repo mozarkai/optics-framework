@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
@@ -167,6 +168,20 @@ class KeywordExecutor(Executor):
         self.params = params
         self.event_manager = event_manager
 
+    async def _report_failure(self, session: Session, e: Exception) -> Exception:
+        """Publish the keyword's FAIL event and return the error to raise: ``e`` itself, E0106 or E0401."""
+        dead = None if isinstance(e, OpticsError) else _dead_session(e)
+        await self.event_manager.publish_event(Event(
+            entity_type=EntityType.KEYWORD,
+            entity_id=session.session_id,
+            name=self.keyword,
+            status=EventStatus.FAIL,
+            **_failure_fields(dead or e, session.session_id, "Keyword execution failed"),
+        ))
+        if isinstance(e, OpticsError):
+            return e
+        return dead or OpticsError(Code.E0401, message="Keyword execution failed", cause=e)
+
     async def execute(self, session: Session, runner: Runner) -> Any:
         """Run one keyword and return its result.
 
@@ -185,16 +200,10 @@ class KeywordExecutor(Executor):
                     result = await asyncio.to_thread(method, *deserialized_params)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
-                await event_manager.publish_event(Event(
-                    entity_type=EntityType.KEYWORD,
-                    entity_id=session.session_id,
-                    name=self.keyword,
-                    status=EventStatus.FAIL,
-                    **_failure_fields(e, session.session_id, "Keyword execution failed"),
-                ))
-                if isinstance(e, OpticsError):
+                error = await self._report_failure(session, e)
+                if error is e:
                     raise
-                raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
+                raise error from e
             extra = {"session_id": session.session_id}
             if heal_info:
                 extra.update(heal_extra(heal_info, heal_info.get("suggested_steps", [])))
@@ -253,6 +262,15 @@ class RunnerFactory:
         else:
             raise OpticsError(Code.E0601, message=f"Unknown runner type: {runner_type}")
         return runner
+
+
+def _dead_session(error: BaseException) -> Optional[OpticsError]:
+    """The E0106 that ``error`` means when the session behind it is gone, else None."""
+    try:
+        raise_if_session_dead(error)
+    except OpticsError as dead:
+        return dead
+    return None
 
 
 def _failure_fields(error: BaseException, session_id: str, context: str = "") -> dict[str, Any]:

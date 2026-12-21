@@ -285,6 +285,9 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
     return max(parts, key=lambda part: part["width"] * part["height"], default=None)
 
 
+UIA2_SERVER_GONE = "instrumentation process is not running"
+
+
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
@@ -674,7 +677,12 @@ class Appium(DriverInterface):
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
-        return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
+        # A phone that drops off USB kills the UiAutomator2 server; Appium keeps the session, but no command can reach the phone.
+        return (
+            isinstance(exc, InvalidSessionIdException)
+            or is_webdriver_server_unreachable(exc)
+            or (isinstance(exc, WebDriverException) and UIA2_SERVER_GONE in (exc.msg or ""))
+        )
 
     def _is_session_alive(self) -> bool:
         if self.driver is None:
