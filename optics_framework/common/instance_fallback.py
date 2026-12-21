@@ -68,7 +68,7 @@ class InstanceFallback(BaseModel, Generic[T]):
         """Call ``attr`` on the first instance that answers, returning ``(instance, result)``."""
         if self.session_ended:
             raise OpticsError(Code.E0106, message=f"'{attr}' was called after its session ended.")
-        instances = self.instances
+        instances = list(self.instances)
         if not instances:
             internal_logger.warning(
                 f"Attempted to call '{attr}' but no valid instances exist.")
