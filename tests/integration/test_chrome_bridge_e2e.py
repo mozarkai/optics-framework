@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET  # nosec B405
 from urllib.parse import quote
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -1397,3 +1398,107 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+KILLED_RUN = """import sys
+from optics_framework.engines.drivers.chrome import Chrome
+driver = Chrome({"capabilities": {"auto_launch": False}})
+driver.launch_app()
+driver.set_network("offline")
+print(driver.execute_script("return fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_killed_run_leaves_nothing_on_the_tab_of_the_user(bridge, user_tab):
+    run = subprocess.Popen([sys.executable, "-c", KILLED_RUN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)  # nosec B603
+    with run:
+        assert run.stdout.readline().strip() == "False"
+        run.kill()
+    wait_until(lambda: bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [], timeout=15.0, what="the tab to be handed back")
+    assert bridge.value(user_tab, REACHES_ITS_SERVER) is True
+
+
+@pytest.mark.parametrize("capture", [False, True], ids=["alone", "while its response capture ends"])
+def test_a_tab_handed_back_while_dialogs_are_being_armed_is_free_for_the_next_run(bridge, user_tab, capture):
+    tab = {"tabId": bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]}
+    pinned = f"debuggerSessions.get({tab['tabId']})?.pinned"
+    if capture:
+        bridge.client.request("network.arm", tab, timeout_s=10)
+    # a busy page answers none of the commands that the killed run left behind
+    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 1000; while (Date.now() < until); })")
+    with ThreadPoolExecutor(2) as pool:
+        arming = pool.submit(bridge.client.request, "dialog.arm", {**tab, "accept": True}, timeout_s=10)
+        wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", pinned, "service_worker"), what="the arm to begin")
+        asked_first = pool.submit(bridge.client.request, "tabs.disown", tab, timeout_s=10)
+        wait_until(lambda: not bridge.devtools.evaluate("runtime-worker.js", pinned, "service_worker"), what="the hand-back to begin")
+        # the broker asks again when the first answer is late
+        bridge.client.request("tabs.disown", tab, timeout_s=10)
+        bridge.client.request("dialog.arm", {**tab, "accept": True}, timeout_s=10)
+        asked_first.result(timeout=10)
+        with pytest.raises(BridgeError, match="handed back"):
+            arming.result(timeout=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab["tabId"]]
+    bridge.client.request("tabs.disown", tab, timeout_s=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["attachedTabs"] == []
+
+
+# the first three calls are still looking their tab up when the hand-back comes
+SLOW_LOOKUPS = """(() => {
+  const look = chrome.tabs.get;
+  let slow = 3;
+  chrome.tabs.get = async (id) => {
+    slow -= 1;
+    if (slow >= 0) await delay(300);
+    return look.call(chrome.tabs, id);
+  };
+  globalThis.undoLookup = () => { chrome.tabs.get = look; };
+})()"""
+LATE_CALLS = """(async () => {
+  const late = [['cdp.hold', {key: 'network', commands: []}], ['network.arm', {}], ['dialog.arm', {accept: true}]]
+    .map(([method, params]) => dispatch({method, params: {...params, tabId: %d}}));
+  await dispatch({method: 'tabs.disown', params: {tabId: %d}});
+  return (await Promise.allSettled(late)).map(({reason}) => reason?.code);
+})()"""
+
+
+def test_what_a_killed_run_asked_for_before_its_tab_was_handed_back_is_refused(bridge, user_tab):
+    tab_id = bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_LOOKUPS, "service_worker")
+    try:
+        refused = bridge.devtools.evaluate("runtime-worker.js", LATE_CALLS % (tab_id, tab_id), "service_worker")
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "undoLookup()", "service_worker")
+    assert refused == ["no_tab"] * 3
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["attachedTabs"] == []
+    # a call that comes after the hand-back is the next run's
+    bridge.client.request("dialog.arm", {"tabId": tab_id, "accept": True}, timeout_s=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab_id]
+    bridge.client.request("tabs.disown", {"tabId": tab_id}, timeout_s=10)
+
+
+# the tab is handed back while its first page is still on the way, before the holds go on
+DISOWNED_NEW_TAB = """(async () => {
+  const create = chrome.tabs.create;
+  let made;
+  chrome.tabs.create = async (options) => {
+    made = await create.call(chrome.tabs, options);
+    queueMicrotask(() => { void releaseTab(made.id); });
+    return made;
+  };
+  try {
+    const params = {url: '%s/user.html', active: false, holds: [{key: 'network', commands: []}]};
+    const reason = await dispatch({method: 'tabs.create', params}).then(() => null, (error) => error.code);
+    const open = await chrome.tabs.get(made.id).then(() => true, () => false);
+    return {id: made.id, outcome: [reason, open, debuggerSessions.has(made.id)]};
+  } finally {
+    chrome.tabs.create = create;
+  }
+})()"""
+
+
+def test_a_new_tab_handed_back_before_it_is_set_up_stays_open_and_takes_no_hold(bridge, user_tab):
+    made = bridge.devtools.evaluate("runtime-worker.js", DISOWNED_NEW_TAB % bridge.site, "service_worker")
+    bridge.client.request("tabs.disown", {"tabId": made["id"]}, timeout_s=10)
+    bridge.client.request("tabs.close", {"tabId": made["id"]}, timeout_s=10)
+    assert made["outcome"] == ["no_tab", True, False]
