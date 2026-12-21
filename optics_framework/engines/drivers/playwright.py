@@ -161,11 +161,14 @@ class Playwright(DriverInterface):
       const Native = window.EventSource;
       if (!Native || Native.__opticsRecorded) return;
       const listen = Native.prototype.addEventListener;
+      // The browser's own prototype is the last with a readyState. A class the page put in place of EventSource before
+      // Optics attached inherits it, and a stream the page opened before that has only it.
+      let streams;
+      for (let proto = Native.prototype; proto; proto = Object.getPrototypeOf(proto)) {
+        if (Object.hasOwn(proto, 'readyState')) streams = proto;
+      }
       // Only a stream has a readyState: a prototype, such as that of a class the page derives from EventSource, has none.
-      // The page may have put a class of its own in place of EventSource before Optics attached, which inherits it.
-      let owner = Native.prototype;
-      while (owner && !Object.hasOwn(owner, 'readyState')) owner = Object.getPrototypeOf(owner);
-      const readyState = owner && Object.getOwnPropertyDescriptor(owner, 'readyState').get;
+      const readyState = streams && Object.getOwnPropertyDescriptor(streams, 'readyState').get;
       const isStream = value => { try { readyState.call(value); return true; } catch (_) { return false; } };
       const report = (source, event) => {
         if (!(event instanceof MessageEvent)) return;
@@ -199,6 +202,7 @@ class Playwright(DriverInterface):
         }
       }
       Recorded.__opticsRecorded = true;
+      Recorded.__opticsStreams = streams;
       // Records a stream the page opened before the recorder ran, from now on: each type it listens for later,
       // and the types it already listens for. The page's own addEventListener on the stream, if it set one, still runs.
       Recorded.__opticsAdopt = (source, types) => {
@@ -664,9 +668,9 @@ class Playwright(DriverInterface):
                 await cdp.detach()
 
     async def _adopt_streams_in(self, cdp, world: int):
-        # The recorder extends the browser's own EventSource, whose prototype every stream has.
+        # The browser's own EventSource prototype, which every stream has, as the recorder found it.
         native = await cdp.send("Runtime.evaluate", {
-            "expression": "window.EventSource && EventSource.__opticsAdopt && Object.getPrototypeOf(EventSource).prototype",
+            "expression": "window.EventSource && EventSource.__opticsAdopt && EventSource.__opticsStreams",
             "contextId": world,
         })
         prototype = native["result"].get("objectId")
