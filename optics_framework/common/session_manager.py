@@ -251,7 +251,8 @@ class Session:
         parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
         for part in parts:
             try:
-                part.on_device(part._case_driver().start_isolated_case)
+                part._case_driver()  # Validate cardinality before dispatching recovery through the fallback.
+                part.on_device(part.driver.start_isolated_case)
             except Exception as error:
                 device = f" on device {part.device}" if part.device else ""
                 raise OpticsError(
