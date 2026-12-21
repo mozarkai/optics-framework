@@ -336,6 +336,7 @@ def _free(grid, pending=0, **capabilities):
     ({"browserVersion": "131"}, {"browserVersion": "131.0"}, 1),  # parts the slot leaves out read as 0
     ({"browserVersion": "131.0"}, {"browserVersion": "130"}, 0),
     ({"browserVersion": "131.0"}, {"browserVersion": "stable"}, 1),
+    ({"browserVersion": "131"}, {"browserVersion": "\uff11\uff13\uff11"}, 0),  # the Grid reads only ASCII digits as a number
     ({}, {"browserVersion": "131"}, 0),  # a slot that names no version fits only a request that names none
     ({"acceptInsecureCerts": True}, {"acceptInsecureCerts": False}, 0),  # the stereotype's other capabilities count too
     ({"pageLoadStrategy": "EAGER"}, {"pageLoadStrategy": "eager"}, 1),  # text in any case
@@ -348,8 +349,8 @@ def _free(grid, pending=0, **capabilities):
     ({"se:bidiEnabled": False}, {"capture_responses": True}, 0),  # capture asks the session for BiDi
     ({"browserVersion": "131"}, {"browserVersion": "120", "appium:app": "app.apk"}, 1),  # an app relayed to Appium
 ], ids=["windows family", "platform case", "unix family", "mac version", "other platform", "any platform",
-        "unknown platform", "version prefix", "version zero", "other version", "stable", "no version",
-        "other capability", "text capability", "grid extension", "other extension", "options extension",
+        "unknown platform", "version prefix", "version zero", "other version", "stable", "fullwidth digits",
+        "no version", "other capability", "text capability", "grid extension", "other extension", "options extension",
         "platform version", "managed downloads", "bidi off", "capture asks for bidi", "appium relay"])
 def test_a_slot_fits_the_entry_as_the_grids_slot_matcher_says(offered, asked, free):
     assert _free(Grid(node({"browserName": "chrome", **offered})), browserName="chrome", **asked) == free

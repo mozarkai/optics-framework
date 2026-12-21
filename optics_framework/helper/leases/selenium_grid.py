@@ -17,7 +17,7 @@ _MANDATORY = ("platformname", "browsername", "browserversion")
 # Extension capabilities the Grid leaves to the node or the browser, and those of an app it relays to Appium.
 _EXTENSIONS = ("goog:", "moz:", "ms:", "safari:", "se:")
 _RELAYED_APP = ("appium:app", "appium:appPackage", "appium:bundleId")
-_NUMBER = re.compile(r"\d+")
+_NUMBER = re.compile(r"\d+", re.ASCII)
 
 # Selenium's Platform, in its order: the name it prints, the names it also reads, and the family it is of.
 _PLATFORMS: dict[str, tuple[str, tuple[str, ...], Optional[str]]] = {
