@@ -2,10 +2,11 @@
 
 One place turns what each surface already records into an ATIF-v1.8 document
 (https://docs.harborframework.com/agents/atif): the steps of an ``AgentSession`` (the MCP server and
-``optics live`` natural-language runs), the keywords a person typed in ``optics live``, and every AI
-self-heal that ran inside any of them, embedded as a subagent trajectory under the step that healed.
+``optics live`` natural-language runs), the keywords a person typed in ``optics live``, the suite steps of
+an ``optics execute`` run whose project sets ``save_trajectory``, and every AI self-heal that ran inside
+any of them, embedded as a subagent trajectory under the step that healed.
 
-Nothing here writes on its own. A surface builds a document when a person asks for it, every text in
+Nothing here writes on its own. A surface builds a document when a person or a project asks for it, every text in
 it is passed through the log masking (``mask_secrets``) with the session's secret values, and screens
 are the text rows the agent read, never screenshots: a screenshot cannot be redacted.
 """
@@ -14,12 +15,11 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
-from contextvars import ContextVar
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Sequence
 
 from optics_framework.common import safe_fs
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
@@ -47,31 +47,8 @@ CONTENT_NOTE = {
 # How an image a keyword returns starts: base64 of the PNG or JPEG signature, or a data URL.
 _IMAGE_STARTS = ("iVBORw0KGgo", "/9j/", "data:image/")
 _SCREENSHOT_LEFT_OUT = "<screenshot left out>"
-
-_heals: ContextVar[list[dict[str, Any]] | None] = ContextVar("trajectory_heals", default=None)
-
-
-@contextmanager
-def collecting_heals() -> Iterator[list[dict[str, Any]]]:
-    """Collect the self-heal trajectories of the keywords run inside; ``asyncio.to_thread`` carries the sink."""
-    sink: list[dict[str, Any]] = []
-    token = _heals.set(sink)
-    try:
-        yield sink
-    finally:
-        _heals.reset(token)
-
-
-def collecting() -> bool:
-    """Whether a surface collects heals here, so a heal builds its trajectory only when one will be kept."""
-    return _heals.get() is not None
-
-
-def report_heal(document: dict[str, Any]) -> None:
-    """Hand one self-heal trajectory to the surface that collects them; without one it is dropped."""
-    sink = _heals.get()
-    if sink is not None:
-        sink.append(document)
+# one inside a text, as an error that quotes a stored screenshot has it; shorter than this is no image
+_IMAGE_IN_TEXT = re.compile(r"(?:data:image/[\w.+-]+;base64,|iVBORw0KGgo|/9j/)[A-Za-z0-9+/]{64,}={0,2}")
 
 
 def timestamp(at: float) -> str:
@@ -167,12 +144,17 @@ def masked(value: Any, secrets: Collection[str] = ()) -> Any:
     """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole.
 
     ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into MASK."""
+    return each_text(value, lambda text: _masked_text(text, secrets))
+
+
+def each_text(value: Any, change: Callable[[str], str]) -> Any:
+    """``value`` with ``change`` applied to every text in it but ATIF's own fields."""
     if isinstance(value, str):
-        return _masked_text(value, secrets)
+        return change(value)
     if isinstance(value, dict):
-        return {key: item if key in _PROTOCOL else masked(item, secrets) for key, item in value.items()}
+        return {key: item if key in _PROTOCOL else each_text(item, change) for key, item in value.items()}
     if isinstance(value, list):
-        return [masked(item, secrets) for item in value]
+        return [each_text(item, change) for item in value]
     return value
 
 
@@ -180,6 +162,7 @@ def _masked_text(text: str, secrets: Collection[str]) -> str:
     """``text`` with each secret written as MASK, keeping a MASK it already holds whole, even from a secret like ``act``."""
     if text.startswith(SENSITIVE_PREFIX):
         return f"{SENSITIVE_PREFIX}{MASK}"
+    text = _IMAGE_IN_TEXT.sub(_SCREENSHOT_LEFT_OUT, text)
     kept = mask_secrets(text.replace(MASK, _KEEP), [secret.replace(MASK, _KEEP) for secret in secrets], mask=_HOLD)
     return kept.replace(_KEEP, MASK).replace(_HOLD, MASK)
 

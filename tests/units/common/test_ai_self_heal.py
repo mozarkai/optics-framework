@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common import test_context, trajectory
+from optics_framework.common import test_context
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
@@ -30,14 +30,14 @@ class TestPressElement:
         assert (phone.swipes, phone.taps) == (["down"], [LOGIN])
 
     def test_a_heal_hands_each_turn_to_the_surface_collecting_trajectories(self, tmp_path):
-        keywords = phone_keywords(below_the_fold(), tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN))
+        heals = HealRecord(keep_trajectories=True)
+        keywords = phone_keywords(below_the_fold(), tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN), heals=heals)
         named = test_context.element_names.set({"Sign in": "login_button"})
         try:
-            with trajectory.collecting_heals() as heals:
-                keywords.action_keyword.press_element("Sign in")
+            keywords.action_keyword.press_element("Sign in")
         finally:
             test_context.element_names.reset(named)
-        heal, = heals
+        heal, = heals.take_trajectories()
         turns = [step for step in heal["steps"] if step.get("tool_calls")]
 
         assert heal["extra"] == {"intent": "press_element Sign in (login_button)", "healed": True}
@@ -47,10 +47,11 @@ class TestPressElement:
     def test_a_heal_that_gives_up_is_kept_for_the_trajectory_too(self, tmp_path):
         stale = {"action": "keyword", "keyword": "press_element", "target": "e999", "params": [], "reason": "try e999"}
         model = ScriptedModel(stale, {"action": "give_up", "reason": "no login on this screen"})
-        keywords = phone_keywords(Phone([Node("Welcome", (50, 10))]), tmp_path, llm=model)
-        with trajectory.collecting_heals() as heals, pytest.raises(OpticsError):
+        heals = HealRecord(keep_trajectories=True)
+        keywords = phone_keywords(Phone([Node("Welcome", (50, 10))]), tmp_path, llm=model, heals=heals)
+        with pytest.raises(OpticsError):
             keywords.action_keyword.press_element("Sign in")
-        heal, = heals
+        heal, = heals.take_trajectories()
         unbound, gave_up = heal["steps"][1:3]
 
         assert heal["extra"]["healed"] is False

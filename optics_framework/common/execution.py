@@ -15,6 +15,7 @@ from optics_framework.common.runner.event_stream import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common import fallback
+from optics_framework.common.runner.run_trajectory import RunTrajectory
 from optics_framework.common.runner.step_params import declared_signature, new_names
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
@@ -251,7 +252,8 @@ class RunnerFactory:
         event_manager: EventManager,
         dry_run: bool = False,
     ) -> TestRunner:
-        popup_run, heals = PopupRun(), HealRecord()
+        trace = RunTrajectory() if session.config.save_trajectory and not dry_run else None
+        popup_run, heals = PopupRun(), HealRecord(keep_trajectories=trace is not None)
 
         def keywords_of(part: Session) -> dict[str, Callable[..., Any]]:
             if dry_run:
@@ -266,10 +268,11 @@ class RunnerFactory:
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()
             runner = TestRunner(
                 session, keyword_map, result_printer, event_manager=event_manager, devices=devices, popup_run=popup_run, heals=heals,
+                trace=trace,
             )
         elif runner_type == "pytest":
             runner = PytestRunner(
-                session, keyword_map, event_manager=event_manager, devices=devices, popup_run=popup_run, heals=heals,
+                session, keyword_map, event_manager=event_manager, devices=devices, popup_run=popup_run, heals=heals, trace=trace,
             )
         else:
             raise OpticsError(Code.E0601, message=f"Unknown runner type: {runner_type}")
