@@ -1391,6 +1391,149 @@ class ActionKeyword:
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
+    def _two_finger_element(
+        self,
+        func_name: str,
+        element: str,
+        distance: str,
+        index: str,
+        aoi: tuple[str, str, str, str],
+        perform: Callable[[Any, int], None],
+    ) -> None:
+        """Validate ``distance`` and locate ``element`` before running a dual-pointer gesture."""
+        span = _bounded(distance, "distance", 20, _MAX_SCREEN_PX)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"{func_name} on '{element}' with distance {span}px")
+            perform(located, span)
+
+        self._locate_and_act(element, func_name, act, (distance,), index=index, aoi=aoi)
+
+    def _two_finger_by_percentage(
+        self,
+        func_name: str,
+        percent_x: str,
+        percent_y: str,
+        distance: str,
+        perform: Callable[[float, float, int], None],
+    ) -> None:
+        """Validate percentage center and ``distance``, save a pre-action screenshot, and run a dual-pointer gesture."""
+        px, py = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y")
+        span = _bounded(distance, "distance", 20, _MAX_SCREEN_PX)
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), func_name)
+        internal_logger.info(f"{func_name} at ({px}%, {py}%) with distance {span}px")
+        perform(px, py, span)
+
+    def pinch_element(
+        self,
+        element: str,
+        distance: str = "200",
+        index: str = "0",
+        aoi_x: str = "0",
+        aoi_y: str = "0",
+        aoi_width: str = "100",
+        aoi_height: str = "100",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Pinch inward with two fingers centered on an element.
+
+        :param element: The element to pinch on (text, xpath, or image).
+        :param distance: Finger travel span in pixels (20-16384). Default: 200.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        self._two_finger_element(
+            "pinch_element",
+            element,
+            distance,
+            index,
+            (aoi_x, aoi_y, aoi_width, aoi_height),
+            lambda located, span: self.driver.pinch(located, distance=span, event_name=event_name),
+        )
+
+    def zoom_element(
+        self,
+        element: str,
+        distance: str = "200",
+        index: str = "0",
+        aoi_x: str = "0",
+        aoi_y: str = "0",
+        aoi_width: str = "100",
+        aoi_height: str = "100",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Zoom outward with two fingers centered on an element.
+
+        :param element: The element to zoom on (text, xpath, or image).
+        :param distance: Finger spread span in pixels (20-16384). Default: 200.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the zoom.
+        """
+        self._two_finger_element(
+            "zoom_element",
+            element,
+            distance,
+            index,
+            (aoi_x, aoi_y, aoi_width, aoi_height),
+            lambda located, span: self.driver.zoom(located, distance=span, event_name=event_name),
+        )
+
+    def pinch_by_percentage(
+        self,
+        percent_x: str = "50",
+        percent_y: str = "50",
+        distance: str = "200",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Pinch inward with two fingers centered at percentage screen coordinates.
+
+        :param percent_x: Center X as a percentage of screen width (0-100). Default: 50.
+        :param percent_y: Center Y as a percentage of screen height (0-100). Default: 50.
+        :param distance: Finger travel span in pixels (20-16384). Default: 200.
+        :param event_name: The event triggering the pinch.
+        """
+        self._two_finger_by_percentage(
+            "pinch_by_percentage",
+            percent_x,
+            percent_y,
+            distance,
+            lambda px, py, span: self.driver.pinch_percentage(px, py, distance=span, event_name=event_name),
+        )
+
+    def zoom_by_percentage(
+        self,
+        percent_x: str = "50",
+        percent_y: str = "50",
+        distance: str = "200",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Zoom outward with two fingers centered at percentage screen coordinates.
+
+        :param percent_x: Center X as a percentage of screen width (0-100). Default: 50.
+        :param percent_y: Center Y as a percentage of screen height (0-100). Default: 50.
+        :param distance: Finger spread span in pixels (20-16384). Default: 200.
+        :param event_name: The event triggering the zoom.
+        """
+        self._two_finger_by_percentage(
+            "zoom_by_percentage",
+            percent_x,
+            percent_y,
+            distance,
+            lambda px, py, span: self.driver.zoom_percentage(px, py, distance=span, event_name=event_name),
+        )
+
     def scroll(self, direction: str, event_name: Optional[str] = None) -> None:
         """
         Scroll the current view one step in a direction.
