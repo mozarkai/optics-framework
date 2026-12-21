@@ -76,6 +76,8 @@ class InstanceFallback(BaseModel, Generic[T]):
         last_exception: Optional[Exception] = None
         last_index = len(instances) - 1
         for index, instance in enumerate(instances):
+            if self.session_ended:
+                raise OpticsError(Code.E0106, message=f"'{attr}' was called after its session ended.")
             self.current_instance = instance
             try:
                 method = getattr(instance, attr)
