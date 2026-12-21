@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -518,4 +519,46 @@ def test_stdio_mcp_can_read_logs_from_the_usb_bound_ble_session(phone, monkeypat
 
     with _dongle() as dongle:
         asyncio.run(run(dongle))
+    _assert_reaped(phone)
+
+
+@pytest.mark.parametrize(("framework", "extension"), [("pytest", "py"), ("robot", "robot")])
+def test_generated_suites_read_usb_logs(phone, tmp_path, framework, extension):
+    if framework == "robot":
+        pytest.importorskip("robot")
+    from optics_framework.helper.generate import generate_test_file
+
+    _state(phone, devices="PHONE1 device usb:3-4 transport_id:7", clock="1800000000.100000000")
+    (phone / "packets").write_bytes(
+        _packet("CHECKOUT_FAILED", nsec=200_000_000) + _packet("OTHER_APP", uid=10124, nsec=200_000_000)
+    )
+    project = tmp_path / "project"
+    for folder, text in {
+        "test_cases": "test_case,test_step\nRead USB logs,Check logs\n",
+        "modules": (
+            "module_name,module_step,param_1,param_2,param_3,param_4\n"
+            "Check logs,Get Logs,error,true,CHECKOUT_FAILED,store_as=logs\n"
+            "Check logs,Evaluate,${ok},'CHECKOUT_FAILED' in '${logs}' and 'OTHER_APP' not in '${logs}',,\n"
+            "Check logs,Assert Equality,${ok},True,,\n"
+        ),
+        "elements": "Element_Name,Element_ID\nunused,x\n",
+    }.items():
+        (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / folder / f"{folder}.csv").write_text(text)
+    with _dongle() as dongle:
+        (project / "config.yaml").write_text(
+            "driver_sources:\n"
+            f"  - ble: {{enabled: true, capabilities: {{port: '{dongle.port}', host: '{HOST}', platform: android, frame: {{width: 1, height: 1}}, brightness: null}}}}\n"
+            "elements_sources:\n"
+            f"  - usb_screenshot: {{enabled: true, capabilities: {{serial: 'PHONE1', log_package: '{PACKAGE}'}}}}\n"
+            "json_log: false\n"
+        )
+        generate_test_file(str(project), framework=framework)
+        generated = project / "generated" / "Tests" / f"test_{project.name}.{extension}"
+        args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(project / "robot-results")]
+        result = subprocess.run(
+            [sys.executable, "-m", framework, *args, str(generated)],
+            capture_output=True, text=True, timeout=120, cwd=project,
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
     _assert_reaped(phone)
