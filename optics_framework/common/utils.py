@@ -63,7 +63,7 @@ class VarRef:
     escaped: bool
 
 
-def var_refs(text: str) -> Iterator[VarRef]:
+def _var_refs_uncached(text: str) -> Iterator[VarRef]:
     """The ``${name}`` references in ``text`` in one pass; nothing after an unclosed ``${`` can match."""
     pos = 0
     while (start := text.find("${", pos)) != -1:
@@ -75,6 +75,22 @@ def var_refs(text: str) -> Iterator[VarRef]:
             continue
         yield VarRef(start, close + 1, text[start + 2:close], start > pos and text[start - 1] == "$")
         pos = close + 1
+
+
+@lru_cache(maxsize=8192)
+def _var_refs_cached(text: str) -> tuple[VarRef, ...]:
+    return tuple(_var_refs_uncached(text))
+
+
+def var_refs(text: str) -> Iterator[VarRef]:
+    """The ``${name}`` references in ``text``; param texts repeat across steps, so short scans are cached.
+
+    Long texts (API request bodies) bypass the cache: one scan of them is already the
+    anomaly, and caching would pin their refs for the process's lifetime.
+    """
+    if len(text) > 4096:
+        return _var_refs_uncached(text)
+    return iter(_var_refs_cached(text))
 
 
 def substitute_vars(text: str, value: Callable[[VarRef], str], *, unescape: bool = False) -> str:
