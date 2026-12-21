@@ -49,6 +49,10 @@ SESSION_GONE = {
     "BrowserStack (JSON Wire 13, no session named)": (404, _json_wire(13, "")),
     "JSON Wire 6 NoSuchDriver": (404, _json_wire(6, "s1", "Session [s1] was terminated due to TIMEOUT")),
     "no message, no session named": (404, {"value": {}, "sessionId": "", "status": 13}),
+    # What Appium answers once an Android phone has dropped off USB: the session stays, its UiAutomator2 server does not.
+    "UiAutomator2 server gone": (500, {"value": {"error": "unknown error", "stacktrace": "", "message": (
+        "An unknown server-side error occurred while processing the command. Original error: 'POST /element' cannot "
+        "be proxied to UiAutomator2 server because the instrumentation process is not running (probably crashed)")}}),
 }
 SESSION_KEPT = {
     "JSON Wire 13 for this session": (500, _json_wire(13, "s1", "An unknown server-side error occurred")),
