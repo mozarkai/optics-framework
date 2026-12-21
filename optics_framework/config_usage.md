@@ -39,6 +39,7 @@ driver_sources:
         }
 ```
 - Get Logs reads Chrome's browser log. Chromedriver leaves out console.log and other INFO lines unless the capabilities set `goog:loggingPrefs: {browser: ALL}`.
+- Set `capabilities.bidi_logs: true` to read the console (source `console`, every level) and uncaught errors (source `pageerror`, with their stack) over WebDriver BiDi instead, in Chrome, Edge or Firefox. It is off by default because Chrome's browser log also holds the network errors (a failed resource load) that BiDi's log leaves out. When the WebDriver server opens no BiDi connection, Chrome falls back to its browser log and other browsers refuse Get Logs with E0105 saying why.
 
 ### Selenium network responses
 

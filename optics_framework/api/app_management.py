@@ -191,7 +191,7 @@ class AppManagement:
         """
         Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
         and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
-        and frame) and, for an Electron app, its main-process output as source main at level info, and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
+        and frame) and, for an Electron app, its main-process output as source main at level info, and on Selenium Chrome's browser log, or with bidi_logs: true the console and uncaught page errors of Chrome, Edge or Firefox. Secrets are masked. Logcat keeps the lines of the app the
         session names, a crash included; the iOS system log holds every app on the device, so filter it with
         contains. A driver that keeps no logs refuses the keyword. A remote caller (optics serve, HTTP MCP) gets only the
         lines of its own app or browser, so it is refused the iOS logs, logcat when the session names no app, and the

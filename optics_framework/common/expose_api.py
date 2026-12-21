@@ -1494,7 +1494,8 @@ async def get_logs(
     """
     Get the app's or browser's log lines from this session, as the Get Logs keyword does:
     logcat or the iOS system and crash logs through Appium, the console and page errors on
-    Playwright, and Chrome's browser log on Selenium. Secrets are masked.
+    Playwright, and on Selenium Chrome's browser log or, with bidi_logs: true, the console and
+    page errors of Chrome, Edge or Firefox. Secrets are masked.
 
     Returns ExecutionResponse with the lines in data.result, oldest first, each as
     {timestamp, level, source, message}.
