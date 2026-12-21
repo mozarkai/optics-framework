@@ -41,6 +41,8 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
 
+`OPTICS_KEEP_ALIVE_S` (or `optics serve --keep-alive <seconds>`) sets how long an idle kept-alive connection stays open. The default is 5 s. A proxy that keeps a pool of connections to the server should close an idle one before the server does: set this above the proxy's own idle time.
+
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
 

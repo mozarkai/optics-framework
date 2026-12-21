@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import sys
 from typing import Literal, NoReturn, Optional
@@ -148,11 +149,22 @@ class GenerateCommand(Command):
             generate_args.output_file,
         )
 
+def _seconds(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number above 0, not {raw!r}")
+    return value
+
+
 class ServerArgs(BaseModel):
     """Arguments for the server command."""
     host: str = "127.0.0.1"
     port: int = 8000
     workers: int = 1
+    keep_alive: Optional[float] = None
 
 class ServerCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
@@ -168,18 +180,24 @@ class ServerCommand(Command):
         parser.add_argument(
             "--workers", type=int, default=1, help="Number of worker processes (default: 1)"
         )
+        parser.add_argument(
+            "--keep-alive", type=_seconds, default=None, metavar="SECONDS",
+            help="Seconds an idle kept-alive connection stays open (default: OPTICS_KEEP_ALIVE_S, else 5)",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
         server_args = ServerArgs(
             host=args.host,
             port=args.port,
-            workers=args.workers
+            workers=args.workers,
+            keep_alive=args.keep_alive,
         )
         run_uvicorn_server(
             host=server_args.host,
             port=server_args.port,
-            workers=server_args.workers
+            workers=server_args.workers,
+            keep_alive_s=server_args.keep_alive,
         )
 
 
