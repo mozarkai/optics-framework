@@ -46,6 +46,7 @@ class FakeChromeDriver:
         self.log_error: Exception | None = None
         self.context_error: Exception | None = None
         self.native_restore_error: Exception | None = None
+        self.on_tap = None
         self.started_caps: list[dict] = []
 
     def push_events(self, *events: tuple[str, dict], webview: str | None = None) -> None:
@@ -104,6 +105,7 @@ class FakeChromeDriver:
             "current_window_handle": lambda: self.webview,
             "opticsExecuteCdp": self._on_cdp,
             "getLog": self._on_get_log,
+            "tap": lambda positions: self.on_tap(positions) if self.on_tap else None,
         })
 
 
@@ -239,6 +241,63 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
     with pytest.raises(OpticsError) as after_second:
         optics.wait_for_response("/api/orders", timeout="0")
     assert after_second.value.code == Code.E0401
+    optics.close_and_terminate_app()
+
+
+def test_a_body_is_read_when_the_action_ends_before_chrome_evicts_it(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    fake.bodies["order"] = {"body": '{"orderId": 42}', "base64Encoded": False}
+
+    def on_tap(positions):
+        fake.push_events(*_fetch_events("order", "http://127.0.0.1/api/order", stamp=101.0))
+
+    fake.on_tap = on_tap
+    optics.press_by_coordinates("100", "200")
+    # The page navigated before the wait began, so Chrome no longer holds the body.
+    fake.bodies.pop("order", None)
+    response = optics.wait_for_response("/api/order", method="POST", timeout="1")
+
+    assert response["body"] == {"orderId": 42}
+    optics.close_and_terminate_app()
+
+
+def test_a_failed_eager_body_read_stays_pending_for_the_wait(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    fake.bodies["order"] = WebDriverException("temporary chrome error")
+
+    def on_tap(positions):
+        fake.push_events(*_fetch_events("order", "http://127.0.0.1/api/order", stamp=101.0))
+
+    fake.on_tap = on_tap
+    optics.press_by_coordinates("100", "200")
+    fake.bodies["order"] = {"body": '{"orderId": 42}', "base64Encoded": False}
+    response = optics.wait_for_response("/api/order", method="POST", timeout="1")
+
+    assert response["body"] == {"orderId": 42}
+    optics.close_and_terminate_app()
+
+
+def test_an_eager_body_failure_does_not_hide_a_later_response(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    fake.bodies["first"] = WebDriverException("temporary chrome error")
+    fake.bodies["second"] = {"body": '{"orderId": 42}', "base64Encoded": False}
+
+    def on_tap(positions):
+        fake.push_events(
+            *_fetch_events("first", "http://127.0.0.1/api/first", stamp=101.0),
+            *_fetch_events("second", "http://127.0.0.1/api/second", stamp=102.0),
+        )
+
+    fake.on_tap = on_tap
+    optics.press_by_coordinates("100", "200")
+    fake.bodies.pop("first")
+    fake.bodies.pop("second")
+    response = optics.wait_for_response("/api/second", method="POST", timeout="1")
+
+    assert response["body"] == {"orderId": 42}
     optics.close_and_terminate_app()
 
 

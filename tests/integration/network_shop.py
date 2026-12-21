@@ -24,7 +24,10 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty"):
+        if route in (
+            "/network.html", "/events.html", "/named-events.html", "/thanks.html",
+            "/api/events", "/api/named", "/api/press", "/api/chatty",
+        ):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
@@ -62,6 +65,16 @@ class _Shop(BaseHTTPRequestHandler):
             self._send_json(200, {"n": 0, "items": []})
         else:
             self._send(404, "text/plain", b"")
+
+    def do_POST(self):
+        route = urlsplit(self.path).path
+        if route != "/api/order":
+            self._send(404, "text/plain", b"")
+            return
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length:
+            self.rfile.read(length)
+        self._send_json(200, {"orderId": 42})
 
     def _send_limited(self, route):
         if route == "/api/large":
