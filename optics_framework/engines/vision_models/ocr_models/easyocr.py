@@ -1,13 +1,16 @@
 from typing import List, Tuple, Optional
 import easyocr
 import cv2
-from optics_framework.common.text_interface import TextInterface
+from optics_framework.common.text_interface import TimedTextInterface
 from optics_framework.common.logging_config import internal_logger
 
 
-class EasyOCRHelper(TextInterface):
+class EasyOCRHelper(TimedTextInterface):
+    engine_name = "easyocr"
+
     def __init__(self, config=None):
         """Initialize EasyOCR using ``config["language"]`` (default ``"en"``); raises ``RuntimeError`` on initialization failure."""
+        self._init_timeout(config)
         language = config.get("language", "en") if config else "en"
 
         try:
@@ -18,6 +21,9 @@ class EasyOCRHelper(TextInterface):
 
     def detect_text(self, input_data) -> Optional[Tuple[str, List[Tuple[List[List[int]], str, float]]]]:
         """Detect text in a BGR NumPy image array, returning ``(detected_text, results)`` of ``(bbox, text, confidence)`` tuples."""
+        return self._run_bounded(self._recognize, input_data)
+
+    def _recognize(self, input_data) -> Tuple[str, List[Tuple[List[List[int]], str, float]]]:
         gray_image = cv2.cvtColor(input_data, cv2.COLOR_BGR2GRAY)
         raw_results = self.reader.readtext(gray_image)
         results: List[Tuple[List[List[int]], str, float]] = []

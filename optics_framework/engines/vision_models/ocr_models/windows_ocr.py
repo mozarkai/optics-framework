@@ -6,7 +6,7 @@ from winrt.windows.globalization import Language
 from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
 from winrt.windows.media.ocr import OcrEngine
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.text_interface import TextInterface
+from optics_framework.common.text_interface import TimedTextInterface
 
 _LANGUAGE_PACK_HINT = "Add the language with its optical character recognition pack in Settings › Time & language › Language & region."
 
@@ -43,15 +43,21 @@ def _segments(words: list[tuple[float, float, float, float, str]]) -> list[list[
     return segments
 
 
-class WindowsOCRHelper(TextInterface):
+class WindowsOCRHelper(TimedTextInterface):
     """OCR with the engine built into Windows (Windows.Media.Ocr)."""
+
+    engine_name = "windows_ocr"
 
     def __init__(self, config=None):
         """``capabilities.language`` is a BCP-47 tag such as ``en-US``; without it, the user's profile languages are read."""
+        self._init_timeout(config)
         caps = (config or {}).get("capabilities") or {}
         self._engine = _engine(caps.get("language"))
 
     def detect_text(self, input_data: np.ndarray):
+        return self._run_bounded(self._recognize, input_data)
+
+    def _recognize(self, input_data: np.ndarray):
         height, width = input_data.shape[:2]
         if not height or not width:
             raise ValueError("windows_ocr: the frame is empty.")
