@@ -684,7 +684,7 @@ def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=No
     name = capture_file_label(name)
     if time_stamp is None:
         time_stamp = capture_time_stamp()
-    file_stamp = str(time_stamp).replace(":", "-")
+    file_stamp = re.sub(r'[<>:"/\\|?*]', "-", str(time_stamp))
     return os.path.join(output_dir, f"{file_stamp}-{name}.{extension}")
 
 
@@ -712,8 +712,9 @@ def save_screenshot(img, name, output_dir, time_stamp=None) -> Optional[str]:
         if cv2.imwrite(screenshot_file_path, img):
             internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
             return screenshot_file_path
+        internal_logger.warning(f"Could not save screenshot to file: {screenshot_file_path}")
     except Exception as e:
-        internal_logger.debug(f"Error writing screenshot to file : {e}")
+        internal_logger.warning(f"Error writing screenshot to file : {e}")
     return None
 
 
