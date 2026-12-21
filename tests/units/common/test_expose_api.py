@@ -298,6 +298,97 @@ def test_uploading_a_template_again_under_the_same_name_replaces_it(client, sess
     assert pathlib.Path(session.inline_templates["Pay Now!"]).read_bytes() == _png(255)
 
 
+def test_a_session_keeps_at_most_64_templates(client, session):
+    payload = {"name": "btn", "image_base64": base64.b64encode(_png(0)).decode("ascii")}
+    for i in range(64):
+        assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                           json={**payload, "name": f"btn{i}"}).status_code == 200
+
+    # A 65th new name is refused; overwriting one already held still works.
+    assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                       json={**payload, "name": "btn64"}).status_code == 400
+    assert client.post(f"/v1/sessions/{session.session_id}/templates",
+                       json={**payload, "name": "btn0"}).status_code == 200
+
+
+def test_an_oversized_template_is_refused_before_it_is_decoded(client, session):
+    payload = {"name": "huge", "image_base64": "A" * (expose_api.MAX_TEMPLATE_BYTES * 4 // 3 + 1024)}
+    resp = client.post(f"/v1/sessions/{session.session_id}/templates", json=payload)
+
+    assert resp.status_code == 400
+    # The size refusal, not the invalid-image one the NUL bytes would also earn.
+    assert "at most 7 MiB" in resp.json()["detail"]
+    assert session.inline_templates == {}
+
+
+def test_a_recording_replacing_a_template_removes_the_displaced_image(client, session):
+    payload = {"name": "clip.wav", "image_base64": base64.b64encode(_png(0)).decode("ascii")}
+    assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+    png_path = pathlib.Path(session.inline_templates["clip.wav"])
+
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 800)
+    recording = {"name": "clip.wav", "audio_base64": base64.b64encode(buffer.getvalue()).decode("ascii")}
+    assert client.post(f"/v1/sessions/{session.session_id}/recordings", json=recording).status_code == 200
+
+    assert not png_path.exists()
+    assert session.inline_templates["clip.wav"].endswith(".wav")
+
+
+def test_a_refused_request_template_leaves_no_override_behind(session):
+    images = {
+        "good": base64.b64encode(_png(0)).decode("ascii"),
+        "huge": "A" * (expose_api.MAX_TEMPLATE_BYTES * 4 // 3 + 1024),
+    }
+
+    pending = expose_api._setup_request_template_overrides(session, images)
+    with pytest.raises(HTTPException):
+        asyncio.run(pending)
+
+    assert session.request_template_overrides == {}
+
+
+def test_a_refused_setup_does_not_remove_a_newer_requests_override(session, monkeypatch):
+    real_decode = expose_api._decode_template_base64
+    calls = 0
+
+    def decode_then_replace(value):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            # A second, overlapping request installs its own override for the same name.
+            session.request_template_overrides["good"] = "newer.png"
+            raise ValueError("refused")
+        return real_decode(value)
+
+    monkeypatch.setattr(expose_api, "_decode_template_base64", decode_then_replace)
+    images = {
+        "good": base64.b64encode(_png(0)).decode("ascii"),
+        "other": base64.b64encode(_png(1)).decode("ascii"),
+    }
+    pending = expose_api._setup_request_template_overrides(session, images)
+    with pytest.raises(HTTPException):
+        asyncio.run(pending)
+
+    assert session.request_template_overrides == {"good": "newer.png"}
+
+
+def test_a_session_csv_past_the_row_cap_is_refused():
+    text = "module_name,module_step\n" + "M,Press Element\n" * (expose_api.MAX_CSV_ROWS + 1)
+
+    with pytest.raises(OpticsError) as err:
+        expose_api._request_rows(text, "modules_csv")
+
+    assert err.value.code == Code.E0501
+
+
 def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(session):
     images = {"Pay Now!": base64.b64encode(_png(0)).decode("ascii"), "Pay Now?": base64.b64encode(_png(255)).decode("ascii")}
 
