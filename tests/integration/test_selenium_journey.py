@@ -336,6 +336,7 @@ def test_appium_web_locate_matches_visibility_on_pinned_page(server_url):
     finally:
         browser.quit()
     assert located == PINNED_SHOWN
+    assert set(errors) == {label for label, shown in PINNED_SHOWN.items() if not shown}
     assert all(
         err.code is Code.E0201 and "is in the page but not displayed" in str(err)
         for err in errors.values()
