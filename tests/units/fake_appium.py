@@ -2,6 +2,7 @@
 Chrome standing in for a phone's browser and a TV's web app."""
 import re
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
@@ -109,6 +110,10 @@ class AppiumServer:
             @property
             def active_element(self):
                 return server.received("active_element")
+
+            @property
+            def alert(self):
+                return SimpleNamespace(text=server.received("alert_text"))
 
             def context(self, name):
                 server.received("context", name)
