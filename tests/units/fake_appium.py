@@ -1,4 +1,6 @@
 """An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
+import re
+
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree
@@ -7,6 +9,8 @@ from selenium.common.exceptions import NoSuchElementException
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium import Appium
+
+_UIAUTOMATOR_DESCRIPTION = re.compile(r'description\("([^"]*)"\)')
 
 
 class Element:
@@ -80,6 +84,8 @@ class AppiumServer:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
             value = f"//*[@name='{value}']"
+        elif by == AppiumBy.ANDROID_UIAUTOMATOR:
+            value = f"//*[@content-desc='{_UIAUTOMATOR_DESCRIPTION.search(value).group(1)}']"
         elif by == AppiumBy.CSS_SELECTOR:
             if not value.startswith("#"):
                 raise NotImplementedError(f"the fake page finds CSS ids only, not {value!r}")

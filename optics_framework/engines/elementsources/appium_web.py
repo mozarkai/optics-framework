@@ -5,7 +5,7 @@ from lxml import etree  # type: ignore
 from selenium.common.exceptions import WebDriverException
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
-from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, NoWebContent, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
@@ -100,6 +100,15 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if not self.can_locate(element):
             return None
         query = self._dom_query(element)
+        try:
+            return self._locate_in_page(element, query, index)
+        except NoWebContent:
+            # The native sources already looked for an XPath; a screen with no web view is no reason it was missed.
+            if query[0] == AppiumBy.XPATH:
+                return None
+            raise
+
+    def _locate_in_page(self, element: str, query: tuple[str, str], index: int | None) -> ScreenPoint:
         with self.driver.web_context([query]) as driver:
             matches = driver.find_elements(*query)
             position = index or 0
