@@ -162,7 +162,10 @@ class Playwright(DriverInterface):
       if (!Native || Native.__opticsRecorded) return;
       const listen = Native.prototype.addEventListener;
       // Only a stream has a readyState: a prototype, such as that of a class the page derives from EventSource, has none.
-      const readyState = Object.getOwnPropertyDescriptor(Native.prototype, 'readyState').get;
+      // The page may have put a class of its own in place of EventSource before Optics attached, which inherits it.
+      let owner = Native.prototype;
+      while (owner && !Object.hasOwn(owner, 'readyState')) owner = Object.getPrototypeOf(owner);
+      const readyState = owner && Object.getOwnPropertyDescriptor(owner, 'readyState').get;
       const isStream = value => { try { readyState.call(value); return true; } catch (_) { return false; } };
       const report = (source, event) => {
         if (!(event instanceof MessageEvent)) return;

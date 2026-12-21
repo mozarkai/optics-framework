@@ -2644,7 +2644,10 @@ def test_adoption_keeps_the_pages_own_add_event_listener_on_an_earlier_stream(tm
     " window.listen = (type, handle) => orders.addEventListener(type, handle);",
     "class Feed extends EventSource {} window.orders = new Feed('/api/events');"
     " window.listen = (type, handle) => orders.addEventListener(type, handle);",
-], ids=["its bound method called detached", "its read-only method", "its own EventSource class"])
+    "window.EventSource = class extends EventSource {}; window.orders = new EventSource('/api/events');"
+    " window.listen = (type, handle) => orders.addEventListener(type, handle);",
+], ids=["its bound method called detached", "its read-only method", "its own EventSource class",
+        "its own class in place of EventSource"])
 def test_a_stream_opened_before_optics_attached_records_each_type_the_page_listens_for(
         tmp_path, shop, remote_headless_chromium, stream):
     # Before Optics attached, the page opened the stream as in each row; it listens for order events only after.
