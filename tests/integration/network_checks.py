@@ -8,6 +8,7 @@ import traceback
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from tests.integration.network_shop import PROFILE_ETAG
 
 invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
     ("  ", "$", None, Code.E0403),
@@ -87,6 +88,9 @@ def check_a_revalidated_response_is_what_the_page_got(sdk):
         sdk.execute_script("fetch('/api/profile')")
         response = sdk.wait_for_response("/api/profile", path="$.name")
         assert (response["status"], response["body"]) == (200, {"name": "ravi"})
+    # A page that asks whether the response changed gets the 304 itself.
+    sdk.execute_script(f"fetch('/api/profile', {{headers: {{'If-None-Match': '{PROFILE_ETAG}'}}}})")
+    assert sdk.wait_for_response("/api/profile")["status"] == 304
 
 
 def check_binary_media_type_ignores_filename_parameter(sdk):

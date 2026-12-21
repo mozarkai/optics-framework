@@ -57,6 +57,9 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
+    # The page's own request sent If-None-Match, so a 304 is what the page got; a browser's own revalidation does not
+    # show that header to the page's request.
+    page_asked_if_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,7 +84,7 @@ class _Revalidations:
 
     def kept_for(self, raw: RawResponse) -> RawResponse | None:
         """``raw`` as the page got it when it revalidates a kept response, else None."""
-        kept = self._kept.get(raw.url) if raw.method == "GET" else None
+        kept = self._kept.get(raw.url) if raw.method == "GET" and not raw.page_asked_if_changed else None
         if kept is None or raw.headers.get("etag") != kept.etag:
             return None
         # Only a 304, or Chromium's 200 that names no type, is a revalidation; a 204 or an error is its own answer.

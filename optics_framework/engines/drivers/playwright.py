@@ -599,7 +599,7 @@ class Playwright(DriverInterface):
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -627,12 +627,25 @@ class Playwright(DriverInterface):
             return RawResponse(
                 response.url, request.method, response.status,
                 await response.all_headers(), read, request.redirected_to is not None,
+                page_asked_if_changed="if-none-match" in request.headers,
             )
 
         try:
             await self._network.request_finished(start, describe)
         except PlaywrightError:
             internal_logger.debug("[Playwright] A completed response was unavailable")
+
+    async def _on_request_failed(self, request: Request):
+        # Chromium fails a fetch of a 204, 205 or 304 with ERR_ABORTED after its headers came; the page got it.
+        if request.failure == "net::ERR_ABORTED" and request in self._started:
+            try:
+                response = await request.response()
+            except PlaywrightError:
+                response = None
+            if response is not None and response.status in (204, 205, 304):
+                await self._on_request_finished(request)
+                return
+        self._started.pop(request, None)
 
     def _on_console(self, message: ConsoleMessage):
         self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
