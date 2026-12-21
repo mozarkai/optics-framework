@@ -286,10 +286,10 @@ def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_the
     assert {label: not rows[label].get("offscreen") for label in PINNED_SHOWN} == PINNED_SHOWN
 
 
-@pytest.mark.parametrize("device", ["phone", "tv"])
+@pytest.mark.parametrize("device", ["phone", "ios_web", "tv"])
 def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(server_url, device):
-    """Chrome stands in for a phone's browser, which ``AppiumWeb`` reads, and for a TV's web app, which
-    ``AppiumFindElement`` reads as webOS 4 runs it."""
+    """Chrome stands in for a phone's browser (``AppiumWeb``), an iOS browser or web view (``AppiumFindElement``),
+    and a TV's web app (``AppiumFindElement`` as webOS 4 runs it)."""
     pytest.importorskip("appium")
     from selenium import webdriver
 
@@ -300,7 +300,12 @@ def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(serv
     options = webdriver.ChromeOptions()
     options.add_argument("--headless=new")
     browser = webdriver.Remote(server_url, options=options)
-    source = AppiumWeb(ChromeOnAPhone(browser)) if device == "phone" else AppiumFindElement(ChromeOnATv(browser))
+    if device == "phone":
+        source = AppiumWeb(ChromeOnAPhone(browser))
+    elif device == "ios_web":
+        source = AppiumFindElement(ChromeOnAPhone(browser, web_page=True))
+    else:
+        source = AppiumFindElement(ChromeOnATv(browser))
     try:
         browser.get((FIXTURE / "pinned.html").as_uri())
         shown = source.check_elements([f"//div[text()='{label}']" for label in PINNED_SHOWN], visible=True)

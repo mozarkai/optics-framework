@@ -210,15 +210,18 @@ def started_driver(monkeypatch, server, capabilities, **config):
 
 
 class ChromeOnAPhone:
-    """Chrome as ``AppiumWeb`` reaches a phone's browser, without the phone: the page fills the screen, a CSS pixel to
-    a screen pixel."""
+    """Chrome as ``AppiumWeb`` or ``AppiumFindElement`` reaches a phone's browser, without the phone: the page fills
+    the screen, a CSS pixel to a screen pixel."""
 
-    def __init__(self, browser):
+    def __init__(self, browser, *, web_page: bool = False):
         self.driver = browser
+        self._web_page = web_page
 
-    @staticmethod
-    def native_ui_platform():
-        return "android"
+    def native_ui_platform(self):
+        return None if self._web_page else "android"
+
+    def is_web_page(self):
+        return self._web_page
 
     @contextmanager
     def web_context(self, queries=()):
