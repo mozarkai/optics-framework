@@ -468,6 +468,9 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     # #not-on-the-page never shows, so its lookup waits out element_timeout_ms.
     assert float(missing.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+    if runner == "test_runner":  # The pytest runner's report has no <log> lines.
+        stale = "Trying TextElementStrategy on '#stale-sign-in-id' ... FAIL (error: not found)"
+        assert stale in [log.text for log in found.findall("log")]
 
 
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
