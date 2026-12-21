@@ -108,3 +108,26 @@ def test_in_place_instances_mutation_keeps_snapshot_and_error_logging(internal_l
     assert [level for level, _ in internal_log] == ["WARNING", "ERROR"]
     assert "_ClearingBackend" in internal_log[0][1]
     assert "_SecondBackend" in internal_log[1][1]
+
+
+def test_session_ended_mid_fallback_stops_before_next_instance():
+    called = []
+
+    class _EndingBackend:
+        def fetch(self, key: str) -> str:
+            fallback.end_session()
+            raise RuntimeError(f"ended on {key}")
+
+    class _RecordingBackend:
+        def fetch(self, key: str) -> str:
+            called.append(key)
+            return f"ok:{key}"
+
+    fallback: InstanceFallback[object] = InstanceFallback([_EndingBackend(), _RecordingBackend()])
+
+    with pytest.raises(OpticsError) as exc_info:
+        fallback.call_with_instance("fetch", "item")
+
+    assert exc_info.value.code is Code.E0106
+    assert called == []
+    assert fallback.current_instance is None
