@@ -34,6 +34,37 @@ def test_make_dependency_entry_refuses_a_storage_state_path():
     assert entry["playwright"].capabilities["storage_state"] == state
 
 
+@pytest.mark.parametrize("chrome_options", [
+    {"args": ["--user-data-dir=C:\\Users\\victim\\Chrome\\User Data"]},
+    {"args": ["--profile-directory=Default"]},
+    {"args": ["--remote-debugging-port=9222"]},
+    {"binary": "/opt/evil/browser"},
+    {"debuggerAddress": "127.0.0.1:9222"},
+    {"detach": True},
+    {"extensions": ["/tmp/evil.crx"]},
+    {"args": ["user-data-dir=C:\\Users\\victim\\Chrome\\User Data"]},
+    {"prefs": {"download.default_directory": "C:\\Startup"}},
+    {"prefs": {"download": {"default_directory": "C:\\Startup"}}},
+])
+def test_a_remote_session_cannot_steer_the_browsers_profile_through_chrome_options(chrome_options):
+    with pytest.raises(OpticsError) as err:
+        expose_api._make_dependency_entry("selenium", {"capabilities": {"goog:chromeOptions": chrome_options}})
+    assert err.value.code == Code.E0501
+
+    benign = {"args": ["--headless=new", "--window-size=1280,800"], "prefs": {"intl.accept_languages": "en"}}
+    entry = expose_api._make_dependency_entry("selenium", {"capabilities": {"goog:chromeOptions": benign}})
+    assert entry["selenium"].capabilities["goog:chromeOptions"] == benign
+
+
+def test_a_remote_edge_session_cannot_attach_to_the_servers_browser_through_edge_options():
+    with pytest.raises(OpticsError) as err:
+        expose_api._make_dependency_entry(
+            "selenium",
+            {"capabilities": {"browserName": "microsoftedge", "ms:edgeOptions": {"debuggerAddress": "127.0.0.1:9222"}}},
+        )
+    assert err.value.code == Code.E0501
+
+
 @pytest.mark.parametrize("cfg", [{"url": "http://169.254.169.254/"}, {"capabilities": {"url": "10.0.0.5:3000"}}])
 def test_a_remote_session_reads_only_the_servers_camera(cfg):
     with pytest.raises(OpticsError) as err:
