@@ -143,6 +143,12 @@ def _last_secret_word(name: str) -> int | None:
     return next((at for at in range(len(words) - 1, -1, -1) if words[at] in SECRET_NAME_WORDS), None)
 
 
+def secret_word(name: str | None) -> str | None:
+    """The last word of ``name`` that reads as a secret, such as ``password`` in ``new_password``, or None."""
+    last = _last_secret_word(name) if name else None
+    return None if last is None else _name_words(name)[last]
+
+
 def is_secret_name(name: str | None) -> bool:
     """Whether ``name`` holds a word that reads as a secret, whatever follows it (``token``, ``token_type``): the
     cautious test, for a name the test chose (a ``${name}``, an extract) and for masking what a name labels in place. A
