@@ -470,6 +470,31 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
 
 
+PAGE_SOURCE_FIRST = CONFIG.replace(
+    "  - playwright_find_element:" + chr(10) + "      enabled: true" + chr(10) + "  - playwright_page_source:",
+    "  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10) + "  - playwright_find_element:",
+)
+
+
+@pytest.mark.parametrize(("config", "lookup_s"), [
+    pytest.param(CONFIG, (3.0, 6.0), id="default"),
+    pytest.param(PAGE_SOURCE_FIRST, (3.0, 6.0), id="a page source before the find-element source"),
+    pytest.param(CONFIG + "fallbacks_while_waiting: false" + chr(10), (6.0, float("inf")), id="off"),
+])
+def test_a_step_whose_locators_all_miss_waits_one_timeout_not_one_each(tmp_path, config, lookup_s):
+    project = _project(tmp_path, ["Press Element,${gone}"], config=config)
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("gone,css=#gone-first,css=#gone-second\n")
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert (press.get("status"), press.get("code")[:3]) == ("FAIL", "E02")
+    # element_timeout_ms is 3000 and neither id is ever on the page: the second was checked through the first's whole
+    # wait, so it gets one look. Time the lookups, not the step, whose screenshots depend on the runner's speed.
+    assert lookup_s[0] <= float(press.find("lookup[@strategy='Text']").get("time")) < lookup_s[1]
+
+
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
     reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
     unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])

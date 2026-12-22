@@ -116,6 +116,7 @@ def _nth_match(
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
+        poll_wait.read_failed()
         return None, 0  # an unparsable selector matches nothing
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
 
@@ -304,6 +305,7 @@ async def on_iframe(frame: Any, script: str) -> Any | None:
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
+        poll_wait.read_failed()
         return None  # detached while we looked
     finally:
         if element is not None:

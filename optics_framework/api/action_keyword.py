@@ -4,6 +4,7 @@ import shlex
 import time
 import json
 import pathlib
+from contextlib import nullcontext
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
@@ -568,10 +569,11 @@ class ActionKeyword:
         def attempt() -> Any:
             with one_capture_per_source():
                 # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
-                results, screenshot_np = self._look(
-                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
-                    later=() if is_aoi_used else fallback.later_values(element),
-                )
+                with nullcontext() if is_aoi_used else fallback.one_look(element):
+                    results, screenshot_np = self._look(
+                        element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
+                        later=() if is_aoi_used else fallback.later_values(element),
+                    )
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
@@ -1493,9 +1495,10 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(
-                    element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
-                )
+                with fallback.one_look(element):
+                    results, screenshot_np = self._look(
+                        element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
+                    )
                 if read_again(frames):
                     # The element was found on a newer screen than the target, or finding it moved the page: look for
                     # the target on the screen as it is now, without waiting and without moving it.

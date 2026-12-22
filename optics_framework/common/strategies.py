@@ -1099,12 +1099,15 @@ class StrategyManager:
         last_error: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only, effective_element)
-        later = _as_looked_up(later)
+        watched, later = _as_looked_up(later)
+        waiting = {id(s.element_source) for s in strategies if getattr(s.element_source, "polls_for_element", False) is True}
+        if len(waiting) > 1:
+            watched = ()  # what one waiting source saw says nothing about another's screen: nothing is noted
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                with _ending_on(strategy, later):
+                with _ending_on(strategy, later, watched):
                     locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
                         strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
                     )
@@ -1605,18 +1608,22 @@ def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     return kept if kept is not None and _is_blind(kept) else new
 
 
-def _ending_on(strategy: "LocatorStrategy", later: Sequence[str]) -> AbstractContextManager[None]:
-    """For a lookup that waits in the app, an end to the wait once one of ``later`` is on the screen of its source."""
+def _ending_on(
+    strategy: "LocatorStrategy", later: Sequence[str], watched: tuple[Any, ...]
+) -> AbstractContextManager[None]:
+    """For a lookup that waits in the app, an end to the wait once one of ``later`` is on the screen of its source;
+    ``watched`` are the step's values that ``later`` looks up."""
     source = strategy.element_source
     if not later or getattr(source, "polls_for_element", False) is not True or not _session_setting(source, "fallbacks_while_waiting"):
         return nullcontext()
-    return poll_wait.ending_when(lambda: _any_shown(source, later))
+    return poll_wait.ending_when(lambda: _any_shown(source, later), watched)
 
 
-def _as_looked_up(values: Sequence[Any]) -> tuple[str, ...]:
-    """``values`` as a source in the app looks them up (an ``id:`` as its XPath), without the ones only a screen read
-    finds (an image, a ``text_only:`` value) or that name nothing."""
-    looked_up = []
+def _as_looked_up(values: Sequence[Any]) -> tuple[tuple[Any, ...], tuple[str, ...]]:
+    """The ``values`` a source in the app can look up, as the step holds them and as the source looks them up (an
+    ``id:`` as its XPath), without the ones only a screen read finds (an image, a ``text_only:`` value) or that name
+    nothing."""
+    kept, looked_up = [], []
     for value in values:
         if not isinstance(value, str) or utils.parse_text_only_prefix(value)[1] or utils.determine_element_type(value) == "Image":
             continue
@@ -1624,7 +1631,8 @@ def _as_looked_up(values: Sequence[Any]) -> tuple[str, ...]:
             looked_up.append(utils.resolve_locator(value))
         except OpticsError:
             continue
-    return tuple(looked_up)
+        kept.append(value)
+    return tuple(kept), tuple(looked_up)
 
 
 def _any_shown(source: ElementSourceInterface, elements: Sequence[str]) -> bool:
@@ -1633,6 +1641,7 @@ def _any_shown(source: ElementSourceInterface, elements: Sequence[str]) -> bool:
     # A check that fails is no reason to stop waiting; a dead session is.
     except Exception as e:  # noqa: BLE001
         raise_if_session_dead(e)
+        poll_wait.read_failed()
         return False
 
 
