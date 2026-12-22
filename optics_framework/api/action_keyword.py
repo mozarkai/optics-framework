@@ -32,6 +32,7 @@ from optics_framework.common.error import Code, ElementNotFound, NotActed, Optic
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
+from optics_framework.common.runner.step_params import checked_args_in_dry_run
 from .verifier import Verifier
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
@@ -230,6 +231,13 @@ def _http_method(value: Any) -> str:
             ),
         )
     return method
+
+
+def _dry_run_wait_for_response(_instance: Any, args: List[Optional[str]]) -> None:
+    """A dry run refuses a method that is not an HTTP token, as a run does before it waits."""
+    method = args[1] if len(args) > 1 else None
+    if method is not None and str(method).strip():
+        _http_method(method)
 
 
 def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
@@ -1010,6 +1018,7 @@ class ActionKeyword:
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
 
+    @checked_args_in_dry_run(_dry_run_wait_for_response)
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",

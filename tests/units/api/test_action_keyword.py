@@ -191,3 +191,19 @@ class TestWaitForResponse:
         phone, action = keywords()
         action.wait_for_response("/api/x", timeout="10")
         assert phone.waits == [("/api/x", None, None, 10.0)]
+
+    @pytest.mark.parametrize("method", ["stauts=200", "timout=5", "metod=POST", "STAUTS=200"])
+    def test_a_dry_run_refuses_a_misspelt_param_read_as_the_method(self, keywords, method):
+        from optics_framework.common.runner.step_params import check_dry_run_args
+
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            check_dry_run_args(action.wait_for_response, ["/api/x", method, None, None, None, "10"])
+        assert (refused.value.code, phone.waits) == (Code.E0403, [])
+
+    def test_a_dry_run_still_accepts_a_method_token(self, keywords):
+        from optics_framework.common.runner.step_params import check_dry_run_args
+
+        phone, action = keywords()
+        check_dry_run_args(action.wait_for_response, ["/api/x", "POST", None, None, None, "10"])
+        assert phone.waits == []
