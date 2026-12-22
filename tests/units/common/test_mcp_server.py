@@ -438,6 +438,22 @@ def test_a_tap_that_ocr_found(desktop, row, verified):
     assert ("not by an exact locator" in _shown(reply)) == (verified == "unknown")
 
 
+def test_a_keyword_reply_reports_the_rescue_without_changing_its_verdict(desktop):
+    from optics_framework.common import fallback, keyword_outcome
+    from optics_framework.common.error import ElementNotFound
+
+    def locate(combo):
+        if combo[0] == "id=old":
+            raise ElementNotFound(combo[0])
+        keyword_outcome.looked(desktop, True)
+        desktop.rows.append(_label_row("Saved"))
+
+    desktop.effect = lambda: fallback.run([["id=old", "id=save"]], locate, "press_element")
+    reply, = _calls(("run_keyword", {"keyword": "press_element", "params": {"element": "Add Event"}, "expect_present": ["Saved"]}))
+    assert "verified: pass" in _shown(reply)
+    assert "'id=save' passed on locator 2 of 2 after 'id=old' missed" in _shown(reply)
+
+
 def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, monkeypatch):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:

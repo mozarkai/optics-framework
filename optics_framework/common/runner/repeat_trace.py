@@ -17,6 +17,7 @@ from xml.etree.ElementTree import Element  # nosec B405 - reads the report the r
 
 from lxml import etree, html
 
+from optics_framework.common import keyword_outcome, locator_health
 from optics_framework.common.driver_interface import StepObservation
 from optics_framework.common.error import Code, explain
 from optics_framework.common.events import EntityType, Event, EventStatus
@@ -233,7 +234,7 @@ class RepeatRecorder:
             self._step = self._start(((self._module, self._modules[self._module], event.name, self._index),))
         elif self._step is not None:
             step, self._step = self._step, None
-            self._finish(step, event.status.value, event.code, event.elapsed)
+            self._finish(step, event.status.value, event.code, event.elapsed, rescued=locator_health.rescues(event.extra))
 
     def finish_interrupted(self) -> None:
         if self._step is not None:
@@ -249,6 +250,8 @@ class RepeatRecorder:
         parent.children[(module, index, keyword)] += 1
         step = self._start((*parent.path, (module, parent.children[(module, index, keyword)], keyword, index)))
         self._step = step
+        outcome = keyword_outcome.current()
+        start = len(outcome.locators) if outcome else 0
         try:
             yield
         except (KeyboardInterrupt, SystemExit):
@@ -259,7 +262,8 @@ class RepeatRecorder:
             self._finish(step, 'FAIL', explain(failure).code, None)
             raise
         else:
-            self._finish(step, 'PASS', None, None)
+            rescued = locator_health.rescued(outcome.locators[start:]) if outcome else None
+            self._finish(step, 'PASS', None, None, rescued=rescued)
         finally:
             self._step = parent
 
@@ -269,7 +273,10 @@ class RepeatRecorder:
         self._position += 1
         return RunningStep(path, self._position, start, self._observe(), overhead)
 
-    def _finish(self, step: RunningStep, status: str, code: str | None, elapsed: float | None, *, read_after: bool = True) -> None:
+    def _finish(
+        self, step: RunningStep, status: str, code: str | None, elapsed: float | None, *,
+        read_after: bool = True, rescued: list[dict] | None = None,
+    ) -> None:
         if elapsed is None:
             elapsed = time.monotonic() - step.start
         elapsed = max(0.0, elapsed - (self._overhead - step.overhead))
@@ -277,6 +284,9 @@ class RepeatRecorder:
                 for module, occurrence, keyword, index in step.path]
         row = {'path': path, 'position': step.position, 'elapsed': elapsed, 'status': status, 'code': code,
                'device': mask_secrets(self._device or '') or None, 'before': step.before}
+        # A loop or condition's event summarizes its children. Only the child owns the rescue in the trace.
+        if rescued and not step.children:
+            row["fallback"] = rescued
         try:
             after = self._observe() if read_after else None
         except (KeyboardInterrupt, SystemExit):

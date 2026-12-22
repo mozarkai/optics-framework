@@ -406,6 +406,14 @@ strict_xpath_match: true
 fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
+#### Finding stale locators
+
+When a backup locator saves a step, the tree and plain output identify the missed value, the winning value and the wait. The final locator health summary includes advice for each affected device, even with `file_log: false`. Use `optics execute --on` to compare devices in `report.html`. With `--repeat`, a flaky case lists which passing and failing attempts needed the same backup.
+
+- In Python, call `optics.locator_health()` for the masked rescue records and `optics.locator_health_summary()` for advice. Both reset at setup. Robot exposes `Locator Health` and `Locator Health Summary`. Generated suites print the summary at teardown.
+- Live and MCP show the rescue with the step. An `optics serve` action can return a top-level `fallback` array alongside `data`. Each row identifies the successful locator, its position and the alternatives that missed, including their error codes and elapsed seconds.
+- With the metrics extra, `optics_keyword_fallback_total` counts rescued keywords and `optics_locator_misses_total` counts the missed alternatives. Both use the keyword name as their only label.
+
 ### decision_models
 - What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or the session has used `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
 - `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.

@@ -185,6 +185,22 @@ def test_locator_health_summary_and_advice(entries, expected):
     assert health.summary_lines() == expected
 
 
+def test_an_unnamed_keyword_argument_keeps_the_css_prefix_but_not_the_parameter_name():
+    def press_element(element):
+        if element != "css=#active":
+            raise ElementNotFound(element)
+        keyword_outcome.looked(object(), True)
+
+    def call(combo):
+        args, kwargs = step_arguments(press_element, combo, ElementData())
+        press_element(*args, **kwargs)
+
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["element=css=#gone", "element=css=#active"]], call, "press_element")
+    use, = outcome.locators
+    assert (use.locator, use.missed[0].locator) == ("css=#active", "css=#gone")
+
+
 def test_locator_health_masks_secrets_in_step_extra_and_summary():
     ElementData().add_element("pin", "@:SecretLocator99")
     use = LocatorUse("pin", "id=SecretLocator99-new", 2, 2, (Missed("id=SecretLocator99-old", 1, "E0201", 0.6),))
@@ -197,6 +213,40 @@ def test_locator_health_masks_secrets_in_step_extra_and_summary():
     described = locator_health.describe(locator_health.rescues(extra)[0])
     assert "${pin} passed on" in described
     assert "SecretLocator99" not in described
+
+
+def test_summary_escapes_control_characters_without_changing_the_locator():
+    locator = "old\r\n::warning::stale\x1b[31m"
+    use = LocatorUse("login", "new", 2, 2, (Missed(locator, 1, "E0201", 0.2),))
+    health = locator_health.LocatorHealth()
+    health.add([use])
+    line, = health.summary_lines()
+    assert r"old\r\n::warning::stale\x1b[31m" in line
+    assert locator_health.rescued([use])[0]["missed"][0]["locator"] == locator
+
+
+def test_rescue_lines_escape_control_characters_without_changing_the_data(capsys):
+    from optics_framework.common.runner.event_stream import OutputMode
+    from optics_framework.common.runner.flaky_runs import emit_flaky_cases
+
+    locator = "old\r\n::warning::stale\x1b[31m"
+    case = {
+        "case": "Login", "passed": 1, "failed": 1, "unscored": 0,
+        "split": {"kind": "outcome", "path": [{"module": "M", "keyword": "Press Element", "index": 1}]},
+        "causes": [],
+        "fallback": [{
+            "path": [{"module": "M", "occurrence": 1, "keyword": "Press Element", "index": 1}],
+            "element": "login", "missed": locator, "passed": "new",
+            "passing_runs": [1], "failing_runs": [2],
+        }],
+    }
+    line, = list(locator_health.rescue_lines(case))
+    assert r"old\r\n::warning::stale\x1b[31m" in line
+    emit_flaky_cases([case], OutputMode.PLAIN)
+    out = capsys.readouterr().out
+    assert r"old\r\n::warning::stale\x1b[31m" in out
+    assert "\x1b" not in out
+    assert case["fallback"][0]["missed"] == locator
 
 
 def test_validate_screen_rule_all_does_not_credit_failed_non_miss_or_exception(tmp_path):

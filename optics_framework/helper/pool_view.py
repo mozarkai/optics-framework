@@ -9,6 +9,7 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
+from optics_framework.common import locator_health
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber
 from optics_framework.common.runner.event_stream import STATUS_WIDTH, EventStreamPrinter, OutputMode
 from optics_framework.common.runner.printers import TreeResultPrinter
@@ -95,6 +96,9 @@ class Grid(PoolView):
         device = event.extra.get("device")
         if event.entity_type == EntityType.TEST_CASE and device and event.name in self.cases:
             self.cells[(event.name, device)] = _cell(event)
+        elif event.entity_type == EntityType.KEYWORD and device:
+            for row in locator_health.rescues(event.extra):
+                self.note(device, f"{event.name}: {locator_health.describe(row)}", status=event.status)
 
     def note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
         style = "red" if status is EventStatus.ERROR else "grey50"

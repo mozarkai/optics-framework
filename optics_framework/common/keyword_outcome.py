@@ -160,9 +160,16 @@ def apart() -> Iterator[None]:
 @contextmanager
 def capture() -> Iterator[Outcome]:
     """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
+    outer = current()
     outcome = Outcome()
     token = _outcome.set(outcome)
     try:
         yield outcome
+        if outer is not None:
+            outer.locators.extend(outcome.locators)
     finally:
         _outcome.reset(token)
+        # A nested call owns its errors and strategy. The enclosing ladder still needs the lookup verdict on failure.
+        if outer is not None:
+            outer.found |= outcome.found
+            outer.healed |= outcome.healed

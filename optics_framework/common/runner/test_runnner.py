@@ -372,7 +372,7 @@ class TestRunner(Runner):
         self.elements = self.session.elements if self.session.elements is not None else ElementData()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
-        self._failed_steps_elements: List[str] = []
+        self._failed_steps_elements: list[dict[str, Any]] = []
         self.result_printer = result_printer
         self.config = session.config
         self.event_manager = event_manager
@@ -707,6 +707,8 @@ class TestRunner(Runner):
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
         self.locator_health.add(outcome.locators, self._device)
+        rescued = locator_health.step_extra(outcome.locators)
+        keyword_result.warning = "; ".join(map(locator_health.describe, locator_health.rescues(rescued)))
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -719,7 +721,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
-            rescued=locator_health.step_extra(outcome.locators),
+            rescued=rescued,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -760,7 +762,7 @@ class TestRunner(Runner):
         try:
             device = {"device": self._device} if self._device else {}
             record = {"test_case": test_case, **device, "step": step, "elements": get_elements(compact=True)}
-            self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
+            self._failed_steps_elements.append(mask_secret_values(record))
         except Exception as e:
             internal_logger.warning("Element list for the failed step skipped: %s", e)
 
@@ -770,9 +772,12 @@ class TestRunner(Runner):
         if not self._failed_steps_elements or output_dir is None:
             return
         try:
+            # Later steps can register secrets that were visible at failure time. Mask before JSON escaping.
+            records = mask_secret_values(self._failed_steps_elements)
             with open(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
-                f.write("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n")
-        except OSError as e:
+                json.dump(records, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+        except (OSError, TypeError, ValueError) as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
     async def _capture_end_of_run_artifacts(self) -> None:
@@ -1278,7 +1283,10 @@ class TestRunner(Runner):
             guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
 
     def _log_summaries(self) -> None:
-        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
+        health = self.locator_health.summary_lines()
+        if health:
+            self.result_printer.show_locator_health(health)
+        for line in [*self.popup_run.summary_lines(), *health]:
             execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:
