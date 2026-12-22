@@ -1937,6 +1937,23 @@ def _point_scroll_journey(optics, tmp_path):
             _assert_scroll_offset(optics, read_offset, [0, 0])
 
 
+def _robot_failure_details(output_dir):
+    output = output_dir / "output.xml"
+    if not output.is_file():
+        return ""
+    lines = []
+    root = ElementTree.parse(output).getroot()  # nosec B314
+    for kw in root.iter("kw"):
+        status = kw.find("status")
+        if status is not None and status.get("status") == "FAIL":
+            messages = [
+                msg.text for msg in kw.findall("msg")
+                if msg.text and (msg.get("level") in ("FAIL", "ERROR", "WARN") or "Traceback" in msg.text)
+            ]
+            lines.append(f"KW {kw.get('name')} ({status.get('elapsed', '')}s): " + "\n".join(messages or [status.text or ""]))
+    return ("\n--- Robot output.xml FAIL details ---\n" + "\n".join(lines)) if lines else ""
+
+
 @pytest.mark.parametrize(("framework", "extension"), [("pytest", "py"), ("robot", "robot")])
 def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extension):
     from optics_framework.helper.generate import generate_test_file
@@ -1961,7 +1978,8 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
     args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(tmp_path)]
     result = subprocess.run([sys.executable, "-m", framework, *args, str(suite)],
                             capture_output=True, text=True, timeout=90, cwd=tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
+    details = _robot_failure_details(tmp_path) if result.returncode != 0 and framework == "robot" else ""
+    assert result.returncode == 0, result.stdout + result.stderr + details
     assert "1 passed" in result.stdout
 
 
