@@ -50,7 +50,7 @@ from optics_framework.engines.drivers.mac_front import DRAW_COVERED, WINDOW_WATC
 from optics_framework.engines.drivers.playwright_background import Behind
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
-from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, WEB_MODIFIERS, key_names, split_chord, written_key
 
 
 _FIELD_SELECTOR = (
@@ -1354,15 +1354,27 @@ class Playwright(DriverInterface):
         return keyboard.type(utils.strip_sensitive_prefix(str(text)))
 
     def _web_key(self, keycode) -> str:
-        """The Playwright name of ``keycode``; a name ``written_key`` does not know is passed on for Playwright to read."""
-        key = written_key(str(keycode))
-        if isinstance(key, str):
-            return key
-        return WEB_KEYS.get(key) or str(keycode).strip().strip("<>")
+        """Normalize web shortcuts while preserving Playwright-specific names such as ControlOrMeta."""
+        written = str(keycode)
+        if written.strip().startswith("<") and written.strip().endswith(">"):
+            written = written.strip()[1:-1]
+        modifiers, raw = split_chord(written)
+        key = written_key(raw)
+        name = key if isinstance(key, str) else WEB_KEYS.get(key) or raw.strip().strip("<>")
+        prefixes = [WEB_MODIFIERS.get(part.lower(), part) for part in modifiers]
+        return "+".join([*prefixes, name])
 
     async def _press_key(self, key: str):
         try:
-            await self.page.keyboard.press(key)
+            try:
+                await self.page.keyboard.press(key)
+            except BaseException:
+                # Playwright may leave modifiers down if the final key is invalid.
+                for modifier in reversed(key.split("+")[:-1]):
+                    if modifier in ("Alt", "Control", "ControlOrMeta", "Meta", "Shift"):
+                        with contextlib.suppress(PlaywrightError):
+                            await self.page.keyboard.up(modifier)
+                raise
         except PlaywrightError as e:
             if "Unknown key" not in str(e):
                 raise

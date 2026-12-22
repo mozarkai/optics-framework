@@ -41,7 +41,7 @@ from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement
 from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.chrome_network import NEEDS_CAPTURE, NETWORK_BUFFERS, ChromeNetwork
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
-from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, WEB_MODIFIERS, key_names, split_chord, written_key
 
 _LOCK_TTL_MS = 60_000
 _CLOSE_TIMEOUT_MS = 5_000
@@ -53,18 +53,6 @@ _BRIDGE_INFO = "bridge.info"
 _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
-
-
-_MODIFIERS = {
-    "ctrl": "Control",
-    "control": "Control",
-    "shift": "Shift",
-    "alt": "Alt",
-    "option": "Alt",
-    "meta": "Meta",
-    "cmd": "Meta",
-    "command": "Meta",
-}
 
 _SCROLL_DIRECTIONS: dict[str, tuple[int, int]] = {
     "down": (0, 1),
@@ -138,7 +126,7 @@ def _key_name(raw: str) -> str:
 
 
 def _modifier(name: str, keycode: str) -> str:
-    modifier = _MODIFIERS.get(name.strip().lower())
+    modifier = WEB_MODIFIERS.get(name.lower())
     if modifier is None:
         raise OpticsError(Code.E0403, f"Unknown modifier '{name}' in '{keycode}'. Use ctrl, shift, alt or meta.")
     return modifier
@@ -150,10 +138,10 @@ def _key_press(keycode: str | SpecialKey) -> dict[str, Any]:
         return {"key": _special_key(keycode)}
     raw = utils.strip_sensitive_prefix(str(keycode))
     raw = raw.strip() or raw[:1]
-    parts = [part.strip() for part in raw.split("+")]
-    if len(parts) < 2 or not all(parts):
-        return {"key": _key_name(raw)}
-    return {"key": _key_name(parts[-1]), "modifierKeys": [_modifier(name, raw) for name in parts[:-1]]}
+    modifiers, key = split_chord(raw)
+    if not modifiers:
+        return {"key": _key_name(key)}
+    return {"key": _key_name(key), "modifierKeys": [_modifier(name, raw) for name in modifiers]}
 
 
 def _refusal(exc: BridgeError, code: str) -> str:
