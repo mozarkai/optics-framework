@@ -1,4 +1,4 @@
-"""What Invoke API sends: an API file's values reach the server as the file writes them."""
+"""How Invoke API reads request bodies, headers and response schemas from YAML."""
 import json
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
@@ -27,6 +27,7 @@ elements_sources:
 
 class _Server(ThreadingHTTPServer):
     received: list[tuple[Message, bytes]]
+    response = b'{"id": 7}'
 
 
 class _Backend(BaseHTTPRequestHandler):
@@ -35,7 +36,7 @@ class _Backend(BaseHTTPRequestHandler):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.received.append((self.headers, raw))
-        payload = b'{"id": 7}'
+        payload = self.server.response
         self.send_response(201)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -260,3 +261,32 @@ def _write_project(tmp_path, api_yaml: str) -> None:
     )
     (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nOrder,Invoke API,shop.order\n")
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nPlace an order,Order\n")
+
+
+@pytest.mark.parametrize("section, schema, passes", [
+    ("api:", "{properties: {on: {type: boolean}}}", False),
+    ("api:", "{properties: {2024: {type: number}}}", False),
+    ("APIs:", "{properties: {yes: {const: no}}}", False),
+    ("api:", "{required: [on, yes], properties: {on: {enum: [on, off]}, yes: {const: false}}}", True),
+])
+def test_response_schema_reads_unquoted_json_names_and_values(tmp_path, backend, section, schema, passes):
+    backend.response = b'{"on": "on", "2024": "n/a", "yes": false}'
+    _write_project(tmp_path, f"""{section}
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{backend.server_port}
+      apis:
+        order:
+          name: Create order
+          endpoint: /orders
+          request: {{method: POST}}
+          expected_result:
+            expected_status: 201
+            json_schema: {schema}
+""")
+
+    assert run_project(str(tmp_path), use_printer=False) is passes
+    if not passes:
+        failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase/failure")  # nosec B314
+        assert failure is not None and failure.get("code") == "E0410"

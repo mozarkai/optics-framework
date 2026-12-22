@@ -851,6 +851,7 @@ class _ProjectLoader(yaml.SafeLoader):
         self.project_name = name
         self._key_marks: dict[int, list[yaml.Mark]] = {}
         self._tagged: set[int] = set()
+        self._schema_paths = API_SCHEMA_PATHS
 
     def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
         # A node does not say whether its tag was written, which json_tag must know.
@@ -876,9 +877,17 @@ class _ProjectLoader(yaml.SafeLoader):
     def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
         # Where each key is written: an alias key composes to the node it names, whose mark is the anchor's.
         mark = self.peek_event().start_mark
+        # Discovery checks duplicate keys before load_api_yaml can retag the schema.
+        paths = self._schema_paths
+        if parent is not None and paths and () not in paths:
+            self._schema_paths = _paths_below(paths, index)
         node = super().compose_node(parent, index)
+        self._schema_paths = paths
         if index is None and isinstance(parent, yaml.MappingNode):
             self._key_marks.setdefault(id(parent), []).append(mark)
+            if () in paths and isinstance(node, yaml.ScalarNode) and node.tag in _TYPE_GUESS_TAGS | {_NULL_TAG}:
+                # An alias can also be a value elsewhere. Only this key is text.
+                return yaml.ScalarNode(yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG, node.value, node.start_mark, node.end_mark, node.style)
         return node
 
     def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
@@ -918,6 +927,10 @@ def _written_twice(first: yaml.Mark, first_text: str, again: yaml.Mark, text: st
 
 
 ANY_KEY = "*"
+_SCHEMA_PATH = ("collections", ANY_KEY, "apis", ANY_KEY, "expected_result", "json_schema")
+# Bare collections in the SDK, or a section such as api, API or APIs in a project.
+_WRAPPED_SCHEMA = ("api", *_SCHEMA_PATH)
+API_SCHEMA_PATHS = frozenset({_SCHEMA_PATH, _WRAPPED_SCHEMA})
 _BOOL_TAG, _NULL_TAG, _INT_TAG, _FLOAT_TAG = (f"tag:yaml.org,2002:{kind}" for kind in ("bool", "null", "int", "float"))
 _TYPE_GUESS_TAGS = frozenset((_BOOL_TAG, _FLOAT_TAG, _INT_TAG, "tag:yaml.org,2002:timestamp"))
 _JSON_GUESS_TAGS = _TYPE_GUESS_TAGS | {_NULL_TAG, yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG}
@@ -932,7 +945,14 @@ def _text_tag(node: yaml.ScalarNode) -> str:
     return yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
 
 
-def _retagged(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], retag: Callable[[yaml.ScalarNode], str], copies: _Copies) -> yaml.Node:
+def _paths_below(paths: Collection[tuple[str, ...]], key: object) -> frozenset[tuple[str, ...]]:
+    if not isinstance(key, yaml.ScalarNode):
+        return frozenset()
+    section = _WRAPPED_SCHEMA in paths and key.value.strip().casefold() in ("api", "apis")
+    return frozenset(path[1:] for path in paths if path[0] in (ANY_KEY, key.value) or (path == _WRAPPED_SCHEMA and section))
+
+
+def _retagged(loader: yaml.SafeLoader, node: yaml.Node, paths: Collection[tuple[str, ...]], retag: Callable[[yaml.ScalarNode], str], copies: _Copies) -> yaml.Node:
     """``node`` with each scalar value at a key path of ``paths`` (``ANY_KEY`` for any key) retagged by ``retag``, and
     each key there kept as text (``_text_tag``), as a JSON key and a header name are.
 
@@ -946,7 +966,7 @@ def _retagged(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ..
     loader.flatten_mapping(node)
     pairs = []
     for key, value in node.value:
-        below = {path[1:] for path in paths if path[0] in (ANY_KEY, key.value)} if isinstance(key, yaml.ScalarNode) else set()
+        below = _paths_below(paths, key)
         pairs.append((key, _retagged(loader, value, below, retag, copies)))
     return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
 
