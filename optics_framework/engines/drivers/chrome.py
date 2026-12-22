@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from optics_framework.common import poll_wait, utils
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.models import invalid_fields
@@ -921,7 +921,14 @@ class Chrome(DriverInterface):
 
     @_network_action
     def select_option(self, element: Any, option: str, event_name: str | None = None) -> bool:
-        if not self._element_rpc("page.selectOption", element, {"option": option}).get("handled"):
+        try:
+            result = self._element_rpc("page.selectOption", element, {"option": option})
+        except OpticsError as exc:
+            # A detached select reports element_gone. Only a missing option belongs to the second argument.
+            if isinstance(exc.__cause__, BridgeError) and wire_code(exc.__cause__) == "not_found":
+                raise ElementNotFound(option, cause=exc) from exc
+            raise
+        if not result.get("handled"):
             return False
         self._capture_event(event_name)
         return True

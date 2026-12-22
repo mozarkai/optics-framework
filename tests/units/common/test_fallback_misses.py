@@ -1,8 +1,15 @@
 """Which value of a step's element the fallback ladder reports as missed when a later value passes."""
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
+from optics_framework.api.app_management import AppManagement
+from optics_framework.api.audio_keyword import AudioKeyword
+from optics_framework.common.audio_recorder import Clip
+
 from optics_framework.common import fallback, keyword_outcome, locator_health, test_context
-from optics_framework.common.error import ElementNotFound
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError
 from optics_framework.common.keyword_outcome import LocatorUse, Missed
 from optics_framework.common.models import ElementData
 from optics_framework.common.runner.step_params import step_arguments
@@ -325,3 +332,91 @@ def test_ai_self_heal_never_records_locator_uses_and_does_not_hide_earlier_misse
         fallback.run([["Missing A", "Login"]], lambda combo: action_loop.press_element(combo[0]), "keyword 'press_element'")
         fallback.run([["Missing B", "Missing C"]], lambda combo: action_loop.press_element(combo[0]), "keyword 'press_element'")
     assert [(u.locator, [m.locator for m in u.missed]) for u in outcome.locators] == [("Login", ["Missing A"])]
+
+
+@pytest.mark.parametrize("reason", [
+    NotActed("The target was covered"),
+    OpticsError(Code.E0205, "The selector is invalid"),
+    OpticsError(Code.E0202, "The source cannot read this locator"),
+])
+def test_a_refused_action_or_locator_is_not_reported_as_a_missing_target(reason):
+    def drag(combo):
+        keyword_outcome.looked(object(), True)
+        if combo[0] == "First":
+            raise ElementNotFound(combo[0], cause=reason)
+
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["First", "Second"]], drag, "drag_element")
+    assert locator_health.step_extra(outcome.locators) == {}
+
+
+@pytest.mark.parametrize("keyword", ["switch_window", "close_window"])
+def test_window_fallback_reports_only_a_title_the_driver_could_use(keyword):
+    acted = []
+    driver = SimpleNamespace(instances=[], window_titles=lambda: ["Checkout"], switch_window=acted.append, close_window=acted.append)
+    app = AppManagement(SimpleNamespace(
+        get_driver=lambda: driver, session_config=None, event_sdk=None, get_text_detection=lambda: None,
+        get_element_source=lambda: None, get_image_detection=lambda: None,
+    ))
+    action = getattr(app, keyword)
+    options = {"timeout": "0"} if keyword == "switch_window" else {}
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["Basket", "Checkout"]], lambda combo: action(*combo, **options), keyword)
+    assert acted == ["Checkout"]
+    use, = outcome.locators
+    assert (use.locator, [(m.locator, m.code) for m in use.missed]) == ("Checkout", [("Basket", "E0201")])
+
+
+@pytest.mark.parametrize(("name", "values", "options"), [
+    ("assert_speech", ["Good morning", "Welcome back"], {"timeout": "0"}),
+    ("assert_speech_means", ["An alarm", "A greeting"], {"timeout": "0"}),
+    ("get_speech", ["0", "1"], {}),
+    ("assert_sound", ["alarm.wav", "door.wav"], {"timeout": "0"}),
+    ("assert_silence", ["1.5", "0.5"], {"timeout": "2"}),
+])
+def test_an_audio_fallback_reports_the_match_without_a_screen_lookup(tmp_path, name, values, options):
+    clock = iter(range(0, 100, 4))
+    t = np.arange(16000) / 16000
+    tone = Clip(np.sin(2 * np.pi * 880 * t), 16000, 0)
+    quiet = Clip(np.zeros_like(t), 16000, 0)
+    if name == "assert_sound":
+        (tmp_path / "door.wav").write_bytes(tone.wav())
+        (tmp_path / "alarm.wav").write_bytes(Clip(np.sin(2 * np.pi * 330 * t), 16000, 0).wav())
+    clips = iter({"get_speech": [quiet, tone], "assert_silence": [quiet, quiet]}.get(name, [tone, tone]))
+    recorder = SimpleNamespace(clock=lambda: next(clock), started=0, buffer_s=10, clip=lambda *_: next(clips))
+    audio = SimpleNamespace(recording=object(), start=lambda: None, recorder=recorder)
+    config = SimpleNamespace(speech_match="exact", capture_dir=None, speech_audio_to_llm=False)
+    session = SimpleNamespace(audio=audio, config=config, group=SimpleNamespace(timeline=SimpleNamespace(since=lambda _: None)),
+                              _template_resolver=SimpleNamespace(get_template_path=lambda sound: str(tmp_path / sound)))
+    judge = SimpleNamespace(HEARS=False, generate_json=lambda prompt, *_args, **_kwargs: {
+        "verdict": "true" if "A greeting" in prompt else "false",
+    })
+    keyword = AudioKeyword(SimpleNamespace(session=session, get_driver=lambda: None, get_llm=lambda: SimpleNamespace(instances=[judge])))
+    keyword._to_text = SimpleNamespace(transcribe=lambda *_: "Welcome back")
+    action = getattr(keyword, name)
+    with keyword_outcome.capture() as outcome:
+        fallback.run([values], lambda combo: action(*combo, **options), name)
+    use, = outcome.locators
+    assert (use.locator, [(m.locator, m.code) for m in use.missed]) == (values[1], [(values[0], "E0207")])
+
+
+def test_selenium_option_rescue_names_the_missing_label_after_finding_the_select():
+    pytest.importorskip("selenium")
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, SimpleNamespace(get_current_time_for_events=lambda: 0))
+    clicked = []
+    large = SimpleNamespace(is_enabled=lambda: True, is_selected=lambda: False, value_of_css_property=lambda _: "visible",
+                            click=lambda: clicked.append("Large"))
+    menu = SimpleNamespace(tag_name="select", get_dom_attribute=lambda _: None,
+                           find_elements=lambda _by, xpath: [large] if "Large" in xpath else [])
+
+    def choose(combo):
+        keyword_outcome.looked(driver, True)
+        driver.select_option(menu, combo[0])
+
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["Old", "Large"]], choose, "select_dropdown_option")
+    assert clicked == ["Large"]
+    use, = outcome.locators
+    assert (use.locator, use.missed[0].locator) == ("Large", "Old")

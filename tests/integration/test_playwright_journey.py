@@ -704,11 +704,17 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
 def test_a_dropdown_caption_chooses_in_the_select_it_labels(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
-        "Select Dropdown Option,Size,Large",
+        "Select Dropdown Option,Size,${size_option}",
         "Get Text,css=#size,store_as=chosen",
         "Assert Equality,${chosen},Large",
     ])
+    with (tmp_path / "test_data" / "elements.csv").open("a", encoding="utf-8") as elements:
+        elements.write("size_option,Discontinued,Large\n")
     assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    option, = list(report.iter("fallback"))
+    assert (option.get("element"), option.get("locator")) == ("size_option", "Large")
+    assert option.find("missed").get("locator") == "Discontinued"
 
 
 def test_a_suite_acts_inside_nested_iframes(tmp_path):

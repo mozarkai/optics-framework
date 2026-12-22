@@ -11,13 +11,13 @@ from itertools import islice, product
 from typing import Any
 
 from optics_framework.common import keyword_outcome, poll_wait, test_context, utils
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import internal_logger
 
 MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
 # An invalid locator (E0205) or a source that cannot do this (E0202) is not a value that broke.
-_MISSES = frozenset({Code.E0201.value, Code.E0204.value})
+_MISSES = frozenset({Code.E0201.value, Code.E0204.value, Code.E0207.value})
 _NOT_MISSES = frozenset({Code.E0202.value, Code.E0205.value})
 
 Combo = tuple[Any, ...]
@@ -217,11 +217,13 @@ class _Ladder:
         code = getattr(exc.code, "value", exc.code)
         # A plain ElementNotFound names the value that was missing, even when the try found another element (a drag's
         # target); any other miss counts only when the try found nothing, which an element found but covered was not.
-        plain = isinstance(exc, ElementNotFound) and exc.specific is None
+        named = isinstance(exc, ElementNotFound) and (
+            exc.specific is None or (exc.specific.code == Code.E0201 and not isinstance(exc.specific, NotActed))
+        )
         # An ElementNotFound can carry its cause's E0202 or E0205 (``_not_located``), which is not a miss either.
         specific = getattr(exc, "specific", None)
         refused = specific is not None and getattr(specific.code, "value", specific.code) in _NOT_MISSES
-        if code in _MISSES and not refused and (plain or not keyword_outcome.found()):
+        if code in _MISSES and not refused and (named or not keyword_outcome.found()):
             looked = test_context.fallback_looked_for.get()
             self._misses.append(_Miss(
                 combo, code, time.monotonic() - self._started, getattr(exc, "locators", None),

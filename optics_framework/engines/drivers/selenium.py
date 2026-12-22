@@ -47,7 +47,7 @@ from optics_framework.common.session_liveness import is_webdriver_server_unreach
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, NotActed, OpticsError, plain
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
@@ -614,7 +614,7 @@ class SeleniumDriver(DriverInterface):
         try:
             Select(element).select_by_visible_text(option)
         except NoSuchElementException as exc:
-            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+            raise ElementNotFound(option, cause=exc, hint="Check the visible label in the native dropdown.") from exc
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
