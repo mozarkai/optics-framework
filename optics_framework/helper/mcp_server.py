@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from starlette.routing import Match, Route
 
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES
+from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES, _humanize_keyword
 from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
@@ -180,7 +180,8 @@ SERVER_INSTRUCTIONS = (
     "`driver=\"playwright\"`, `app=\"<url>\"`; a remote browser's endpoint goes in `url`. "
     "Device: `driver=\"appium\"` with `url` and `capabilities`. For the mobile site, add "
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
-    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
+    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. On a Mac `\"background\": true` in "
+    "`capabilities` keeps the app, or a headed Chromium or Chrome, behind the user's windows. "
     "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
     "2. `driver=\"chrome\"` drives the user's own signed-in Chrome, Brave or Edge. To sign in on the web, ask the "
     "user whether to use it. If yes, read `optics://browser-profiles`, ask which row to use and pass its `selector` "
@@ -1072,7 +1073,7 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     steps = []
     for n, s in enumerate(session.steps, 1):
         calls = s.prepared.calls if s.prepared else ()
-        keyword = ", ".join(expose_api._humanize_keyword(c.keyword) for c in calls) or "Check"
+        keyword = ", ".join(_humanize_keyword(c.keyword) for c in calls) or "Check"
         steps.append({"n": n, "verb": _TOOLS[s.action.verb][0], "keyword": keyword, "ok": s.ok,
                       "verified": s.verdict.verified})
     modules_csv, elements_csv = session.recorder.csv()
@@ -1093,7 +1094,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = slot.session.expand_refs(slug, request_params)
+                request_params = await slot.session.expand_refs(slug, request_params)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
@@ -1283,9 +1284,18 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
     if slot.sounds:
         head.append(f"sound through {', '.join(slot.sounds)}: run_keyword {', '.join(sorted(sounds - unsupported))}")
     if not device.app:
-        return await _first_look(sid, head)
+        return await _first_look(sid, [*head, *_session_notes(sid)])
     shown = await _act(Action("open", target=device.app, text=device.app), "full", sid)
-    return _reply([*head, shown.content[0].text], is_error=shown.is_error)
+    return _reply([*head, *_session_notes(sid), shown.content[0].text], is_error=shown.is_error)
+
+
+def _session_notes(sid: str) -> list[str]:
+    """What each driver learned when its session started, such as an app that stays behind other windows."""
+    session = expose_api.session_manager.get_session(sid)
+    if session is None or session.driver is None:
+        # The session ended when its app did not open, or it has no device.
+        return []
+    return [note for driver in session.driver.instances for note in driver.session_notes()]
 
 
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
@@ -1382,7 +1392,7 @@ def _add_keyword_tools(mcp: "FastMCP") -> set[str]:
         hints = _annotations(destructive=True) if name in _DESTRUCTIVE_KEYWORDS else _annotations(
             read_only=is_read_only(name), idempotent=is_idempotent(name),
         )
-        description = inspect.getdoc(fn) or expose_api._humanize_keyword(name)
+        description = inspect.getdoc(fn) or _humanize_keyword(name)
         wrapper = _make_keyword_tool(name, keyword_params(fn))
         mcp.add_tool(Tool.from_function(wrapper, description=description, annotations=hints))
         reflected.add(name)
@@ -1526,7 +1536,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         decision_models: Annotated[dict[str, Any] | None, Field(description=(
             'A smaller model for a closed choice: {"features": {"recording_cleanup": {"engine": <llm_provider>, "model": "..."}}}.'
         ))] = None,
-        strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
+        strict_element_match: Annotated[bool, Field(description="Exact text matches only.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
         fallbacks_while_waiting: Annotated[bool, Field(description="End a locator's wait once a later one shows.")] = True,
         audio_sources: Annotated[list[str | dict[str, dict[str, Any]]], Field(

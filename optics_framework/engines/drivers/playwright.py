@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shutil
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -36,7 +37,7 @@ from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, nth_press
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
@@ -46,6 +47,8 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.cdp_responses import PASSKEY_OPTIONS
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.mac_front import DRAW_COVERED, WINDOW_WATCH_S, stop_giving_back
+from optics_framework.engines.drivers.playwright_background import Behind
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
@@ -210,7 +213,7 @@ class Playwright(DriverInterface):
     }"""
 
     _CAPABILITIES = frozenset({
-        "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
+        "action_timeout_ms", "app", "args", "background", "browser", "channel", "connect_timeout_ms", "context", "device",
         "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until",
         "protocol", "settle_timeout_ms", "storage_state", "trace_on_failure", "user_data_dir", "viewport",
     })
@@ -243,8 +246,9 @@ class Playwright(DriverInterface):
     def __init__(self, config: dict, event_sdk: Optional[EventSDK] = None):
         self.config = config or {}
         self.event_sdk = event_sdk
-        if not isinstance(self._setting("trace_on_failure", False), bool):
-            raise OpticsError(Code.E0501, message="trace_on_failure must be true or false.")
+        for flag in ("trace_on_failure", "background"):
+            if not isinstance(self._setting(flag, False), bool):
+                raise OpticsError(Code.E0501, message=f"{flag} must be true or false.")
         if self._setting("profile", None):
             raise OpticsError(Code.E0501, message=PROFILE_MOVED, hint=PROFILE_MIGRATION_HINT)
 
@@ -256,6 +260,7 @@ class Playwright(DriverInterface):
         self.page: Optional[Page] = None
         self._touch = False
         self._electron: ElectronApp | None = None
+        self._behind: Behind | None = None
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
@@ -427,6 +432,7 @@ class Playwright(DriverInterface):
         user_data = self._setting("user_data_dir", None)
         if remote and user_data:
             raise OpticsError(Code.E0501, "user_data_dir applies to a browser Optics launches, not to a remote one in url")
+        await self._start_background(remote)
         self._pw = await async_playwright().start()
         browser_type = getattr(self._pw, self._setting("browser", "chromium"))
         if self._setting("app", None):
@@ -439,8 +445,40 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Launching browser")
             self._local_user_agent = await self._launch_browser(browser_type)
             await self._open_new_context(self._local_user_agent)
+        await self._started_behind()
         await self._configure_context()
         self._held_session = True
+
+    async def _start_background(self, remote: Optional[RemoteBrowser]) -> None:
+        """Set up background mode, or refuse it where it is not measured; a browser with no window needs none."""
+        self._behind = None
+        app = self._setting("app", None)
+        if not self._setting("background", False) or (self._setting("headless", False) and not (remote or app)):
+            return
+        if self._setting("browser", "chromium") != "chromium":
+            raise OpticsError(Code.E0501, "background: true is for Chromium and Electron apps")
+        if not remote and sys.platform != "darwin":
+            raise OpticsError(Code.E0501, "background: true keeps a browser or an Electron app that Optics starts behind on macOS only")
+        self._behind = await Behind.start(local=not remote)
+
+    async def _started_behind(self) -> None:
+        if self._behind:
+            await self._behind.started(self._context, self._electron.pid if self._electron else None)
+            execution_logger.info(self._behind.note())
+
+    async def _bring_to_front(self) -> None:
+        """Bring the page in use to the front of its window, except in background mode, where Optics keeps the window behind."""
+        if self._behind is None:
+            await self.page.bring_to_front()
+
+    async def _new_page(self) -> Page:
+        """A new page; in background mode it opens behind the window in front."""
+        if self._behind is None:
+            return await self._context.new_page()
+        return await self._behind.new_page(self._context)
+
+    def session_notes(self) -> list[str]:
+        return [self._behind.note()] if self._behind else []
 
     async def _configure_context(self) -> None:
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
@@ -553,6 +591,8 @@ class Playwright(DriverInterface):
     def _on_page_opened(self, page: Page):
         self._watch(page)
         self.page = page
+        if self._behind:
+            self._behind.watch(WINDOW_WATCH_S)
         if self._virtual_auth_enabled:
             task = asyncio.create_task(self._attach_virtual_authenticator(page, ignore_errors=True))
             self._virtual_auth_tasks_track(task)
@@ -667,7 +707,7 @@ class Playwright(DriverInterface):
             return
         opener = await page.opener()
         self.page = opener if opener in open_pages else open_pages[-1]
-        await self.page.bring_to_front()
+        await self._bring_to_front()
 
     def _launch_options(self) -> dict:
         channel = self._setting("channel", None)
@@ -692,7 +732,7 @@ class Playwright(DriverInterface):
             **options, **self._context_options(),
         )
         pages = self._context.pages
-        self.page = pages[0] if pages else await self._context.new_page()
+        self.page = pages[0] if pages else await self._new_page()
 
     async def _open_electron(self, browser_type):
         """Start the Electron app in ``app`` and drive its windows over CDP."""
@@ -703,7 +743,7 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0501, "An Electron app is Chromium; set browser: chromium or leave it out")
         user_data = self._setting("user_data_dir", None)
         self._electron = ElectronApp(
-            self._project_file(self._setting("app", None)), list(self._setting("args", None) or []),
+            self._project_file(self._setting("app", None)), [*(self._setting("args", None) or []), *(DRAW_COVERED if self._behind else [])],
             dict(self._setting("env", None) or {}), self._project_file(user_data) if user_data else None,
         )
         deadline = time.monotonic() + self._connect_timeout_ms() / 1000
@@ -796,8 +836,11 @@ class Playwright(DriverInterface):
             options["storage_state"] = self._storage_state()
         if user_agent and "user_agent" not in options:
             options["user_agent"] = user_agent
-        self._context = await self._browser.new_context(**options)
-        self.page = await self._context.new_page()
+        if self._behind:
+            self._context = await self._behind.new_context(self._browser, lambda: self._browser.new_context(**options))
+        else:
+            self._context = await self._browser.new_context(**options)
+        self.page = await self._new_page()
 
     async def _unmasked_user_agent(self) -> Optional[str]:
         """The browser's own user agent with "Headless" taken out of its name, or None when it never had it."""
@@ -874,9 +917,9 @@ class Playwright(DriverInterface):
             if remote.context == "existing" and self._browser.contexts:
                 self._context = self._browser.contexts[0]
                 pages = self._context.pages
-                self.page = pages[0] if pages else await self._context.new_page()
+                self.page = pages[0] if pages else await self._new_page()
                 # A tab the browser never activated draws no frames, so screenshots of it time out.
-                await self.page.bring_to_front()
+                await self._bring_to_front()
             else:
                 await self._open_new_context()
             return
@@ -897,7 +940,7 @@ class Playwright(DriverInterface):
                 await self._launch_app_async(None, event_name=event_name)
 
             internal_logger.debug("[Playwright] Creating new tab for %s", app_name)
-            self.page = await self._context.new_page()
+            self.page = await self._new_page()
 
             if app_name:
                 internal_logger.debug("[Playwright] Navigating to %s", app_name)
@@ -978,7 +1021,7 @@ class Playwright(DriverInterface):
 
     async def _switch_window_async(self, title: str) -> None:
         self.page = await self._page_titled(title)
-        await self.page.bring_to_front()
+        await self._bring_to_front()
 
     async def _close_window_async(self, title: Optional[str]) -> None:
         page = await self._page_titled(title) if title else self.page
@@ -1856,7 +1899,7 @@ class Playwright(DriverInterface):
             # Chromium refuses the write without a grant, and only a headless launch has a context-wide one.
             if "clipboard-write" in self._CLIPBOARD_PERMISSIONS.get(self._setting("browser", "chromium"), ()):
                 await self._context.grant_permissions(["clipboard-write"], origin=self._CLIPBOARD_CLEAR_URL.rstrip("/"))
-            page = await self._context.new_page()
+            page = await self._new_page()
             await page.route(self._CLIPBOARD_CLEAR_URL, lambda route: route.fulfill(body="", content_type="text/html"))
             await page.goto(self._CLIPBOARD_CLEAR_URL)
             error = (await page.evaluate(self._CLIPBOARD_JS, [True, ""])).get("error")
@@ -1990,7 +2033,8 @@ class Playwright(DriverInterface):
     async def _release_resources(self):
         browser, pw, electron = self._browser or self._context, self._pw, self._electron
         guard, self._network_guard = self._network_guard, None
-        self.page = self._context = self._browser = self._pw = self._electron = None
+        stop_giving_back(self._behind)
+        self.page = self._context = self._browser = self._pw = self._electron = self._behind = None
         self._local_user_agent = None
         self._reset_context_state()
         try:

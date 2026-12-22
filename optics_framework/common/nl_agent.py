@@ -491,6 +491,21 @@ class NaturalLanguageAgent:
         step.outcome, step.verdict = f"FAIL[{lost.kind}]: {clean_label(lost.message, 40)}", "fail"
         state.add(step)
 
+    def _ran(self, action: Action, step: AgentStep, state: _RunState, start: float) -> Step | None:
+        """The step of ``action``, or None when the session refused it: the screen changed while the model chose."""
+        try:
+            return asyncio.run(state.session.act(action))
+        except Fail as failed:
+            if failed.kind in ("session_lost", "unknown_session"):
+                self._lost(step, state, action, failed, start)
+                raise
+            step.observation = f"REJECTED: {failed}"
+            step.exec_result = ExecResult(ok=False, message=step.observation)
+            step.outcome, step.verdict = "REJECTED", "fail"
+            state.failures, state.hard = state.failures + 1, True
+            state.add(step)
+            return None
+
     def _act(self, p: Prepared, step: AgentStep, state: _RunState) -> AgentResult | None:
         session, last = state.session, p.calls[-1]
         step.keyword = last.keyword
@@ -501,11 +516,9 @@ class NaturalLanguageAgent:
             state.add(step)
             return self._result("failed", state, _BLIND_ADVICE)
         start = time.time()
-        try:
-            step.ran = ran = asyncio.run(session.act(p.action))
-        except Fail as lost:
-            self._lost(step, state, p.action, lost, start)
-            raise
+        step.ran = ran = self._ran(p.action, step, state, start)
+        if ran is None:
+            return None
         message = ran.error.message if ran.error is not None else None
         step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in last.params.values()]
         step.exec_result = ExecResult(ran.ok, ran.strategy, message, time.time() - start)

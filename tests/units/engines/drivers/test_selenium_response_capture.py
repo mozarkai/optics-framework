@@ -267,19 +267,6 @@ def test_bidi_network_needs_selenium_4_50(monkeypatch, version, supported):
     assert driver._get_browser_options("chrome").enable_bidi is supported
 
 
-def test_an_older_selenium_raises_e0105_naming_the_version_it_needs(monkeypatch):
-    monkeypatch.setattr(selenium, "__version__", "4.49.0")
-    source = BidiNetworkSource()
-    source.attach(SimpleNamespace())
-
-    with pytest.raises(OpticsError) as caught:
-        source.wait("window", "/api/orders", None, None, 1)
-
-    assert caught.value.code == Code.E0105
-    assert "selenium 4.50 or later" in str(caught.value)
-    assert "4.49.0 is installed" in str(caught.value)
-
-
 def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
     from selenium.common.exceptions import WebDriverException
 

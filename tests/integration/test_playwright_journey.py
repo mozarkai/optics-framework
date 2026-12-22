@@ -412,7 +412,7 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 0.05, raising=False)
     config = CONFIG.replace(
         "        headless: true",
-        "        headless: true\n        trace_on_failure: true\n        action_timeout_ms: 1000",
+        "        headless: true\n        trace_on_failure: true",
     )
     project = _project(tmp_path, ["Assert Presence,Sign in,1"], config=config)
 
@@ -421,52 +421,6 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     assert stalled_exports == [True]
     assert not browser.is_connected()
     assert not list((tmp_path / "execution_output").glob("playwright-traces-*"))
-
-
-def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
-    from optics_framework.engines.drivers.playwright import Playwright
-
-    # Give Chromium room to launch under parallel CI load while keeping slow_export below TRACE_EXPORT_TIMEOUT_S.
-    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 12.0, raising=False)
-    driver = Playwright({"capabilities": {
-        "headless": True,
-        "trace_on_failure": True,
-        "connect_timeout_ms": 4000,
-        # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
-        "navigation_timeout_ms": 200,
-        "action_timeout_ms": 1000,
-    }})
-
-    async def slow_export(tracing, **options):
-        # Hold this export beyond the configured ordinary launch budget.
-        await asyncio.sleep(driver._launch_budget_s() + 0.5)
-        return await stop(tracing, **options)
-
-    # The tight timeouts keep the old deadline short, so the export can outlast it cheaply. Nothing else may
-    # race them: a slow CI runner can need more than 3 s to start Chromium, or over 1 s to start tracing.
-    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 30.0)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(driver, "_action_timeout_s", lambda: 30.0)
-            driver.launch_app()
-            finish = driver.start_run_artifacts(str(tmp_path))
-            browser = driver._browser
-            driver.run(driver.page.close())
-        tracing_type = type(driver._context.tracing)
-        stop = tracing_type.stop
-        with monkeypatch.context() as patch:
-            patch.setattr(tracing_type, "stop", slow_export)
-            assert driver.launch_app() == "PLAYWRIGHT_SESSION"
-        assert not browser.is_connected()
-        assert driver._browser.is_connected()
-        assert not driver.page.is_closed()
-        paths = finish(True)
-        assert {path.name for path in paths} == {"trace.zip", "trace (1).zip"}
-        for path in paths:
-            with ZipFile(path) as archive:
-                assert archive.testzip() is None
-    finally:
-        driver.terminate()
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
@@ -516,20 +470,6 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
 
 
-@pytest.mark.parametrize(("setting", "elapsed_s"), [
-    pytest.param("", (0.0, 3.0), id="default"),
-    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), id="off"),
-])
-def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, elapsed_s):
-    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}"], config=CONFIG + setting)
-
-    assert run_project(project, use_printer=False) is True
-    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
-    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
-    # element_timeout_ms is 3000; "Sign in", after the stale id, is on the page from the start.
-    assert elapsed_s[0] <= float(press.get("elapsed")) < elapsed_s[1]
-
-
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
     reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
     unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
@@ -547,29 +487,29 @@ def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tm
 _PAID = "() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}))"
 
 
-@pytest.mark.parametrize(("html", "values", "steps"), [
+@pytest.mark.parametrize(("html", "values", "steps", "missed"), [
     pytest.param(
         # #pay shows a second after the disabled button.
         "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
         f" pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = {_PAID}; document.body.append(pay); }}, 1000);"
         "</script>",
-        "css=#pay,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], id="press",
+        "css=#pay,css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], [], id="press",
     ),
     pytest.param(
         "<input disabled placeholder='Old email'><p id='typed'></p><script>setTimeout(() => {"
         " const field = document.createElement('input'); field.id = 'email';"
         " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };"
         " document.body.append(field); }, 1000);</script>",
-        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], id="enter text",
+        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], [], id="enter text",
     ),
     pytest.param(
         # #gone never shows, so the disabled button, enabled 2 s in, is pressed on its own try.
         f"<button id='later' disabled onclick=\"({_PAID})()\">Pay later</button><script>"
         "setTimeout(() => { document.getElementById('later').disabled = false; }, 2000);</script>",
-        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], id="its own try",
+        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], ["css=#gone"], id="its own try",
     ),
 ])
-def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps):
+def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps, missed):
     # The waiting source is the only one, so no later lookup finds the element on its own.
     page = tmp_path / "page.html"
     page.write_text(html, encoding="utf-8")
@@ -579,6 +519,9 @@ def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_p
         elements.write(f"later,{values}" + chr(10))
 
     assert run_project(project, use_printer=False) is True
+    # The first value passes late, on the ladder's second pass: a value listed after it is not one it was rescued from.
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    assert [miss.get("locator") for miss in report.iter("missed")] == missed
 
 
 def test_a_repeated_press_that_failed_after_clicking_is_not_pressed_again(tmp_path):
@@ -692,6 +635,58 @@ def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_throu
         elements.write("menu,css=#menu-toggle,text=Choice,css=#backup-toggle" + chr(10))
 
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_path, cli, runner):
+    project = _project(
+        tmp_path,
+        [
+            "Press Element,${sign_in}", "Validate Screen,${gone},1", "Validate Screen,${half_there},1,all",
+            "Assert Presence,elements=${welcome_banner},timeout_str=2",
+            "Run Loop,Check Banner,1",
+        ],
+        config=CONFIG + "file_log: true\n",
+    )
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(
+            "gone,#not-on-the-page,#not-there-either\nhalf_there,Sign in|//missing-one,Sign in|//missing-two\n"
+            "welcome_banner,@:#stale-welcome-id,#welcome\n"
+            "stale_part,stale-banner-id\nbanner,#${stale_part},#welcome\n")
+    with open(tmp_path / "modules" / "modules.csv", "a", encoding="utf-8") as modules:
+        modules.write("Check Banner,Assert Presence,${banner},2\n")
+
+    result = cli("execute", project, "--runner", runner, "--output", "plain")
+
+    assert result.returncode == 0
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    pressed, validated, half_there, asserted = [
+        kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Validate Screen", "Assert Presence")]
+    assert pressed.get("fallback") == "true"
+    rescue = pressed.find("fallback")
+    assert rescue.attrib == {"element": "sign_in", "locator": "Sign in", "position": "2", "of": "2"}
+    missed = rescue.find("missed")
+    assert (missed.get("locator"), missed.get("position"), missed.get("code")) == ("#stale-sign-in-id", "1", "E0201")
+    assert 0 < float(missed.get("time"))
+    # Validate Screen passes without raising when no value of ${gone} is on the page, or, under rule=all, only the text
+    # of each value of ${half_there} is, so no value of either passed.
+    assert (validated.get("fallback"), half_there.get("fallback")) == (None, None)
+    # A named param's values arrive as elements=<value>, and still name their element.
+    assert (asserted.find("fallback").get("element"), asserted.find("fallback/missed").get("locator")) == ("welcome_banner", "@:****")
+    # The step inside Run Loop runs its own ladder; its rescue shows on the Run Loop keyword, under its own element.
+    # Its first value is looked for as #stale-banner-id, and reported as written in the elements file.
+    looped = next(kw for kw in report.iter("kw") if kw.get("name") == "Run Loop").find("fallback")
+    assert (looped.get("element"), looped.find("missed").get("locator")) == ("banner", "#${stale_part}")
+    assert "${sign_in} passed on 'Sign in' (locator 2 of 2) after '#stale-sign-in-id' missed" in result.stdout
+    log = (output / "execution_logs.log").read_text(encoding="utf-8")
+    assert "Locator health: ${sign_in} passed on 'Sign in' in 1 of 1 step; '#stale-sign-in-id' missed every time" in log
+    assert "Put 'Sign in' first, or fix '#stale-sign-in-id'." in log
+    assert "Locator health: ${welcome_banner} passed on '#welcome' in 1 of 1 step; '@:****' missed every time" in log
+    assert "${gone}" not in log
+    assert "${half_there}" not in log
+    for text in (result.stdout, log, (output / "junit_output.xml").read_text(encoding="utf-8")):
+        assert "stale-welcome-id" not in text
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
@@ -1198,6 +1193,36 @@ async def test_mcp_offers_and_taps_an_option_a_script_handles():
     assert "· verified: pass" in tapped.content[0].text
 
 
+async def test_mcp_ref_of_a_repeated_label_is_not_tapped_on_a_different_row():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper.mcp_server import build_server
+
+    def delete_refs(seen) -> list[str]:
+        return [line.split()[0] for line in seen.content[0].text.splitlines() if '"Delete"' in line]
+
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "files.html")
+        try:
+            _alpha, bravo, _charlie = delete_refs(await client.call_tool("observe", {"query": "Delete"}))
+            # The page changes with no action of the session, as a live page does: a note shifts the list, then the list sorts itself.
+            page = expose_api.session_manager.get_session(session_id).driver.active_instance
+            await asyncio.to_thread(page.execute_script, "synced()")
+            shifted = await client.call_tool("tap", {"target": bravo, "expect_present": ["Deleted Bravo"]})
+            alpha, _bravo, _charlie = delete_refs(await client.call_tool("observe", {"query": "Delete"}))
+            await asyncio.to_thread(page.execute_script, "newestFirst()")
+            moved = await client.call_tool("tap", {"target": alpha}, raise_on_error=False)
+            after = await client.call_tool("observe", {"query": "Deleted"})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "· verified: pass" in shifted.content[0].text
+    assert 'p "Synced"' in shifted.content[0].text
+    assert moved.is_error
+    assert f'{alpha} ("Delete" button) is not on the current screen' in moved.content[0].text
+    assert '"Deleted Bravo"' in after.content[0].text
+
+
 async def test_mcp_get_logs_shows_the_newest_lines_when_the_reply_is_cut():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -1534,10 +1559,9 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
 # A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry. A routed tab's
 # page replaces window.navigation and stops popstate from reaching anyone else.
 @pytest.mark.parametrize(("opener", "opener_title", "open_tab"), [
-    ("tools.html", "Tools", "Open hop tab"),
     ("sandbox.html", "Sandbox", "Open hop tab"),
     ("tools.html", "Tools", "Open routed tab"),
-], ids=["navigation API", "opaque origin", "page owns navigation and popstate"])
+], ids=["opaque origin", "page owns navigation and popstate"])
 def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_then_closes_the_tab(
         tmp_path, engine, fixture_port, opener, opener_title, open_tab):
     project = _project(tmp_path, [

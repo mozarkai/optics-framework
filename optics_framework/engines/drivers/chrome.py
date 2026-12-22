@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from optics_framework.common import poll_wait, utils
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.models import invalid_fields
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -33,10 +34,12 @@ from optics_framework.engines.drivers.chrome_bridge.connect import (
     check_origin_allowed,
     connect_browser,
     connect_error,
+    refuse_paused,
     wire_code,
 )
 from optics_framework.engines.drivers.chrome_bridge.install import describe
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
+from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.chrome_network import NEEDS_CAPTURE, NETWORK_BUFFERS, ChromeNetwork
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
 from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
@@ -47,6 +50,7 @@ _POLL_INTERVAL_S = 0.2
 _MATCHES = 50
 
 _TABS_CLOSE = "tabs.close"
+_BRIDGE_INFO = "bridge.info"
 _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
@@ -191,24 +195,29 @@ def _tab_ref(value: Any) -> int | None:
 
 
 def _network_action(method):
-    """An action that may send requests: with capture on, a wait after it counts only the requests that start from it
-    on, on the tab the run is on once it is done. A nested action does not arm the tab again."""
+    """An action that may send requests or open a window: with capture on, a wait after it counts only the requests that
+    start from it on, on the tab the run is on once it is done; in background mode, a window it opens gives the front
+    back. A nested action does neither again."""
 
     @wraps(method)
     def marked(self: Chrome, *args: Any, **kwargs: Any) -> Any:
-        network = self._network
-        if network is None or self._network_action_active:
+        if self._network_action_active:
             return method(self, *args, **kwargs)
+        network = self._network
         self._network_action_active = True
         try:
-            self._arm_network()
+            if network is not None:
+                self._arm_network()
             result = method(self, *args, **kwargs)
-            if self._tab_id != network.tab:
+            if network is not None and self._tab_id != network.tab:
                 # The action moved the run to another tab, whose requests count from here on.
                 self._arm_network()
             return result
         finally:
             self._network_action_active = False
+            if self.capabilities.background:
+                # The window can come to the front after the call returns, before a notice of its tab reaches the driver.
+                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
 
     return marked
 
@@ -236,8 +245,11 @@ class Chrome(DriverInterface):
                 Code.E0501,
                 message=f"Invalid chrome capabilities: {invalid_fields(exc, raw_caps, 'capabilities')}",
             ) from exc
+        if self.capabilities.background and sys.platform != "darwin":
+            raise OpticsError(Code.E0501, message="background: true keeps the browser behind on macOS only")
         self._client = BridgeClient(auto_start=True)
         self._instance_id: str | None = None
+        self._browser_pid: int | None = None
         self._browser_name = ""
         self._connect_failure: OpticsError | None = None
         self._launched = False
@@ -266,6 +278,11 @@ class Chrome(DriverInterface):
     def uses_host_clipboard(self) -> bool:
         return True
 
+    def session_notes(self) -> list[str]:
+        if not self.capabilities.background or self._instance_id is None:
+            return []
+        return [mac_front.background_note(self._browser_pid is not None, "Optics does not bring its window to the front")]
+
     def _capture_event(self, event_name: str | None) -> None:
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
@@ -276,6 +293,8 @@ class Chrome(DriverInterface):
             payload.setdefault("allowedOrigins", self.capabilities.allowed_origins)
         if self._tab_id is not None:
             payload.setdefault("tabId", self._tab_id)
+        if self.capabilities.background:
+            payload.setdefault("background", True)
         tab = self._tabs.get(payload.get("tabId"))
         if tab is not None and tab.lock_id:
             payload.setdefault("lockId", tab.lock_id)
@@ -321,8 +340,10 @@ class Chrome(DriverInterface):
         return (self.NAME, str(self._instance_id))
 
     def _connect(self, *, launch: bool) -> None:
+        front = mac_front.front_pid() if self.capabilities.background else None
         try:
             conn = connect_browser(self._client, self.capabilities, launch=launch)
+            self._opened(conn, front)
         except OpticsError as exc:
             self._connect_failure = exc
             raise
@@ -333,6 +354,32 @@ class Chrome(DriverInterface):
         self._instance_id = str(conn["instanceId"])
         self._browser_name = str(conn.get("browserName") or conn.get("browser") or "Chromium")
         internal_logger.info("[Chrome] Connected to %s", describe(conn))
+        if self.capabilities.background:
+            try:
+                self._keep_behind()
+            except OpticsError:
+                self._instance_id = None
+                raise
+
+    def _opened(self, conn: dict[str, Any], front: int | None) -> None:
+        """Give the front back if opening the browser took it, then refuse a profile whose control is paused."""
+        if self.capabilities.background:
+            pid = conn.get("browserPid")
+            self._browser_pid = pid if isinstance(pid, int) and pid > 0 else None
+            if conn.get("opened") and front != self._browser_pid:
+                mac_front.give_front_back(self._browser_pid, mac_front.START_WATCH_S, front, owner=self)
+        refuse_paused(conn)
+
+    def _keep_behind(self) -> None:
+        """Refuse an extension too old to keep the browser behind."""
+        if not self._rpc(_BRIDGE_INFO, {}).get("background"):
+            raise OpticsError(
+                Code.E0501,
+                message="The Optics extension in the browser is older than this Optics and cannot keep the browser behind.",
+                hint='Run "optics chrome setup", then reload the Optics extension.',
+            )
+        for note in self.session_notes():
+            execution_logger.info(note)
 
     def _open_session(self) -> None:
         """Connect for a launch: after a kept failure, only to a profile that has connected since, without a new launch."""
@@ -465,6 +512,9 @@ class Chrome(DriverInterface):
             if not _tab_gone(exc, tab_id):
                 raise
             self._forget_tab(tab_id)
+        finally:
+            if self.capabilities.background:
+                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
 
     def _record_notices(self, result: Any) -> None:
         if not isinstance(result, dict):
@@ -541,7 +591,7 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def _on_tabs(self, method: str, params: dict[str, Any]) -> None:
-        for tab_id in list(self._tabs):  # NOSONAR: _forget_tab mutates _tabs
+        for tab_id in list(self._tabs):  # NOSONAR - _forget_tab mutates _tabs
             try:
                 self._rpc(method, {"tabId": tab_id, **params})
             except OpticsError as exc:
@@ -586,7 +636,7 @@ class Chrome(DriverInterface):
         held = self._held.pop(key, None)
         pending = self._pending_releases.pop(key, None)
         if held is not None:
-            self._release_tabs(key, held["undo"], list(self._tabs))  # NOSONAR: _forget_tab mutates _tabs
+            self._release_tabs(key, held["undo"], list(self._tabs))  # NOSONAR - _forget_tab mutates _tabs
         elif pending is not None:
             undo, tabs = pending
             self._release_tabs(key, undo, [tab_id for tab_id in tabs if tab_id in self._tabs])
@@ -651,14 +701,14 @@ class Chrome(DriverInterface):
 
     def get_app_version(self) -> str:
         self.connect()
-        info = self._rpc("bridge.info", {})
+        info = self._rpc(_BRIDGE_INFO, {})
         return f"{self._browser_name} (Optics Chrome Bridge {info['version']})"
 
     def get_driver_session_id(self) -> str | None:
         return f"chrome:{self._instance_id}:{self._tab_id}" if self._instance_id else None
 
     def get_window_size(self) -> dict[str, int]:
-        viewport = self._page_rpc("bridge.info", {"viewport": True}).get("viewport") or {}
+        viewport = self._page_rpc(_BRIDGE_INFO, {"viewport": True}).get("viewport") or {}
         if not (viewport.get("width") and viewport.get("height")):
             raise OpticsError(Code.E0401, message="Chrome did not report the size of the tab's viewport.")
         return {"width": int(viewport["width"]), "height": int(viewport["height"])}
@@ -731,6 +781,7 @@ class Chrome(DriverInterface):
             self._pending_releases.clear()
             if self._network is not None:
                 self._network.forget()
+            mac_front.stop_giving_back(self)
 
     def _resolve_target(self, element: Any) -> ChromeElement:
         """The element to act on; one found on a tab the run has left is refused, since its locator may name another element there."""

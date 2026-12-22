@@ -31,6 +31,9 @@ def check_root_body_check_distinguishes_json_null_from_an_omitted_body(sdk):
     assert captured["body"] is None
     assert "reason" not in captured
 
+    sdk.execute_script("fetch('/api/null')")
+    assert sdk.wait_for_response("/api/null", path="$", condition="$ == null")["body"] is None
+
     sdk.execute_script("fetch('/api/compressed')")
     with pytest.raises(OpticsError, match="too large") as caught:
         sdk.wait_for_response("/api/compressed", path="$")

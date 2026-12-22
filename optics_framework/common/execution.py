@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import AsyncIterable, Optional, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
 from optics_framework.common.runner.event_stream import (
@@ -226,6 +227,7 @@ async def run_keyword_method(
         except Exception as e:
             if isinstance(e, OpticsError):
                 raise
+            raise_if_session_dead(e)
             raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
         if heal_info:
             return {

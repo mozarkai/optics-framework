@@ -112,11 +112,12 @@ class Phone:
     On a web page that ``scrolls``, a ``web`` node's ``at`` is on the page, and finding it brings it to the middle of the
     100-high screen, as a phone's browser does, unless the view is held."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False, platform="android"):
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
-        self.holds, self.drags = [], []
+        self.holds, self.drags, self.scripts = [], [], []
+        self.alert, self.answered, self.platform = None, [], platform
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -169,6 +170,11 @@ class Phone:
     def page_source(self):
         self.source_reads += 1
         nodes = [node for node in [*self.app, *(n for layer in self.layers for n in layer.nodes)] if not node.ocr]
+        if self.platform == "ios":
+            return '<AppiumAUT><XCUIElementTypeApplication name="App">' + "".join(
+                f'<XCUIElementTypeStaticText label={_attr(n.text)} name={_attr(n.resource_id or n.text)} '
+                f'x="{n.at[0] - 5}" y="{n.at[1] - 5}" width="10" height="10"/>' for n in nodes
+            ) + "</XCUIElementTypeApplication></AppiumAUT>"
         return "<hierarchy>" + "".join(
             f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
             f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes
@@ -235,6 +241,10 @@ class PhoneDriver(DriverInterface):
             raise RuntimeError("stale element")
         return element.value or element.text
 
+    def execute_script(self, script, *args, event_name=None):
+        self._name(event_name)
+        self.phone.scripts.append((script, list(args)))
+
     def get_clipboard_text(self):
         return self.phone.clipboard
 
@@ -248,11 +258,31 @@ class PhoneDriver(DriverInterface):
     def get_window_size(self):
         return {"width": 100, "height": 100}
 
+    def device_platform(self):
+        return self.phone.platform
+
+    def supports(self, capability):
+        if capability in ("read_alert", "answer_alert"):
+            return self.phone.platform == "ios"
+        return super().supports(capability)
+
     def popup_screen(self, source):
         return AppiumScreen(source)
 
     def read_alert(self):
-        return None
+        if self.phone.platform != "ios":
+            self._unsupported("read_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        return self.phone.alert
+
+    def answer_alert(self, button):
+        if self.phone.platform != "ios":
+            self._unsupported("answer_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        self.phone.answered.append(button)
+        self.phone.alert = None
 
 
 PhoneDriver.__abstractmethods__ = frozenset()

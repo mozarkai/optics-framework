@@ -5,6 +5,7 @@ import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Optional
@@ -13,6 +14,13 @@ from optics_framework.common.error import Code, OpticsError, PartlyActed, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
+
+
+@dataclass(frozen=True)
+class AlertButton:
+    """A button on a system alert outside the app's page source, pressed through ``DriverInterface.answer_alert``."""
+
+    label: str
 
 
 
@@ -297,6 +305,10 @@ class DriverInterface(ABC):
     def supports(self, capability: str) -> bool:
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
         return not _only_refuses(getattr(type(self), capability))
+
+    def session_notes(self) -> list[str]:
+        """What the driver learned at the start of the session that its user must know, one sentence each."""
+        return []
 
     def _unsupported(self, capability: str) -> NoReturn:
         raise OpticsError(

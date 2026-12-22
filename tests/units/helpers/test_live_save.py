@@ -19,9 +19,12 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
+        self._typed_secrets = set()
         self._stored_names = set()
         self._unsaved_stores = {}
         self.session = session
+        # The keywords these tests record, which take no params here.
+        self.keyword_map = {"launch_app": lambda: None, "scroll": lambda: None}
 
 
 @pytest.fixture

@@ -15,8 +15,9 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
-    one_capture_per_source, read_again,
+    including_alerts, one_capture_per_source, read_again,
 )
+from optics_framework.common.driver_interface import AlertButton, nth_press
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, trajectory, utils
@@ -185,12 +186,9 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
     available_texts = [
         el.get("text") for el in interactive if isinstance(el, dict) and el.get("text")
     ]
-    raise OpticsError(
-        Code.E0201,
-        message=(
-            f"Option '{option}' not found in dropdown '{dropdown_element}'. "
-            f"Available options: {available_texts}"
-        ),
+    raise ElementNotFound(
+        option,
+        hint=f"Available options in '{dropdown_element}': {available_texts}",
     )
 
 
@@ -315,7 +313,7 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source, self.text_detection, self.image_detection, driver=self.driver
         )
         session_config = builder.session_config
         self._event_sdk = builder.event_sdk
@@ -402,7 +400,7 @@ class ActionKeyword:
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         started = time.time()
-        with changing_screen():
+        with changing_screen(), keyword_outcome.apart(), including_alerts(False):
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
@@ -411,6 +409,8 @@ class ActionKeyword:
         stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
+        if result.ok:
+            keyword_outcome.clear_found(healed=True)
         self._log_heal_outcome(result, func_name, element, intent_args, value)
         return result.ok
 
@@ -810,22 +810,36 @@ class ActionKeyword:
     def _popup_run_module(self, name: str) -> None:
         if self._module_runner is None:
             raise OpticsError(Code.E0601, message=f"Module '{name}' cannot run: these keywords were not built with build_keywords.")
-        self._module_runner(name)
+        with including_alerts(False):
+            self._module_runner(name)
+
+    def _answer_alert(self, label: str, count: int = 1, event_name: Optional[str] = None) -> None:
+        """Press ``label`` on the open system alert through the routed driver."""
+        internal_logger.info(f"Pressing '{label}' on the system alert")
+        for done in range(count):
+            with nth_press(done, count):
+                self.driver.answer_alert(label)
+        if event_name and self._event_sdk is not None:
+            self._event_sdk.capture_event(event_name)
 
     def _popup_tap(self, target: str) -> bool:
         """Tap ``target`` through the locate ladder and the driver. Not through press_element, which would ask the guard again."""
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label)
+            elif isinstance(located, tuple):
                 self.driver.press_coordinates(*located)
             else:
                 self.driver.press_element(located, 1)
 
-        try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
-        except OpticsError as e:
-            internal_logger.debug(f"Popup target '{target}' not found: {e}")
+        # The popup's target is not the step's element, so its lookups and errors belong to no step.
+        with keyword_outcome.apart(), including_alerts():
+            try:
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
+            except OpticsError as e:
+                internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
 
     def _popup_while_waiting(self) -> Callable[[], None]:
@@ -886,7 +900,9 @@ class ActionKeyword:
         count, dx, dy = _repeat(repeat), _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
 
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label, count, event_name=event_name)
+            elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
                 self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
@@ -894,10 +910,11 @@ class ActionKeyword:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
 
-        self._locate_and_act(
-            element, "press_element", act, (repeat, offset_x, offset_y),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
-        )
+        with including_alerts():
+            self._locate_and_act(
+                element, "press_element", act, (repeat, offset_x, offset_y),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            )
 
     def long_press_element(
         self, element: str, duration: str = "1", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -1066,6 +1083,7 @@ class ActionKeyword:
         except Exception as e:
             if fallback.advances(e) and fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
         if result:
@@ -1836,7 +1854,8 @@ class ActionKeyword:
             return script, args
 
         try:
-            parsed = json.loads(script_or_json)
+            # The runner and the SDK replace ${name} in this param before the keyword gets it, so a key may hold a secret.
+            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403, show_key=False)
             if not isinstance(parsed, dict):
                 return script, args
 
