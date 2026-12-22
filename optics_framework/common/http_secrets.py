@@ -15,7 +15,7 @@ AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
 _WORD_SEPARATOR = re.compile(r"[ ._-]")
 # These name only a credential, so what they hold is one even as plain words ("secret_sauce", a passphrase); "key" or
 # "token" may also name a thing ("key": "environment").
-_CREDENTIAL_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "secret", "credential"})
+_CREDENTIAL_WORDS = frozenset({"pass", "password", "passwd", "passcode", "passphrase", "pwd", "secret", "credential"})
 
 
 def _plain_words(text: str) -> bool:

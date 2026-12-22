@@ -39,7 +39,9 @@ BEACON_PASSWORD = "the-beacon-password-9"
 # Sent in a form body, so it is only learned from the decoded field.
 FORM_PASSWORD = "the-form-pass+word-5"
 ENCODED_FORM_PASSWORD = quote_plus(FORM_PASSWORD)
-# Only words, as a passphrase is: a credential all the same under a key that names only one.
+# Only words: a credential all the same under a key that names only one, or a list of them.
+WORDS_PASSWORD = "secret_sauce"
+LISTED_WORDS_PASSWORD = "Sunshine-Meadow"
 PASSPHRASE = "correct horse battery staple"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
@@ -65,7 +67,7 @@ SECRETS = (
     PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
     TYPED_TOKEN, TYPED_SCHEME, CLEARED_TOKEN, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
     CLIENT_SECRET, BRACED_PASSWORD, SHORT_BRACED_PASSWORD, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE,
-    REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE, PASSPHRASE,
+    REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE, WORDS_PASSWORD, LISTED_WORDS_PASSWORD, PASSPHRASE,
 )
 
 
@@ -155,7 +157,8 @@ def _project(tmp_path, port: int) -> None:
                 "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}", "Cookie": 'template="$${refresh_token}"'},
                 "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
                          "refresh_token_template": "$${refresh_token}", "new_password": BRACED_PASSWORD.replace("${", "$${"),
-                         "old_password": SHORT_BRACED_PASSWORD.replace("${", "$${"), "passphrase_password": PASSPHRASE},
+                         "old_password": SHORT_BRACED_PASSWORD.replace("${", "$${"), "password": WORDS_PASSWORD,
+                         "used_passwords": [LISTED_WORDS_PASSWORD], "passphrase": PASSPHRASE},
             },
             "expected_result": {
                 "expected_status": 200,
@@ -217,7 +220,8 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
         "/login?template=$%7Bsession_token%7D", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
                                                 "refresh_token_template": "${refresh_token}", "new_password": BRACED_PASSWORD,
-                                                "old_password": SHORT_BRACED_PASSWORD, "passphrase_password": PASSPHRASE})
+                                                "old_password": SHORT_BRACED_PASSWORD, "password": WORDS_PASSWORD,
+                                                "used_passwords": [LISTED_WORDS_PASSWORD], "passphrase": PASSPHRASE})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     assert (replay_path, json.loads(replay_body["previous"])["body"]["renewal"]) == ("/replay", {"value": NESTED})
     assert (template_headers["X-Session-Token"], template_body) == ("Bearer ${session_token}", {"note_token": "${refresh/path}"})
