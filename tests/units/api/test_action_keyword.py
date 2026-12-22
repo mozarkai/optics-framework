@@ -1,10 +1,24 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
+from collections import Counter
+
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.models import ElementData
+from optics_framework.common.runner.step_params import (
+    dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define,
+)
 from optics_framework.common.logging_config import register_secret
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
+
+
+def dry_run_step(method, params, elements=None, may_define=()):
+    """What a dry run of a step reads and checks, driven as the runner drives it."""
+    held = elements if elements is not None else ElementData()
+    project = Counter(may_define)
+    value = dry_run_value(method, list(params), held, project)
+    return dry_run_names(method, value, project - Counter(names_a_step_may_define(method, list(params))))
 
 
 @pytest.fixture
@@ -192,18 +206,39 @@ class TestWaitForResponse:
         action.wait_for_response("/api/x", timeout="10")
         assert phone.waits == [("/api/x", None, None, 10.0)]
 
-    @pytest.mark.parametrize("method", ["stauts=200", "timout=5", "metod=POST", "STAUTS=200"])
-    def test_a_dry_run_refuses_a_misspelt_param_read_as_the_method(self, keywords, method):
-        from optics_framework.common.runner.step_params import check_dry_run_args
+    @pytest.mark.parametrize("method", ["", "   "])
+    def test_a_blank_method_waits_as_a_left_out_one(self, keywords, method):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", method=method, timeout="10")
+        assert phone.waits == [("/api/x", None, None, 10.0)]
 
+    @pytest.mark.parametrize("params", [
+        pytest.param(["/api/x", "stauts=200", "timeout=10"], id="written positionally"),
+        pytest.param(["/api/x", "method=metod=POST"], id="written as a named param"),
+        pytest.param(["/api/x", "status=200", "method=STAUTS=200", "timeout=10"], id="named after other params"),
+    ])
+    def test_a_dry_run_refuses_a_misspelt_param_read_as_the_method(self, keywords, params):
         phone, action = keywords()
         with pytest.raises(OpticsError) as refused:
-            check_dry_run_args(action.wait_for_response, ["/api/x", method, None, None, None, "10"])
+            dry_run_step(action.wait_for_response, params)
         assert (refused.value.code, phone.waits) == (Code.E0403, [])
 
-    def test_a_dry_run_still_accepts_a_method_token(self, keywords):
-        from optics_framework.common.runner.step_params import check_dry_run_args
-
+    @pytest.mark.parametrize("params", [
+        pytest.param(["/api/x", "POST", "timeout=10"], id="written positionally"),
+        pytest.param(["/api/x", "method=POST", "timeout=10"], id="written as a named param"),
+    ])
+    def test_a_dry_run_still_accepts_a_method_token(self, keywords, params):
         phone, action = keywords()
-        check_dry_run_args(action.wait_for_response, ["/api/x", "POST", None, None, None, "10"])
+        dry_run_step(action.wait_for_response, params)
+        assert phone.waits == []
+
+    @pytest.mark.parametrize("params", [
+        pytest.param(["/api/x", "${m}", "timeout=10"], id="a deferred method first"),
+        pytest.param(["/api/x", "timeout=10", "${m}"], id="a deferred method after a named param"),
+    ])
+    def test_a_dry_run_leaves_a_method_only_the_run_knows_to_the_run(self, keywords, params):
+        phone, action = keywords()
+        elements = ElementData()
+        elements.store("m", dry_run_placeholder("m"))
+        dry_run_step(action.wait_for_response, params, elements=elements, may_define=["m"])
         assert phone.waits == []
