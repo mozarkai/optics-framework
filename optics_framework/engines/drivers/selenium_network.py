@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import ctypes
+from http import HTTPStatus
 import re
 import sys
 import threading
@@ -13,9 +14,11 @@ from typing import Any, Optional
 
 import selenium
 
+from selenium.common.exceptions import WebDriverException
+
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, url_matches
 
 # network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
 # their own field (response, initiator, error text), with no request, context or timestamp to match them by.
@@ -32,6 +35,7 @@ _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 _PARKED_LIMIT = 200
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
 _BIDI_POLL_S = 0.005
+_NO_SESSION = "No Selenium session has started"
 
 
 if sys.platform == "win32" and time.get_clock_info("time").resolution > 0.001:
@@ -92,6 +96,66 @@ def _headers(response: dict) -> dict[str, str]:
     return headers
 
 
+def _reason_phrase(status: int) -> str:
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "Unknown"
+
+
+def _bidi_headers(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    return [{"name": name, "value": {"type": "string", "value": value}} for name, value in pairs]
+
+
+def _is_preflight(request: dict[str, Any], req_headers: dict[str, str]) -> bool:
+    return str(request.get("method", "")).upper() == "OPTIONS" and "access-control-request-method" in req_headers
+
+
+def _mock_reply(
+    request: dict[str, Any], mock: dict[str, Any],
+) -> tuple[int, list[tuple[str, str]], dict[str, str] | None, bool]:
+    req_headers = _headers({"headers": request.get("headers") or []})
+    origin = req_headers.get("origin")
+    cors = [("Access-Control-Allow-Origin", origin), ("Access-Control-Allow-Credentials", "true")] if origin else []
+    if _is_preflight(request, req_headers):
+        extra = [
+            ("Access-Control-Allow-Methods", req_headers["access-control-request-method"]),
+            ("Access-Control-Allow-Headers", req_headers.get("access-control-request-headers", "")),
+            ("Access-Control-Max-Age", "0"),
+        ]
+        return 204, [*cors, *extra], None, True
+    return mock["status"], [("Content-Type", mock["content_type"]), *cors], {"type": "base64", "value": mock["body_b64"]}, False
+
+
+def _decode_remote_value(value: Any) -> Any:
+    if not isinstance(value, dict) or not isinstance(value.get("type"), str):
+        return value
+    kind, inner = value.get("type"), value.get("value")
+    if kind in ("null", "undefined"):
+        return None
+    if kind in ("boolean", "number", "string") and "value" in value:
+        return inner
+    if kind == "array" and isinstance(inner, list):
+        return [_decode_remote_value(item) for item in inner]
+    if kind == "object" and isinstance(inner, list):
+        return {str(k): _decode_remote_value(v) for k, v in inner}
+    return value
+
+
+def bidi_execute(driver: Any, script: str) -> Any:
+    """Run ``script`` via WebDriver BiDi so ChromeDriver does not block network intercepts."""
+    fn = f"() => (function() {{\n{script}\n}})()"
+    if (run := getattr(driver.script, "execute", None)) is not None:
+        return _decode_remote_value(run(fn))
+    reply = driver.script.call_function(
+        function_declaration=fn, await_promise=True, target={"context": driver.current_window_handle},
+    )
+    if isinstance(reply, dict) and reply.get("type") == "exception":
+        details = reply.get("exceptionDetails") or {}
+        raise WebDriverException(details.get("text") or str(details))
+    return _decode_remote_value(reply.get("result") if isinstance(reply, dict) else reply)
+
+
 class BidiNetworkSource:
     """Reports a Selenium session's fetch and XHR responses to a NetworkCapture over WebDriver BiDi.
 
@@ -114,11 +178,14 @@ class BidiNetworkSource:
         # Each request's start; one made before the latest action has a start that no wait can claim.
         self._started: dict[tuple[Any, int], RequestStart] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
+        self._mocks: dict[str, dict[str, Any]] = {}
+        self._intercept_id: Optional[str] = None
+        self._mocked_bodies: dict[str, bytes] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
         self._clock_offset_ms: Optional[float] = None
         self._clock_error_ms = 0.0
         self._action_ms = float("-inf")
-        self.unavailable: Optional[str] = "No Selenium session has started"
+        self.unavailable: Optional[str] = _NO_SESSION
 
     def attach(self, driver: Any, refuse_endpoint: Callable[[str], Any] = lambda _url: None) -> None:
         """Capture the responses of ``driver``'s session, or record why its WebDriver server cannot report them.
@@ -162,6 +229,9 @@ class BidiNetworkSource:
         """Stop capturing and drop every response kept for the session."""
         loop, thread = self._loop, self._thread
         self._loop = self._thread = self._network = self._contexts = self._collector = None
+        self._intercept_id = None
+        self._mocks = {}
+        self._mocked_bodies.clear()
         self.unavailable = "The Selenium session has ended"
         if loop is None or thread is None:
             return
@@ -192,11 +262,56 @@ class BidiNetworkSource:
 
     def wait(self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         """Claim the first matching response in window ``scope`` whose request started after the last action."""
-        loop = self._loop
-        if self.unavailable is not None or loop is None:
-            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+        loop = self._require_ready()
         self._run(self.capture.open_scope, scope)
         return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
+
+    def has_mocks(self) -> bool:
+        """Whether any response mocks are currently active on the session."""
+        return bool(self._mocks)
+
+    def set_mock(self, url: str, status: int, body: str, content_type: str) -> None:
+        """Register ``url`` to be answered with the given response over WebDriver BiDi."""
+        self._require_ready()
+        network = self._network
+        if network is None:
+            raise OpticsError(Code.E0105, message=self.unavailable or _NO_SESSION)
+        if self._intercept_id is None:
+            created = network.add_intercept(phases=["beforeRequestSent"])
+            self._intercept_id = created.get("intercept") if isinstance(created, dict) else getattr(created, "intercept", None)
+        body_bytes = body.encode("utf-8")
+        entry = {
+            "status": status,
+            "content_type": content_type,
+            "body_bytes": body_bytes,
+            "body_b64": base64.b64encode(body_bytes).decode("ascii"),
+        }
+        self._run(self._store_mock, url, entry)
+
+    def clear_mocks(self) -> None:
+        """Remove all BiDi mocks and their intercept so subsequent requests hit the server."""
+        self._require_ready()
+        network = self._network
+        self._run(self._drop_mocks)
+        if self._intercept_id is not None and network is not None:
+            try:
+                network.remove_intercept(self._intercept_id)
+            except Exception as e:
+                raise OpticsError(Code.E0401, message=f"Could not clear Selenium network mocks: {e}", cause=e) from e
+            self._intercept_id = None
+
+    def _require_ready(self) -> asyncio.AbstractEventLoop:
+        loop = self._loop
+        if self.unavailable is not None or loop is None:
+            raise OpticsError(Code.E0105, message=self.unavailable or _NO_SESSION)
+        return loop
+
+    def _store_mock(self, url: str, entry: dict[str, Any]) -> None:
+        self._mocks = {url: entry, **{mocked: kept for mocked, kept in self._mocks.items() if mocked != url}}
+
+    def _drop_mocks(self) -> None:
+        self._mocks.clear()
+        self._mocked_bodies.clear()
 
     def _read_clock(self, driver: Any) -> None:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
@@ -293,22 +408,71 @@ class BidiNetworkSource:
 
     def _request_sent(self, event: Any) -> None:
         scope = self._captured_scope(event)
-        if scope is None:
+        if scope is not None:
+            self.capture.open_scope(scope)
+            if self._made_before_the_action(event):
+                # Kept as if its events had come before the action, so that whether a timeout
+                # reports it does not depend on when they came.
+                start = self.capture.request_started_before_action(scope)
+            else:
+                start = self.capture.request_started(scope)
+            if (completed := self._parked.pop(self._key(event), None)) is not None:
+                self._complete(start, completed)
+            else:
+                self._started[self._key(event)] = start
+        if _field(event, "is_blocked"):
+            self._handle_blocked(event)
+
+    def _handle_blocked(self, event: Any) -> None:
+        request = _field(event, "request") or {}
+        request_id = request.get("request")
+        network = self._network
+        if not isinstance(request_id, str) or network is None:
             return
-        self.capture.open_scope(scope)
-        if self._made_before_the_action(event):
-            # Kept as if its events had come before the action, so that whether a timeout
-            # reports it does not depend on when they came.
-            start = self.capture.request_started_before_action(scope)
-        else:
-            start = self.capture.request_started(scope)
-        if (completed := self._parked.pop(self._key(event), None)) is not None:
-            self._complete(start, completed)
-        else:
-            self._started[self._key(event)] = start
+        loop = asyncio.get_running_loop()
+        req_url = str(request.get("url", ""))
+        mock = next((entry for pattern, entry in self._mocks.items() if url_matches(pattern, req_url)), None)
+        if mock is not None:
+            req_headers = _headers({"headers": request.get("headers") or []})
+            if _is_preflight(request, req_headers) or _is_fetch_or_xhr(request):
+                status_code, pairs, body_payload, is_preflight = _mock_reply(request, mock)
+                if not is_preflight:
+                    self._mocked_bodies[request_id] = mock["body_bytes"]
+                loop.run_in_executor(None, self._provide_response, network, request_id, status_code, pairs, body_payload)
+                return
+        loop.run_in_executor(None, self._continue_request, network, request_id)
+
+    def _provide_response(
+        self, network: Any, request_id: str, status_code: int, headers: list[tuple[str, str]], body: dict[str, str] | None,
+    ) -> None:
+        if self._network is not network:
+            return
+        kwargs: dict[str, Any] = {
+            "request": request_id,
+            "status_code": status_code,
+            "reason_phrase": _reason_phrase(status_code),
+            "headers": _bidi_headers(headers),
+        }
+        if body is not None:
+            kwargs["body"] = body
+        try:
+            network.provide_response(**kwargs)
+        except Exception as e:
+            internal_logger.debug("[Selenium] Mock response failed for %s: %s", request_id, e)
+
+    def _continue_request(self, network: Any, request_id: str) -> None:
+        if self._network is not network:
+            return
+        try:
+            network.continue_request(request=request_id)
+        except Exception as e:
+            internal_logger.debug("[Selenium] Continuing blocked request failed for %s: %s", request_id, e)
 
     def _request_failed(self, event: Any) -> None:
         self._started.pop(self._key(event), None)
+        request_id = (_field(event, "request") or {}).get("request")
+        if isinstance(request_id, str):
+            self._mocked_bodies.pop(request_id, None)
 
     def _response_completed(self, event: Any) -> None:
         key = self._key(event)
@@ -329,16 +493,22 @@ class BidiNetworkSource:
         asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))
 
     def _drop_response(self, event: Any) -> None:
+        request_id = (_field(event, "request") or {}).get("request")
+        if isinstance(request_id, str):
+            self._mocked_bodies.pop(request_id, None)
         if (_field(event, "response") or {}).get("status") not in _REDIRECT_STATUSES:
             self._drop_body(self._key(event)[0])
 
     async def _finish(self, start: RequestStart, request: dict, response: dict, redirected: bool) -> None:
         request_id = request.get("request")
+        mocked_body = None if redirected or not isinstance(request_id, str) else self._mocked_bodies.pop(request_id, None)
         read = False
 
         async def read_body() -> Optional[bytes]:
             nonlocal read
             read = True
+            if mocked_body is not None:
+                return mocked_body
             return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
 
         async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
@@ -350,7 +520,7 @@ class BidiNetworkSource:
         try:
             await self.capture.request_finished(start, describe)
         finally:
-            if not read and not redirected:
+            if not read and not redirected and mocked_body is None:
                 self._drop_body(request_id)
 
     def _body(self, request_id: Any) -> Optional[bytes]:

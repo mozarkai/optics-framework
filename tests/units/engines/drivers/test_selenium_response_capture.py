@@ -31,18 +31,43 @@ def _capturing_selenium(monkeypatch):
 
 
 class _Network:
-    """The BiDi network module of a session: its handlers, and the bodies the source read or let go."""
+    """The BiDi network module of a session: its handlers, intercepts, mocks, and bodies."""
 
     def __init__(self):
+        import threading
+
         self.handlers = {}
         self.read = []
         self.dropped = []
+        self.intercepts = []
+        self.removed_intercepts = []
+        self.provided = []
+        self.continued = []
+        self.intercept_calls = 0
+        self.answered = threading.Event()
 
     def add_data_collector(self, data_types, max_encoded_data_size):
         return {"collector": "collector-1"}
 
     def add_event_handler(self, event, callback):
         self.handlers[event] = callback
+
+    def add_intercept(self, phases=None, contexts=None, url_patterns=None):
+        self.intercept_calls += 1
+        intercept_id = f"intercept-{self.intercept_calls}"
+        self.intercepts.append(intercept_id)
+        return {"intercept": intercept_id}
+
+    def remove_intercept(self, intercept):
+        self.removed_intercepts.append(intercept)
+
+    def provide_response(self, **kwargs):
+        self.provided.append(kwargs)
+        self.answered.set()
+
+    def continue_request(self, **kwargs):
+        self.continued.append(kwargs)
+        self.answered.set()
 
     def get_data(self, data_type, collector, request, disown):
         self.read.append(request)
@@ -347,3 +372,181 @@ def test_an_action_that_can_send_a_request_makes_earlier_requests_stale(monkeypa
     finally:
         driver.terminate()
     assert caught.value.code == Code.E0401
+
+
+def _start_capturing_selenium(monkeypatch, browser_name="chrome"):
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+
+    authenticators = []
+
+    class _Browser:
+        current_window_handle = "window"
+        capabilities = {"browserName": browser_name, "webSocketUrl": "ws://127.0.0.1:9515/s1"}
+
+        def __init__(self):
+            self.session_id = "s1"
+            self.window_handles = ["window", "tab2"]
+            self.network = _Network()
+            self.browsing_context = _Contexts()
+            self.removed = []
+            self.switch_to = SimpleNamespace(window=self._switch)
+
+        def _switch(self, handle):
+            self.current_window_handle = handle
+
+        def execute_script(self, script):
+            return time.time() * 1000
+
+        def add_virtual_authenticator(self, options):
+            self._authenticator_id = f"auth-{self.current_window_handle}"
+            authenticators.append((self.current_window_handle, options.to_dict()))
+
+        def remove_virtual_authenticator(self):
+            self.removed.append((self.current_window_handle, getattr(self, "_authenticator_id", None)))
+
+        def quit(self):
+            pass
+
+    browser = _Browser()
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: browser)
+    caps = {"browserName": browser_name, "capture_responses": True}
+    driver = SeleniumDriver({"capabilities": caps}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.start_session()
+    return driver, browser, authenticators
+
+
+def test_bidi_mock_answers_newest_matching_fetch_handles_preflight_and_waits_from_local_body(monkeypatch):
+    driver, browser, _ = _start_capturing_selenium(monkeypatch)
+    handlers = browser.network.handlers
+    try:
+        driver.mock_response("**/api/*", 200, "late", "text/plain")
+        driver.mock_response("/api/orders", 503, '{"error": "down"}', "application/json")
+        driver.mock_response("/api/orders", 503, '{"error": "newest"}', "application/json")
+        assert browser.network.intercepts == ["intercept-1"]
+
+        driver._network.action_started()
+        browser.network.answered.clear()
+        handlers["before_request_sent"]({**_sent("r-match"), "isBlocked": True})
+        assert browser.network.answered.wait(timeout=2)
+        reply = browser.network.provided[-1]
+        assert reply["status_code"] == 503
+        assert reply["reason_phrase"] == "Service Unavailable"
+        assert base64.b64decode(reply["body"]["value"]) == b'{"error": "newest"}'
+
+        # Mocked completion uses the recorded local bytes rather than BiDi getData.
+        handlers["response_completed"](_completed("r-match", status=503))
+        waited = driver.wait_for_response("/api/orders", None, None, 1)
+        assert waited["status"] == 503
+        assert waited["body"] == {"error": "newest"}
+        assert "r-match" not in browser.network.read
+
+        # Cross-origin preflight OPTIONS receives 204 CORS approval; non-fetch passes through via continue_request.
+        browser.network.answered.clear()
+        handlers["before_request_sent"]({
+            "context": "window",
+            "redirectCount": 0,
+            "isBlocked": True,
+            "request": {
+                "request": "r-cors",
+                "url": "http://localhost:8080/api/cross",
+                "method": "OPTIONS",
+                "goog:resourceType": "Preflight",
+                "headers": [
+                    {"name": "Origin", "value": {"type": "string", "value": "http://127.0.0.1:8080"}},
+                    {"name": "Access-Control-Request-Method", "value": {"type": "string", "value": "POST"}},
+                    {"name": "Access-Control-Request-Headers", "value": {"type": "string", "value": "content-type"}},
+                ],
+            },
+        })
+        assert browser.network.answered.wait(timeout=2)
+        preflight = browser.network.provided[-1]
+        preflight_headers = {h["name"]: h["value"]["value"] for h in preflight["headers"]}
+        assert preflight["status_code"] == 204
+        assert preflight_headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:8080"
+        assert preflight_headers["Access-Control-Allow-Methods"] == "POST"
+
+        browser.network.answered.clear()
+        handlers["before_request_sent"]({
+            "context": "window",
+            "redirectCount": 0,
+            "isBlocked": True,
+            "request": {"request": "r-doc", "url": "http://shop.test/index.html", "method": "GET", "goog:resourceType": "Document"},
+        })
+        assert browser.network.answered.wait(timeout=2)
+        assert browser.network.continued == [{"request": "r-doc"}]
+
+        driver.clear_mocks()
+        assert browser.network.removed_intercepts == ["intercept-1"]
+    finally:
+        driver.terminate()
+
+
+def test_bidi_execute_decodes_remote_values_from_script_execute():
+    from optics_framework.engines.drivers.selenium_network import bidi_execute
+
+    driver = SimpleNamespace(
+        current_window_handle="w1",
+        script=SimpleNamespace(execute=lambda fn: {"type": "number", "value": 7}),
+    )
+    assert bidi_execute(driver, "return 7") == 7
+
+
+def test_selenium_mock_requires_capture_responses_and_session():
+    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=MagicMock())
+    assert driver.supports("mock_response") is False
+    assert driver.supports("clear_mocks") is False
+    with pytest.raises(OpticsError) as mock_err:
+        driver.mock_response("/api/orders", 200, "{}", "application/json")
+    with pytest.raises(OpticsError) as clear_err:
+        driver.clear_mocks()
+    assert (mock_err.value.code, clear_err.value.code) == (Code.E0105, Code.E0105)
+    assert "capture_responses: true" in str(mock_err.value)
+
+    cap_driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
+    assert cap_driver.supports("mock_response") is True
+    with pytest.raises(OpticsError) as unstarted:
+        cap_driver.mock_response("/api/orders", 200, "{}", "application/json")
+    assert unstarted.value.code == Code.E0102
+
+
+@pytest.mark.parametrize("browser_name", ["chrome", "microsoftedge", "firefox"])
+def test_selenium_virtual_authenticator_adds_ctap2_device_once_per_window_and_cleans_up(monkeypatch, browser_name):
+    driver, browser, authenticators = _start_capturing_selenium(monkeypatch, browser_name=browser_name)
+    assert driver.supports("use_virtual_authenticator") is True
+    expected_opts = {
+        "protocol": "ctap2",
+        "transport": "internal",
+        "hasResidentKey": True,
+        "hasUserVerification": True,
+        "isUserConsenting": True,
+        "isUserVerified": True,
+    }
+    try:
+        driver.use_virtual_authenticator()
+        driver.use_virtual_authenticator()
+        browser.switch_to.window("tab2")
+        driver.use_virtual_authenticator()
+        assert authenticators == [("window", expected_opts), ("tab2", expected_opts)]
+    finally:
+        driver.terminate()
+    assert browser.removed == [("window", "auth-window"), ("tab2", "auth-tab2")]
+
+
+def test_selenium_virtual_authenticator_rejects_unsupported_browsers_and_errors(monkeypatch):
+    from selenium.common.exceptions import WebDriverException
+
+    safari = SeleniumDriver({"capabilities": {"browserName": "safari"}}, event_sdk=MagicMock())
+    assert safari.supports("use_virtual_authenticator") is False
+    with pytest.raises(OpticsError) as err:
+        safari.use_virtual_authenticator()
+    assert err.value.code == Code.E0105
+
+    driver, browser, _ = _start_capturing_selenium(monkeypatch, browser_name="chrome")
+    monkeypatch.setattr(browser, "add_virtual_authenticator", MagicMock(side_effect=WebDriverException("unknown command: webauthn")))
+    try:
+        with pytest.raises(OpticsError) as unsupported:
+            driver.use_virtual_authenticator()
+        assert unsupported.value.code == Code.E0105
+    finally:
+        driver.terminate()

@@ -36,8 +36,10 @@ class TestSeleniumUnsupportedCapabilities:
         assert all(not runs_on(keyword, driver.supports) for keyword in excluded)
 
 
-def _selenium(browser):
-    return lambda monkeypatch: SeleniumDriver({"capabilities": {"browserName": browser}}, event_sdk=MagicMock())
+def _selenium(browser, **capabilities):
+    return lambda monkeypatch: SeleniumDriver(
+        {"capabilities": {"browserName": browser, **capabilities}}, event_sdk=MagicMock()
+    )
 
 
 def _playwright(browser):
@@ -71,12 +73,30 @@ def test_mcp_offers_set_network_only_where_the_driver_can_cut_the_network(monkey
 
 
 @pytest.mark.parametrize(("build", "mocking", "passkey"), [
-    (_selenium("chrome"), False, False),
-    (_playwright("chromium"), True, False),
+    (_selenium("chrome"), False, True),
+    (_selenium("chrome", capture_responses=True), True, True),
+    (_selenium("microsoftedge", capture_responses=True), True, True),
+    (_selenium("firefox", capture_responses=True), True, True),
+    (_selenium("safari", capture_responses=True), True, False),
+    (_playwright("chromium"), True, True),
+    (_playwright("firefox"), True, False),
+    (_playwright("webkit"), True, False),
     (_appium("Android"), False, False),
     (_chrome(), True, True),
     (_tn3270(), False, False),
-], ids=["selenium chrome", "playwright chromium", "appium android", "chrome bridge", "tn3270"])
+], ids=[
+    "selenium chrome",
+    "selenium chrome capture",
+    "selenium edge capture",
+    "selenium firefox capture",
+    "selenium safari capture",
+    "playwright chromium",
+    "playwright firefox",
+    "playwright webkit",
+    "appium android",
+    "chrome bridge",
+    "tn3270",
+])
 def test_mcp_offers_mock_response_and_virtual_authenticator_only_where_supported(monkeypatch, build, mocking, passkey):
     driver = build(monkeypatch)
     assert runs_on(ActionKeyword.mock_response, driver.supports) is mocking

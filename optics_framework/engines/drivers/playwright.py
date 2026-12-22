@@ -45,6 +45,7 @@ from optics_framework.common.session_liveness import raise_if_session_dead, rest
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
+from optics_framework.engines.drivers.cdp_responses import PASSKEY_OPTIONS
 from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.mac_front import DRAW_COVERED, WINDOW_WATCH_S, stop_giving_back
 from optics_framework.engines.drivers.playwright_background import Behind
@@ -269,6 +270,8 @@ class Playwright(DriverInterface):
         self._tracing = False
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
+        self._virtual_auth_enabled = False
+        self._virtual_auth_sessions: WeakKeyDictionary[Page, Any] = WeakKeyDictionary()
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
@@ -590,6 +593,9 @@ class Playwright(DriverInterface):
         self.page = page
         if self._behind:
             self._behind.watch(WINDOW_WATCH_S)
+        if self._virtual_auth_enabled:
+            task = asyncio.create_task(self._attach_virtual_authenticator(page, ignore_errors=True))
+            self._virtual_auth_tasks_track(task)
 
     def _watch(self, page: Page):
         page.on("close", self._on_page_closed)
@@ -685,6 +691,7 @@ class Playwright(DriverInterface):
         return StepObservation("playwright_html", await page.evaluate(self._REPEAT_SOURCE), dict(pending))
 
     async def _on_page_closed(self, page: Page):
+        self._virtual_auth_sessions.pop(page, None)
         if self._repeat_requests is not None:
             for request, frame in tuple(self._repeat_requests.items()):
                 if frame.page is page:
@@ -1455,6 +1462,8 @@ class Playwright(DriverInterface):
             return False
         if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
             return False
+        if capability == "use_virtual_authenticator" and self._setting("browser", "chromium") != "chromium":
+            return False
         return super().supports(capability)
 
     def _has_touch(self) -> bool:
@@ -1768,6 +1777,54 @@ class Playwright(DriverInterface):
             self._mocks = {}
             self.run(self._context.unroute("**/*", self._answer_mock))
 
+    def use_virtual_authenticator(self) -> None:
+        browser = self._setting("browser", "chromium")
+        if browser != "chromium":
+            raise OpticsError(Code.E0105, f"Use Virtual Authenticator is not supported in {browser}; use chromium.")
+        self.run(self._use_virtual_authenticator_async())
+
+    async def _use_virtual_authenticator_async(self) -> None:
+        if self._context is None or self.page is None or self.page.is_closed():
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        attached: list[Page] = []
+        self._virtual_auth_enabled = True
+        try:
+            while pending := [p for p in self._context.pages if not p.is_closed() and p not in self._virtual_auth_sessions]:
+                for page in pending:
+                    await self._attach_virtual_authenticator(page)
+                    attached.append(page)
+        except BaseException:
+            self._virtual_auth_enabled = False
+            await self._rollback_virtual_authenticators(attached)
+            raise
+
+    async def _rollback_virtual_authenticators(self, pages: list[Page]) -> None:
+        for page in pages:
+            cdp = self._virtual_auth_sessions.pop(page, None)
+            if cdp is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await cdp.send("WebAuthn.disable")
+                    await cdp.detach()
+
+    @staticmethod
+    def _virtual_auth_tasks_track(task: asyncio.Task[None]) -> None:
+        task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+
+    async def _attach_virtual_authenticator(self, page: Page, *, ignore_errors: bool = False) -> None:
+        if self._context is None or page.is_closed() or page in self._virtual_auth_sessions:
+            return
+        try:
+            cdp = await self._context.new_cdp_session(page)
+            await cdp.send("WebAuthn.enable")
+            await cdp.send("WebAuthn.addVirtualAuthenticator", {"options": PASSKEY_OPTIONS})
+            self._virtual_auth_sessions[page] = cdp
+        except PlaywrightError as e:
+            if ignore_errors:
+                internal_logger.debug("[Playwright] Could not attach virtual authenticator to new page: %s", plain(e))
+                return
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, f"Use Virtual Authenticator could not enable WebAuthn: {plain(e)}", cause=e) from e
+
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
         # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
@@ -2002,6 +2059,8 @@ class Playwright(DriverInterface):
     def _reset_context_state(self) -> None:
         self._blocked_navigation = None
         self._mocks = {}
+        self._virtual_auth_enabled = False
+        self._virtual_auth_sessions.clear()
         self._downloads.clear()
         self._network.clear()
         self._started.clear()

@@ -2384,6 +2384,19 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
     network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
 
 
+def test_virtual_authenticator_creates_and_uses_passkey_on_chromium(tmp_path, fixture_site):
+    sdk = Optics()
+    config = {
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True, "browser": "chromium"}}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+    }
+    sdk.setup(config=config, execution_output_path_param=str(tmp_path))
+    try:
+        network_checks.check_virtual_authenticator_creates_and_uses_passkey(sdk, f"{fixture_site}/index.html")
+    finally:
+        sdk.quit()
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
