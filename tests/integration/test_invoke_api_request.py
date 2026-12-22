@@ -289,4 +289,5 @@ def test_response_schema_reads_unquoted_json_names_and_values(tmp_path, backend,
     assert run_project(str(tmp_path), use_printer=False) is passes
     if not passes:
         failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase/failure")  # nosec B314
-        assert failure is not None and failure.get("code") == "E0410"
+        assert failure is not None
+        assert failure.get("code") == "E0410"
