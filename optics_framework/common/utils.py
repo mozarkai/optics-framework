@@ -1021,6 +1021,14 @@ def strict_element_match(driver: Any) -> bool:
         return False
 
 
+def strict_xpath_match(driver: Any) -> bool:
+    """Whether XPath locators must match as written (Config.strict_xpath_match, or strict_element_match for every locator)."""
+    try:
+        return strict_element_match(driver) or bool(driver.event_sdk.config_handler.config.strict_xpath_match)
+    except AttributeError:
+        return False
+
+
 def save_interactable_elements(elements, output_dir):
     """Save interactable elements to JSON file, with the session's secrets masked as in every other artefact."""
     if output_dir is None:

@@ -80,7 +80,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str) -> Any:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
-            xpath, _ = self.driver.ui_helper.find_xpath(element, strict=utils.strict_element_match(self.driver))
+            xpath, _ = self.driver.ui_helper.find_xpath(element, strict=utils.strict_xpath_match(self.driver))
             if not xpath:
                 raise ElementNotFound(element)
             try:
@@ -168,7 +168,7 @@ class AppiumPageSource(ElementSourceInterface):
             return bool(self.ui_text_search([utils.without_prefix(element, "text=")], strict=strict))
         if element_type == "XPath" and getattr(self.driver, "ui_helper", None) is not None:
             xpath = utils.without_prefix(element, utils.XPATH_PREFIX)
-            return bool(self.driver.ui_helper.find_xpath(xpath, strict=strict)[0])
+            return bool(self.driver.ui_helper.find_xpath(xpath, strict=utils.strict_xpath_match(self.driver))[0])
         return False
 
     def _validate_rule(self, rule):
