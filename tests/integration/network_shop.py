@@ -50,7 +50,7 @@ class _Shop(BaseHTTPRequestHandler):
             self._send_json(200, {"query": urlsplit(self.path).query})
         elif route in (
             "/api/large", "/api/no-length", "/api/compressed", "/api/stream",
-            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
+            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary", "/api/bom-json",
         ):
             self._send_limited(route)
         elif route == "/api/null":
@@ -86,6 +86,9 @@ class _Shop(BaseHTTPRequestHandler):
             self.wfile.write(b'7\r\n{"n":1}\r\n0\r\n\r\n')
         elif route == "/api/binary":
             self._send(200, 'application/octet-stream; name="dump.json"', b"null")
+        elif route == "/api/bom-json":
+            # A UTF-8 byte order mark, as ASP.NET's UTF8Encoding(true) writes before a JSON body.
+            self._send(200, "application/json", b'\xef\xbb\xbf{"id": 7}')
         elif route == "/api/stream":
             self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
             self.server.release.wait(10)
