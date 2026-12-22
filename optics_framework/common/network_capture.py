@@ -192,7 +192,7 @@ def _decode(raw: bytes, content_type: str) -> Any:
             text = raw.decode("utf-8", errors="replace")
     if "json" in _media_type(content_type):
         with suppress(ValueError, RecursionError):
-            return json.loads(text)
+            return json.loads(text.removeprefix("\ufeff"))
     return text
 
 
