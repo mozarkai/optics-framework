@@ -7,8 +7,8 @@ from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
 from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.models import PopupAction, PopupDetect
-from optics_framework.common.popup_screen import taps
+from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import WayOut, taps, way
 
 TEXT_LIMIT = 200
 
@@ -66,14 +66,18 @@ class AppiumScreen:
         self._alert_buttons = list(buttons)
 
     @staticmethod
-    def _texts(nodes) -> List[str]:
-        seen: Dict[str, None] = {}
+    def _by_text(nodes) -> Dict[str, Any]:
+        """Each text of ``nodes`` with the first node that carries it."""
+        seen: Dict[str, Any] = {}
         for node in nodes:
             for attr in MOBILE_TEXT_ATTRS:
                 value = " ".join((node.get(attr) or "").split())
                 if value:
-                    seen.setdefault(value)
-        return list(seen)
+                    seen.setdefault(value, node)
+        return seen
+
+    def _texts(self, nodes) -> List[str]:
+        return list(self._by_text(nodes))
 
     @property
     def alerts_outside_source(self) -> bool:
@@ -143,12 +147,15 @@ class AppiumScreen:
     def texts(self) -> List[str]:
         return self._texts(self.nodes)
 
-    def ways_out(self) -> List[PopupAction]:
+    def ways_out(self) -> List[WayOut]:
         if self._alert_buttons:  # the system's alert is over everything else, and only the driver can answer it
-            return [PopupAction(type="alert", target=button) for button in self._alert_buttons]
-        dialog = self.dialog()
+            return [way("alert", button) for button in self._alert_buttons]
+        if self.root is None:
+            return []
+        dialog, path = self.dialog(), self.root.getroottree().getpath
         reachable = [node for node in (dialog.iter() if dialog is not None else self.nodes) if _centre(node)]
-        return taps(self._texts(reachable)) + ([PopupAction(type="back")] if self.platform == "android" else [])
+        controls = taps((text, path(node)) for text, node in self._by_text(reachable).items())
+        return controls + ([way("back")] if self.platform == "android" else [])
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         """The centre of the first shown, enabled node ``target`` names (an xpath, a resource-id or its visible text), from its own bounds."""

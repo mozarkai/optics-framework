@@ -9,7 +9,8 @@ from lxml import etree  # type: ignore[import-untyped]
 from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.models import PopupAction, PopupDetect
+from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import WayOut, way
 
 TEXT_LIMIT = 200
 # VM shows the terminal's state in the last columns of the bottom row; these two wait for a key.
@@ -136,8 +137,8 @@ class Tn3270PopupScreen:
     def texts(self) -> List[str]:
         return self._non_empty_lines()
 
-    def ways_out(self) -> List[PopupAction]:
-        return [*(PopupAction(type="key", target=key) for key in ("ENTER", "CLEAR")), PopupAction(type="back")]
+    def ways_out(self) -> List[WayOut]:
+        return [way("key", "ENTER"), way("key", "CLEAR"), way("back")]
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         if self.root is None or target.strip().lower().startswith("key="):

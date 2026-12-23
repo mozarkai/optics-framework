@@ -369,6 +369,56 @@ class TestAPopupNoRuleCovers:
         assert "visible but expected invisible" in caught.value.message
         assert len(model.shown) == 1
 
+    def test_the_tap_goes_to_the_dialogs_own_control(self, decided):
+        close = Node("Close", MAYBE_LATER, closes=True)
+        phone = Phone([Node("Close", SAVINGS), *app()], Layer([Node("Rate Us", (50, 50)), close], dialog=True))
+        decided(phone, PopupModel("tap Close")).action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
+
+    def test_a_popup_that_closes_while_the_model_decides_is_not_tapped(self, decided, run):
+        phone = Phone(app(), promotion())
+
+        class Slow(PopupModel):
+            def decide(self, situation, options):
+                phone.layers.clear()
+                return super().decide(situation, options)
+
+        decided(phone, Slow("tap Maybe Later")).action_keyword.press_element("Balance card")
+        assert phone.taps == [CARD]
+        assert seen(run.drain(), "verdict", "action") == [("handled", "nothing: the popup went away by itself")]
+
+    def test_a_dialog_that_stays_is_not_gone_because_the_page_behind_it_changed(self, decided, run):
+        phone = Phone([Node("0:01", SAVINGS), *app()], Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER)], dialog=True))
+
+        def ticks(x, y):
+            phone.taps.append((x, y))
+            phone.app[0] = Node("0:02", SAVINGS)
+
+        phone.tap = ticks
+        action = decided(phone, PopupModel("tap Close")).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps) == (Code.E0408, [MAYBE_LATER])
+        assert seen(run.drain(), "popup_gone") == [(False,)]
+
+    def test_a_rules_module_does_not_end_the_decisions_of_the_step_it_runs_in(self, tmp_path, run, fake_time):
+        phone = Phone(app(), rate_us())
+
+        class ThenAnOffer(PopupModel):
+            def decide(self, situation, options):
+                if "Try Gold" in situation.context:
+                    self.label = "tap Maybe Later"
+                else:
+                    phone.layers.append(promotion())
+                return super().decide(situation, options)
+
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        keywords = phone_keywords(phone, tmp_path, (close,), {"Close Rate Us": [
+            ("Press Element", ["Maybe Later"]), ("Is Element", ["Rate Us", "invisible", "0"]),
+        ]}, popups=run, decisions={POPUP_HANDLING: ThenAnOffer("none")})
+        keywords.action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, MAYBE_LATER, CARD]
+
     def test_a_rule_that_matches_leaves_nothing_to_decide(self, decided, run):
         phone, model = Phone(app(), rate_us()), PopupModel("tap Maybe Later")
         action = decided(phone, model, rule(sensitive=True)).action_keyword

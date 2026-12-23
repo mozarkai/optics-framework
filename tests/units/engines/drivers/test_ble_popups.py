@@ -110,7 +110,7 @@ def test_text_alone_is_no_popup_and_a_decision_model_closes_one(rig):
     popup, _ = guard(device, rule("Other", detect={"text_contains": ["unrelated"]}))
     assert popup.on_failure().verdict == Verdict.NONE
 
-    device = rig(BANNER, BODY)
+    device = rig(BANNER, BANNER, BODY)
     model = ScriptedDecisionModel(Decision(("2",), "it hides the message", "fake"))
     popup, _ = guard(device, decider=Decider({POPUP_HANDLING: model}))
     assert popup.on_failure().verdict == Verdict.HANDLED

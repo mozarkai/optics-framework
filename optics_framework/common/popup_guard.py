@@ -18,8 +18,8 @@ from optics_framework.common.decision_model import NONE, POPUP_HANDLING, Decider
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupAction, PopupDetect, PopupRule
-from optics_framework.common.popup_decision import describe, way_out
-from optics_framework.common.popup_screen import PopupScreen
+from optics_framework.common.popup_decision import way_out
+from optics_framework.common.popup_screen import PopupScreen, WayOut
 
 GONE_TIMEOUT = 5.0
 GONE_POLL = 0.5
@@ -52,6 +52,19 @@ class Outcome:
 
 
 NO_POPUP = Outcome(Verdict.NONE)
+CLOSED_ITSELF = "nothing: the popup went away by itself"
+
+
+def describe(action: PopupAction) -> str:
+    return f"{action.type} {action.target or ''}".strip()
+
+
+@dataclass(frozen=True)
+class Choice:
+    """What the decision model chose, and how that control is on the screen now; None once it is not there."""
+    decision: Decision
+    label: str
+    way: Optional[WayOut]
 
 
 class ModuleUnavailable(Exception):
@@ -228,9 +241,13 @@ class PopupGuard:
         """The decision model's choice about a screen no rule matches; without one, a declared dialog stops the step."""
         if self._no_popup:
             return NO_POPUP
-        decision, action = way_out(self._decider, screen, self._step) if self._decider is not None else (None, None)
-        if decision is not None and action is not None:
-            return self._handle(self._decided_rule(decision, action, screen), screen, check, [], decision)
+        decision, chosen = way_out(self._decider, screen, self._step) if self._decider is not None else (None, None)
+        if decision is not None and chosen is not None:
+            # The model took its time, so the control is looked for again: by now its place may hold something else.
+            self._screen = None
+            now = self._read()
+            choice = Choice(decision, chosen.label, next((way for way in now.ways_out() if way.label == chosen.label), None))
+            return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
         stops = screen.has_dialog() if decision is None else decision.choice != NONE
         if stops:
             return self._unknown(screen, check, decision)
@@ -239,19 +256,19 @@ class PopupGuard:
         return NO_POPUP
 
     @staticmethod
-    def _decided_rule(decision: Decision, action: PopupAction, screen: PopupScreen) -> PopupRule:
+    def _decided_rule(choice: Choice, chosen: WayOut, screen: PopupScreen) -> PopupRule:
         """The model's choice as a rule for this one screen."""
         return PopupRule(
-            name=f"{describe(action)} ({decision.model})", action=action,
+            name=f"{choice.label} ({choice.decision.model})", action=(choice.way or chosen).action,
             detect=PopupDetect(text_contains=screen.texts()[:1]), max_per_run=DECIDED_PER_RUN,
         )
 
     def _handle(
-        self, rule: PopupRule, screen: PopupScreen, check: str, matched: List[str], decision: Optional[Decision] = None
+        self, rule: PopupRule, screen: PopupScreen, check: str, matched: List[str], choice: Optional[Choice] = None
     ) -> Outcome:
         run = self._run()
         # A model that is wrong picks another control on each screen, so all it does in a step counts together.
-        counted = rule.name if decision is None else POPUP_HANDLING
+        counted, decision = (rule.name, None) if choice is None else (POPUP_HANDLING, choice.decision)
         step_n, run_n = self._step_counts[counted] + 1, run.attempts[rule.name] + 1
         end = partial(self._end, screen=screen, check=check, rule=rule, matched=matched)
         before = self._save(self._io.screenshot(), "before")
@@ -271,20 +288,18 @@ class PopupGuard:
             )
         self._step_counts[counted] = step_n
         run.attempts[rule.name] += 1
-        started, texts = self._clock(), screen.texts()
-        dismissed = partial(self._dismissed, rule=rule, before_page=screen.chained_page_id())
+        started = self._clock()
         try:
-            acted = self._act(rule, screen)
+            acted, described, dismissed = self._acted(rule, screen, choice)
         except ModuleUnavailable as e:
             return end(
                 Verdict.STOP, Code.E0601, f"Popup '{rule.name}' runs a module this session does not have",
                 evidence=replace(seen, action=describe(rule.action), source=True), cause=e.__cause__,
             )
         self._screen = None
-        stop, described = rule.then == "stop_run", acted or describe(rule.action)
+        stop = rule.then == "stop_run"
         seen = replace(seen, action=described)
-        # Nothing names the popup a model saw, so a changed screen is the sign, and the step's retry shows if it helped.
-        if acted is None or not self._gone(dismissed if decision is None else lambda now: now.texts() != texts):
+        if not acted or not self._gone(dismissed):
             return end(
                 Verdict.STOP, Code.E0408, f"Popup '{rule.name}' is still on screen after '{described}'", stop_run=stop,
                 evidence=replace(seen, images=[before, self._save(self._io.screenshot(), "after")], source=True, gone=False),
@@ -299,6 +314,19 @@ class PopupGuard:
             Verdict.STOP, Code.E0408, f"Popup '{rule.name}' was dismissed and then ended the {'run' if stop else 'step'}",
             stop_run=stop, evidence=seen,
         )
+
+    def _acted(
+        self, rule: PopupRule, screen: PopupScreen, choice: Optional[Choice]
+    ) -> Tuple[bool, str, Callable[[PopupScreen], bool]]:
+        """Whether the action was done, how it reads, and what tells that the popup is gone."""
+        if choice is None:
+            dismissed = partial(self._dismissed, rule=rule, before_page=screen.chained_page_id())
+            did = self._act(rule, screen)
+            return did is not None, did or describe(rule.action), dismissed
+        moved_on = partial(self._moved_on, before=screen, label=choice.label)
+        if choice.way is None:
+            return True, CLOSED_ITSELF, moved_on
+        return self._act(rule, screen) is not None, choice.label, moved_on
 
     def _act(self, rule: PopupRule, screen: PopupScreen) -> Optional[str]:
         """What the rule did, or None when it did nothing that can dismiss the popup."""
@@ -327,7 +355,7 @@ class PopupGuard:
         """Run the rule's module with popup handling still on, so a popup inside it is handled too. Its steps start their
         own step counts, so the popup's own are put back afterwards. While it runs, the rule leaves its own popup alone,
         so a step of the module is not stopped by the popup the module is there to dismiss, and the rule cannot start itself."""
-        step, counts = self._step, self._step_counts
+        step, counts, no_popup = self._step, self._step_counts, self._no_popup
         self._running.add(rule.name)
         working = test_context.popup_working.set(True)
         try:
@@ -341,7 +369,7 @@ class PopupGuard:
         finally:
             test_context.popup_working.reset(working)
             self._running.discard(rule.name)
-            self._step, self._step_counts, self._screen = step, counts, None
+            self._step, self._step_counts, self._no_popup, self._screen = step, counts, no_popup, None
         return describe(rule.action)
 
     def _tapped(self, screen: PopupScreen, target: str, rule: PopupRule) -> bool:
@@ -381,6 +409,18 @@ class PopupGuard:
             return False
         after_page = screen.chained_page_id()
         return bool(after_page and after_page != before_page)
+
+    @staticmethod
+    def _moved_on(screen: PopupScreen, before: PopupScreen, label: str) -> bool:
+        """Whether the popup a model acted on is gone. A declared dialog is, once it, its title or the chosen control is;
+        nothing marks another popup, so any changed text is the sign, and the step's next look shows if it helped."""
+        if not before.has_dialog():
+            return screen.texts() != before.texts()
+        return (
+            not screen.has_dialog() or screen.popup_title() != before.popup_title()
+            or screen.chained_page_id() != before.chained_page_id()
+            or all(way.label != label for way in screen.ways_out())
+        )
 
     def _unknown(self, screen: PopupScreen, check: str, decision: Optional[Decision] = None) -> Outcome:
         image = self._save(self._io.screenshot(), "before")
