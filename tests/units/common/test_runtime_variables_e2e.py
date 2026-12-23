@@ -335,6 +335,23 @@ def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device
     assert device.calls == []
 
 
+@pytest.mark.parametrize("steps, status, reason, calls", [
+    ([("Read",), ("Press Element", "${price}")], "PASS", "", [("get_text", "#price"), ("press_element", "$ 29.99")]),
+    ([("Read ${price_label}",), ("Press Element", "${price}")], "PASS", "", [("get_text", "#price"), ("press_element", "$ 29.99")]),
+    ([("Broken",)], "FAIL", "Broken › Get Txt: 'Get Txt' is not a keyword", []),
+], ids=["a module that stores a value", "a module named with ${...}", "a module with a bad step"])
+def test_a_dry_run_and_a_run_agree_on_a_module_a_step_names(run, device, steps, status, reason, calls):
+    modules = {"Read": READ, "Read ${price_label}": READ, "Broken": [("Get Txt", "#price")], "M": steps}
+
+    dry = run(modules, {"TC": ["M"]}, dry=True)
+    real = run(modules, {"TC": ["M"]})
+
+    assert (dry["TC"].status, real["TC"].status) == (status, status)
+    reasons = _reasons(dry, "TC") + _reasons(real, "TC")
+    assert [r[:len(reason)] for r in reasons] == ([reason] * 2 if reason else [])
+    assert device.calls == calls
+
+
 CHOOSE = {"Choose": [("Evaluate", "${target}", "'Read'")]}
 BRANCH = [("Condition", "True", "Choose"), ("Execute Module", "${target}")]
 
