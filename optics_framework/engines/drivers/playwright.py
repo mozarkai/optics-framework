@@ -1551,41 +1551,45 @@ class Playwright(DriverInterface):
         opened = await page.opener() is not None
         timeout_ms = self._navigation_timeout_ms()
         wait_until = self._setting("navigation_wait_until", "domcontentloaded")
-        frames: asyncio.Queue[Frame] = asyncio.Queue()
         urls = {frame: frame.url for frame in page.frames}
+        # Each frame that navigates is inspected on its own, beside the back, so a frame that never answers holds up
+        # neither the back nor another frame.
+        found: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        checks: list[asyncio.Task[bool]] = []
         # Playwright reports every navigation of the main frame, one within the document included (a pushState
         # entry at the same URL), whatever the page's origin or its own scripts.
         moved = False
+
+        def settle(check: asyncio.Task[bool]) -> None:
+            went_back = not check.cancelled() and check.result()
+            if went_back and not moved and not found.done():
+                found.set_result(True)
 
         def on_navigated(frame: Frame) -> None:
             nonlocal moved
             if frame == page.main_frame:
                 moved = True
-            else:
-                frames.put_nowait(frame)
+            elif not moved:
+                # The frames of a page the main frame went back to are new documents from history as well.
+                check = asyncio.create_task(self._went_back_in(frame, urls.get(frame), started, wait_until, timeout_ms))
+                check.add_done_callback(settle)
+                checks.append(check)
 
-        page.on("framenavigated", on_navigated)
         started = time.monotonic()
+        page.on("framenavigated", on_navigated)
         back = asyncio.create_task(page.go_back(timeout=timeout_ms, wait_until=wait_until))
         # A back that times out after a frame went back is not this step's failure, and asyncio must not log it.
         back.add_done_callback(lambda task: task.cancelled() or task.exception())
-        navigated: asyncio.Task[Frame] | None = None
-        frame_back = False
         try:
             # Playwright's back waits for the main frame, which an entry of a frame never moves.
-            while not back.done() and not frame_back:
-                navigated = asyncio.create_task(frames.get())
-                await asyncio.wait((back, navigated), return_when=asyncio.FIRST_COMPLETED)
-                if navigated.done() and not moved:
-                    frame = navigated.result()
-                    frame_back = await self._went_back_in(frame, urls.get(frame), started, wait_until, timeout_ms)
+            await asyncio.wait((back, found), return_when=asyncio.FIRST_COMPLETED)
+            frame_back = found.done()
             if not frame_back:
                 await back
         finally:
             page.remove_listener("framenavigated", on_navigated)
-            back.cancel()
-            if navigated is not None:
-                navigated.cancel()
+            for task in (back, found, *checks):
+                task.cancel()
         if opened and not (moved or frame_back):
             # Back in a tab another page opened, at its first page, closes it, as a mobile browser does.
             await page.close()
@@ -1611,8 +1615,13 @@ class Playwright(DriverInterface):
         if not from_history or age_ms > elapsed_ms:
             return False
         if wait_until != "commit":
-            # Playwright reads a timeout of 0 as no timeout.
-            await frame.wait_for_load_state(wait_until, timeout=max(1, timeout_ms - elapsed_ms))
+            # Playwright reads a timeout of 0 as no timeout, which the call budget still bounds.
+            left_ms = max(1, timeout_ms - elapsed_ms) if timeout_ms else 0
+            try:
+                await frame.wait_for_load_state(wait_until, timeout=left_ms)
+            except PlaywrightError:
+                # A frame that did not load in time, or was detached, did not go back; the back's own result decides.
+                return False
         return True
 
     def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
