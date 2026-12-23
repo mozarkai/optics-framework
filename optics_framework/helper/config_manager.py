@@ -1,6 +1,6 @@
 import os
 import sys
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args, get_origin
 
 import yaml
 from rich.prompt import Confirm
@@ -65,6 +65,12 @@ def _accepted(fields: dict[str, Any]) -> bool:
 def _warn(warning: str | None) -> None:
     if warning:
         print(f"Warning: {warning}", file=sys.stderr)
+
+
+def _structured(key: str) -> bool:
+    """Whether the field holds a list or a mapping, so its answer is read as YAML even while the field is unset."""
+    annotation = Config.model_fields[key].annotation
+    return any(get_origin(kind) in (list, dict) for kind in (annotation, *get_args(annotation)))
 
 
 class QuitConfirmScreen(ModalScreen[bool]):
@@ -272,7 +278,7 @@ class ProjectConfigTUI(App):
                 config_from({**self.config.model_dump(), key: sources})
                 self._set(key, sources)
             else:
-                value = parse_yaml(new_value, key) if isinstance(current_value, (dict, list)) else new_value
+                value = parse_yaml(new_value, key) if _structured(key) else new_value
                 self._set(key, getattr(config_from({**self.config.model_dump(), key: value}), key))
             self.refresh_list()
         except Exception as e:
