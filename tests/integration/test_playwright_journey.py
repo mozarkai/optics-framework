@@ -2504,7 +2504,7 @@ def test_a_stream_a_tab_opens_after_optics_attached_is_claimed_without_a_navigat
 
 def _watch_cdp(monkeypatch, before=None, after=None):
     """Wrap the CDP sessions the driver opens: before(method, params) runs ahead of each call and may fail it,
-    after(send, method) runs once each call has answered, as page code that runs between two calls would."""
+    after(send, method, page) runs once each call has answered, as page code that runs between two calls would."""
     new_cdp_session = playwright_api.BrowserContext.new_cdp_session
 
     async def watched_session(self, page):
@@ -2516,7 +2516,7 @@ def _watch_cdp(monkeypatch, before=None, after=None):
                 before(method, params or {})
             result = await send(method, params)
             if after:
-                await after(send, method)
+                await after(send, method, page)
             return result
 
         session.send = watched
@@ -2533,7 +2533,7 @@ def test_a_listener_the_page_adds_while_its_stream_is_adopted_is_recorded(
                         " window.listenLate = () => orders.addEventListener('order', () => {}); }")
     late = []
 
-    async def listen_late(send, method):
+    async def listen_late(send, method, _page):
         if method == "DOMDebugger.getEventListeners" and not late:
             late.append(await send("Runtime.evaluate", {"expression": "listenLate()"}))
 
@@ -2656,23 +2656,28 @@ def test_a_tab_behind_one_whose_streams_take_the_whole_limit_records_a_stream_it
 
 
 # Holds up its tab for longer than the 9 s launch, once the call that carries it has answered.
-_FREEZE = ("location.pathname === '/network.html' && void setTimeout(() => {"
-           " const end = Date.now() + 15000; while (Date.now() < end); })")
+_FREEZE = "void setTimeout(() => { const end = Date.now() + 15000; while (Date.now() < end); })"
+
+
+def _in_use(page):
+    """Whether page is the tab the run drives: the one Chrome lists first, which need not be the one opened first."""
+    return page is page.context.pages[0]
 
 
 def _freeze_before_the_recorder(monkeypatch):
     evaluate = playwright_api.Frame.evaluate
 
     async def after_a_freeze(self, expression, arg=None):
-        await evaluate(self, _FREEZE)
+        if not _in_use(self.page):
+            await evaluate(self, _FREEZE)
         return await evaluate(self, expression, arg)
 
     monkeypatch.setattr(playwright_api.Frame, "evaluate", after_a_freeze)
 
 
 def _freeze_during_the_adoption(monkeypatch):
-    async def freeze(send, method):
-        if method == "Runtime.enable":
+    async def freeze(send, method, page):
+        if method == "Runtime.enable" and not _in_use(page):
             await send("Runtime.evaluate", {"expression": _FREEZE})
 
     _watch_cdp(monkeypatch, after=freeze)
@@ -2681,9 +2686,10 @@ def _freeze_during_the_adoption(monkeypatch):
 @pytest.mark.parametrize("freeze", [_freeze_before_the_recorder, _freeze_during_the_adoption])
 def test_a_tab_that_stops_answering_keeps_neither_the_launch_nor_another_tabs_stream(
         tmp_path, monkeypatch, shop, remote_headless_chromium, freeze):
-    # The tab in use opened its stream before Optics attached; the other, another site's, freezes as Optics reaches it.
+    # Both tabs, each from its own site, opened their stream before Optics attached. The one not in use freezes as Optics
+    # reaches it.
     _load_before_attach(remote_headless_chromium, f"{shop}/events.html", "Stream ready")
-    _open_tab_before_attach(remote_headless_chromium, shop.replace("127.0.0.1", "localhost") + "/network.html", "Orders feed")
+    _open_tab_before_attach(remote_headless_chromium, shop.replace("127.0.0.1", "localhost") + "/events.html", "Stream ready")
     freeze(monkeypatch)
     project = _project(tmp_path, [
         "Press Element,Send updates",
