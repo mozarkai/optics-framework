@@ -59,6 +59,9 @@ class Device:
         nodes = "".join(f'<node text="{text}"/>' for text in SCREEN.values())
         return f"<hierarchy>{nodes}</hierarchy>", "20260101000000"
 
+    def get_shown_text(self):
+        return None
+
     @staticmethod
     def _assert_step(keyword, element, look):
         return look()

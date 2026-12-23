@@ -7,7 +7,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
 from optics_framework.common.page_masking import mask_passwords, masked_page
-from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
+from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames, shown_text
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
@@ -41,6 +41,9 @@ class PlaywrightFindElement(ElementSourceInterface):
         for _, document in frames:
             mask_passwords(document)
         return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
+
+    def get_shown_text(self) -> Optional[str]:
+        return shown_text(self.driver, self._require_page())
 
     def _element_timeout_s(self) -> float:
         timeout = getattr(self.driver, "element_timeout_s", None)
