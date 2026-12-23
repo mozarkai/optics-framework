@@ -1,12 +1,12 @@
+from collections import Counter
 from copy import deepcopy
 from functools import cached_property
 from pathlib import Path
 
 from lxml import etree, html  # type: ignore[import-untyped]
 
-from optics_framework.common import utils
 from optics_framework.common.models import PopupAction, PopupDetect
-from optics_framework.common.popup_screen import BlankScreen, taps
+from optics_framework.common.popup_screen import BlankScreen, WayOut, taps, way
 from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
 
@@ -89,27 +89,45 @@ class PlaywrightPopupScreen(BlankScreen):
         return " ".join(self.title.split())[:200] or self.popup_text()
 
     def texts(self) -> list[str]:
-        return self._texts_in(self.root) if self.readable else []
+        return [text for _, text in self._text_nodes(self.root)] if self.readable else []
 
-    def ways_out(self) -> list[PopupAction]:
+    @cached_property
+    def _places(self) -> dict:
+        """The XPath of each element by its place among those of its tag. A browser keeps what <noscript> holds as text, so that is left out."""
+        counts, places = Counter(), {}
+        for node in self.root.xpath("//*[not(ancestor::noscript)]"):
+            counts[node.tag] += 1
+            places[node] = f"(//{node.tag}[not(ancestor::noscript)])[{counts[node.tag]}]"
+        return places
+
+    def ways_out(self) -> list[WayOut]:
         """The controls first, one named only by its ``aria-label``, such as a close icon, by that; then the other short texts."""
         if not self.readable:
             return []
         dialogs = self.root.xpath(f"//*[@{_VISIBLE} = '1'][{_DIALOG}]") if self.dialog is not None else []
         scope = dialogs[-1] if dialogs else self.root
-        labels, icons = [], {}
+        controls, icons = [], {}
         for control in scope.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"):
             shown = " ".join((control.get("value") or "" if control.tag == "input" else "".join(control.itertext())).split())
             if shown:
-                labels.append(shown)
+                controls.append((shown, self._places.get(control, shown)))
             elif name := control.get("aria-label"):
-                icons[f"//*[@aria-label={utils.xpath_literal(name)}]"] = None
+                icons.setdefault(f"tap {name} (icon)", self._places.get(control))
+        labels = {shown for shown, _ in controls}
         return [
-            *taps(labels), *(PopupAction(type="tap", target=xpath) for xpath in icons),
-            *taps(text for text in self._texts_in(scope) if text not in labels), PopupAction(type="key", target="Escape"),
+            *taps(controls),
+            *(WayOut(label, PopupAction(type="tap", target=place)) for label, place in icons.items() if place),
+            *taps((text, self._place_of(node, text)) for node, text in self._text_nodes(scope) if text not in labels), way("key", "Escape"),
         ]
 
+    def _place_of(self, node, text: str) -> str:
+        """The element that holds ``text`` and nothing else, or ``text`` itself: the middle of a larger element is not on it."""
+        holder = node.getparent()
+        alone = node.is_text and " ".join("".join(holder.itertext()).split()) == text
+        return self._places.get(holder, text) if alone else text
+
     @staticmethod
-    def _texts_in(scope) -> list[str]:
+    def _text_nodes(scope) -> list[tuple]:
         # The browser snapshot emptied each text node that is not rendered.
-        return [text for node in scope.xpath(".//body//text() | self::*[not(self::html)]//text()") if (text := " ".join(node.split()))]
+        nodes = scope.xpath(".//body//text() | self::*[not(self::html)]//text()")
+        return [(node, text) for node in nodes if (text := " ".join(node.split()))]

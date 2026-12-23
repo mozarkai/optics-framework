@@ -3,8 +3,8 @@ import json
 
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.models import PopupAction, PopupDetect
-from optics_framework.common.popup_screen import BlankScreen, taps
+from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import BlankScreen, WayOut, taps, way
 from optics_framework.common.text_match import find_text
 
 _TEXT_LIMIT = 200
@@ -69,5 +69,5 @@ class OCRPopupScreen(BlankScreen):
     def texts(self) -> list[str]:
         return [" ".join(text.split()) for _, text, _ in self._detections] if self.readable else []
 
-    def ways_out(self) -> list[PopupAction]:
-        return [*taps(self.texts()), PopupAction(type="back")]
+    def ways_out(self) -> list[WayOut]:
+        return [*taps((text, text) for text in self.texts()), way("back")]

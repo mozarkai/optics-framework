@@ -3,8 +3,7 @@ from typing import Mapping, Optional
 
 from optics_framework.common import test_context
 from optics_framework.common.decision_model import NONE, POPUP_HANDLING, Decider, Decision, Option, Situation
-from optics_framework.common.models import PopupAction
-from optics_framework.common.popup_screen import PopupScreen
+from optics_framework.common.popup_screen import PopupScreen, WayOut
 
 STOP = "stop"
 MAX_CHOICES = 60
@@ -19,17 +18,13 @@ QUESTION = (
 )
 
 
-def describe(action: PopupAction) -> str:
-    return f"{action.type} {action.target or ''}".strip()
-
-
-def way_out(decider: Decider, screen: PopupScreen, step: Mapping[str, str]) -> tuple[Optional[Decision], Optional[PopupAction]]:
-    """The model's decision about ``screen`` and the action it chose, which NONE and STOP do not have; no decision when it gives none."""
+def way_out(decider: Decider, screen: PopupScreen, step: Mapping[str, str]) -> tuple[Optional[Decision], Optional[WayOut]]:
+    """The model's decision about ``screen`` and the way out it chose, which NONE and STOP do not have; no decision when it gives none."""
     texts = screen.texts()
     if not texts:
         return None, None
-    actions = {str(n): action for n, action in enumerate(screen.ways_out()[:MAX_CHOICES], 1)}
-    options = [Option(key, describe(action)) for key, action in actions.items()]
+    ways = {str(n): way for n, way in enumerate(screen.ways_out()[:MAX_CHOICES], 1)}
+    options = [Option(key, way.label) for key, way in ways.items()]
     element = step.get("element", "")
     context = "\n".join([
         # The suite's name, not the locator, so each locator of one element asks about a screen once.
@@ -41,4 +36,4 @@ def way_out(decider: Decider, screen: PopupScreen, step: Mapping[str, str]) -> t
         Situation(POPUP_HANDLING, QUESTION, context),
         [*options, Option(STOP, "a popup is in the way, and nothing closes it safely")],
     )
-    return decision, actions.get(decision.choice) if decision is not None else None
+    return decision, ways.get(decision.choice) if decision is not None else None
