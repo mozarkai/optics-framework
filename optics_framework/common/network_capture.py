@@ -346,7 +346,7 @@ class NetworkCapture:
         if method == EVENT and not self._records_events:
             raise OpticsError(
                 Code.E0105,
-                message=f"This driver does not record server-sent events, so a wait with method={EVENT} cannot be met.",
+                message=f"This session does not record server-sent events, so a wait with method={EVENT} cannot be met.",
             )
         return method
 

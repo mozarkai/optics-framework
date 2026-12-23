@@ -2330,6 +2330,52 @@ def test_a_widget_stuck_for_the_whole_run_holds_up_neither_the_launch_nor_the_en
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_failing_run_keeps_its_trace_once_it_has_left_a_stuck_widget(tmp_path, shop, remote_headless_chromium):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    config = _short_launch_config(remote_headless_chromium).replace(
+        "        context: existing", "        context: existing\n        trace_on_failure: true",
+    )
+    project = _project(tmp_path, [f"Launch App,{shop}/network.html", "Assert Presence,#not-on-the-page,1"], config=config, launch_url="")
+    assert run_project(project, use_printer=False) is False
+    (trace,) = (tmp_path / "execution_output").glob("playwright-traces-*/trace.zip")
+    with ZipFile(trace) as archive:
+        assert archive.testzip() is None
+
+
+def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop, remote_headless_chromium):
+    """An API session stays open between runs, so a widget can hold up the trace of one until the next."""
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {
+        "context": "existing", "trace_on_failure": True, "action_timeout_ms": 2000,
+    }})
+    driver.launch_app()
+    try:
+        _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+        assert driver.start_run_artifacts(str(tmp_path))(True) == []
+        driver.launch_app(f"{shop}/network.html")
+        finish = driver.start_run_artifacts(str(tmp_path))
+        driver.launch_app(f"{shop}/network.html")
+        assert len(finish(True)) == 1
+    finally:
+        driver.terminate()
+
+
+def test_a_wait_for_an_event_is_refused_while_a_stuck_widget_holds_up_the_recording(shop, remote_headless_chromium):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {"context": "existing", "action_timeout_ms": 2000}})
+    driver.launch_app()
+    try:
+        with pytest.raises(OpticsError) as refused:
+            driver.wait_for_response("/api/events", "EVENT", None, 1)
+        assert refused.value.code == Code.E0105
+    finally:
+        driver.terminate()
+
+
 def test_the_next_page_records_its_events_after_a_launch_around_a_stuck_widget(tmp_path, shop, remote_headless_chromium):
     _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
     project = _project(tmp_path, [
