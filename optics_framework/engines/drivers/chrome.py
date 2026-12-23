@@ -476,14 +476,28 @@ class Chrome(DriverInterface):
             internal_logger.debug("[Chrome] The lock of tab %s was not released: %s", tab_id, exc.code)
 
     def _forget_tab(self, tab_id: int, opener: int | None = None) -> None:
-        if self._network is not None:
-            self._network.forget(tab_id)
         tab = self._tabs.pop(tab_id, None)
         if tab is not None:
             self._release_lock(tab_id, tab)
             opener = tab.opener if opener is None else opener
         if self._tab_id == tab_id:
             self._tab_id = self._fallback_tab(opener)
+        if self._network is not None:
+            self._network.forget(tab_id, back_to=self._tab_id)
+
+    def _on_open_tab(self, call: Callable[[int], Any]) -> Any:
+        """``call`` with the bound tab. When that tab turns out to have closed, as a sign-in popup that is done does, the
+        run moves to its opener and ``call`` runs again there; None when no tab is left."""
+        while self._tab_id is not None:
+            tab_id = self._tab_id
+            try:
+                return call(tab_id)
+            except OpticsError as exc:
+                closed = exc.__cause__
+                if not isinstance(closed, BridgeError) or not _tab_gone(exc, tab_id):
+                    raise
+                self._forget_tab(tab_id, _tab_ref(closed.data.get("openerTabId")))
+        return None
 
     def _left_closed_tab(self, exc: BridgeError, params: dict[str, Any] | None) -> bool:
         """After ``no_tab`` for the bound tab: forget it and say whether the session moved to another of its tabs."""
@@ -507,7 +521,8 @@ class Chrome(DriverInterface):
         try:
             self._take_tab(tab_id, owned=True, opener=opener)
             # An action that moves to the popup as it looks for its element sends its requests from the popup.
-            self._arm_network()
+            if self._network is not None:
+                self._network.arm(tab_id)
         except OpticsError as exc:
             if not _tab_gone(exc, tab_id):
                 raise
@@ -686,8 +701,9 @@ class Chrome(DriverInterface):
         return lambda: None
 
     def _arm_network(self) -> None:
-        if self._network is not None and self._tab_id is not None:
-            self._network.arm(self._tab_id)
+        """Arm the tab the run is on. With no tab left the action goes on: it says so itself, or it opens one."""
+        if self._network is not None:
+            self._on_open_tab(self._network.arm)
 
     def supports(self, capability: str) -> bool:
         if capability == "wait_for_response":
@@ -697,7 +713,12 @@ class Chrome(DriverInterface):
     def wait_for_response(self, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
         if self._network is None:
             raise OpticsError(Code.E0105, message=NEEDS_CAPTURE)
-        return self._network.wait(self._bound_tab(), url, method, status, timeout_s)
+        network, began = self._network, time.monotonic()
+        response = self._on_open_tab(lambda tab_id: network.wait(tab_id, url, method, status, timeout_s, began))
+        if response is None:
+            # No tab is left, or none was open: raise which.
+            self._bound_tab()
+        return response
 
     def get_app_version(self) -> str:
         self.connect()

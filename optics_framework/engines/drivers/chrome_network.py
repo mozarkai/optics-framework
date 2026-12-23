@@ -43,7 +43,8 @@ class ChromeNetwork:
         self._next_seq = 0
         # Events taken from the extension that no read has yet had time for, oldest first.
         self._backlog: deque[dict[str, Any]] = deque()
-        self._refusal: str | None = None
+        # Why Chrome let the run read no request on a tab it armed.
+        self._refusals: dict[int, str] = {}
 
     def arm(self, tab_id: int) -> None:
         """Count, on ``tab_id``, only the requests that start from now on."""
@@ -75,18 +76,28 @@ class ChromeNetwork:
         self._next_seq = next_seq
         self._capture.open_scope(tab_id)
 
-    def forget(self, tab_id: int | None = None) -> None:
-        """Stop reading ``tab_id``, or the armed tab when None: the run let go of it, and the extension let go of its capture."""
-        if tab_id is None or tab_id == self.tab:
-            self._responses.clear()
-            self._backlog.clear()
-            self._capture.clear()
-            self.tab = None
-            self._refusal = None
+    def forget(self, tab_id: int | None = None, back_to: int | None = None) -> None:
+        """Stop reading ``tab_id``, or every tab when None: the run let go of it, and the extension let go of its capture.
+
+        When ``tab_id`` is the tab last armed, read ``back_to`` from now on, a tab armed before it whose events the
+        extension went on keeping: a request there counts from the same action on, since tabs share Chrome's clock."""
+        if tab_id is None:
+            self._refusals.clear()
+        else:
+            self._refusals.pop(tab_id, None)
+        if tab_id is not None and tab_id != self.tab:
+            return
+        self._responses.clear()
+        self._backlog.clear()
+        self._capture.clear()
+        self.tab = back_to
+        if back_to is not None:
+            self._next_seq = 0
+            self._capture.open_scope(back_to)
 
     def _refuse(self, tab_id: int, reason: str) -> None:
         self._start(tab_id)
-        self._refusal = reason
+        self._refusals[tab_id] = reason
 
     def _start(self, tab_id: int) -> None:
         self._responses.clear()
@@ -94,17 +105,20 @@ class ChromeNetwork:
         self._capture.clear()
         self._capture.action_started()
         self.tab = tab_id
-        self._refusal = None
+        self._refusals.pop(tab_id, None)
 
-    def wait(self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
-        """Claim the first matching response on ``tab_id`` whose request began after the tab was last armed."""
-        if tab_id == self.tab and self._refusal is not None:
-            raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusal}")
+    def wait(
+        self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float, began: float,
+    ) -> dict[str, Any]:
+        """Claim the first matching response on ``tab_id`` whose request began after the last action, in a wait that
+        began at ``began``, a ``monotonic`` time."""
+        if tab_id == self.tab and tab_id in self._refusals:
+            raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusals[tab_id]}")
         if tab_id != self.tab:
             # No action armed the tab, so no request on it counts: the wait times out at once.
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
         # Even a zero-second wait reads the tab's events once, in the time one read may take.
-        deadline = monotonic() + (timeout_s or _READ_TIMEOUT_MS / 1000)
+        deadline = began + (timeout_s or _READ_TIMEOUT_MS / 1000)
 
         def poll() -> None:
             self._read_events(tab_id, deadline)
