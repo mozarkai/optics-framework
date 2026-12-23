@@ -11,7 +11,6 @@ from functools import lru_cache
 from collections.abc import Callable, Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
-import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
@@ -874,6 +873,8 @@ def detect_file_type(file_path: str) -> List[Tuple[str, str]]:
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
+    import pandas as pd
+
     try:
         df = pd.read_csv(file_path, nrows=1)
         headers = [h.strip().lower() for h in df.columns]

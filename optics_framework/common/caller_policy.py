@@ -9,14 +9,16 @@ import socket
 import struct
 import sys
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-import requests
 import urllib3
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
+
+if TYPE_CHECKING:
+    import requests
 
 # Schemes that open resources of the machine running the browser rather than a web page.
 _LOCAL_RESOURCE_SCHEMES = frozenset({
@@ -399,16 +401,16 @@ def _pin_pool_manager(pool: urllib3.PoolManager, addresses: tuple[str, ...]) -> 
     return pool
 
 
-class _PinnedAdapter(requests.adapters.HTTPAdapter):
-    """HTTPAdapter whose connections dial only pre-verified IPs while keeping Host and TLS SNI intact."""
+def _pinned_adapter(addresses: tuple[str, ...]) -> "requests.adapters.HTTPAdapter":
+    """An HTTPAdapter whose connections dial only pre-verified IPs while keeping Host and TLS SNI intact."""
+    from requests.adapters import HTTPAdapter
 
-    def __init__(self, addresses: tuple[str, ...]) -> None:
-        self._addresses = addresses
-        super().__init__(pool_connections=1, pool_maxsize=1)
+    class _PinnedAdapter(HTTPAdapter):
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            pool = urllib3.PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
+            self.poolmanager = _pin_pool_manager(pool, addresses)
 
-    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        pool = urllib3.PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
-        self.poolmanager = _pin_pool_manager(pool, self._addresses)
+    return _PinnedAdapter(pool_connections=1, pool_maxsize=1)
 
 
 def remote_webdriver_connection(
@@ -439,13 +441,17 @@ def remote_webdriver_connection(
     return _GuardedConnection(*args, **kwargs)
 
 
-def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.cookies.RequestsCookieJar) -> requests.Session:
+def open_api_session(
+    config: Any, addresses: tuple[str, ...], cookies: "requests.cookies.RequestsCookieJar"
+) -> "requests.Session":
     """Create a per-hop ``requests.Session`` that disables server env leakage and pins verified IPs for remote callers."""
+    import requests
+
     session = requests.Session()
     session.trust_env = not _is_remote(config)
     session.cookies = cookies
     if addresses:
-        adapter = _PinnedAdapter(addresses)
+        adapter = _pinned_adapter(addresses)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
     return session
@@ -453,8 +459,10 @@ def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.
 
 def post_remote_endpoint(
     remote_caller: bool, name: str, url: str, *, payload: dict[str, Any], timeout: int | float
-) -> requests.Response:
+) -> "requests.Response":
     """POST JSON to a remote service endpoint, enforcing target policy, IP pinning and no redirects for remote callers."""
+    import requests
+
     if not remote_caller:
         return requests.post(url, json=payload, timeout=timeout)
     addresses = refuse_remote_endpoint(name, url)
@@ -473,6 +481,8 @@ def resolve_remote_cdp_url(
     config: Any, url: str, headers: dict[str, str] | None, timeout_s: float
 ) -> str:
     """Validate a Playwright remote URL and resolve HTTP CDP discovery with pinned IPs and no redirects for remote callers."""
+    import requests
+
     addresses = refuse_private_driver_url(config, "playwright", url, allow_ws=True)
     if not _is_remote(config) or urlsplit(url.strip()).scheme.lower() not in _ALLOWED_API_SCHEMES:
         return url

@@ -1,12 +1,13 @@
 """Which values of an HTTP exchange are credentials: one set of rules for every caller that reads a request or a response."""
 import re
 from collections.abc import Mapping
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import unquote_plus
 
-import requests
-
 from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret
+
+if TYPE_CHECKING:
+    import requests
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
 LEARNED_SECRET_MIN_LENGTH = 8
@@ -107,7 +108,7 @@ def cookie_value(pair: str) -> set[str]:
     return {value, value.strip('"')}
 
 
-def received_secrets(response: requests.Response, body: Any) -> set[str]:
+def received_secrets(response: "requests.Response", body: Any) -> set[str]:
     """What a response holds under a secret-looking key, and each cookie it sets; ``body`` is the response's JSON or text."""
     found = {*secret_texts(dict(response.headers)), *secret_texts(_form_view(body, response.headers.get("Content-Type", "")))}
     # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.

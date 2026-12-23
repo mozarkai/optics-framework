@@ -35,7 +35,7 @@ class TestStartupImportGuard:
     pytest.param(["--help"], "usage: optics",
                  ["optics_framework.helper.execute", "pandas", "pytest", "cv2", "requests"], id="help"),
     pytest.param(["list"], "Press Element",
-                 ["optics_framework.common.expose_api", "fastapi", "pandas", "pytest"], id="list"),
+                 ["optics_framework.common.expose_api", "fastapi", "pandas", "pytest", "cv2", "requests"], id="list"),
 ])
 def test_a_command_loads_only_what_it_uses(argv, printed, not_loaded):
     script = f'''
