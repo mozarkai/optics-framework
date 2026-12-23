@@ -2342,7 +2342,11 @@ def test_a_failing_run_keeps_its_trace_once_it_has_left_a_stuck_widget(tmp_path,
         assert archive.testzip() is None
 
 
-def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop, remote_headless_chromium):
+@pytest.mark.parametrize("left_between_the_runs", [
+    pytest.param(True, id="widget-left-between-the-runs"),
+    pytest.param(False, id="widget-left-in-the-next-run"),
+])
+def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop, remote_headless_chromium, left_between_the_runs):
     """An API session stays open between runs, so a widget can hold up the trace of one until the next."""
     from optics_framework.engines.drivers.playwright import Playwright
 
@@ -2352,11 +2356,21 @@ def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop
     driver.launch_app()
     try:
         _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
-        assert driver.start_run_artifacts(str(tmp_path))(True) == []
-        driver.launch_app(f"{shop}/network.html")
+        finish = driver.start_run_artifacts(str(tmp_path))
+        # A trace that was on would wait for the widget here too, to take its snapshot.
+        assert driver.execute_script("document.title")
+        assert finish(True) == []
+        if left_between_the_runs:
+            driver.launch_app(f"{shop}/network.html?between-the-runs")
+            driver.launch_app(f"{shop}/network.html")
         finish = driver.start_run_artifacts(str(tmp_path))
         driver.launch_app(f"{shop}/network.html")
-        assert len(finish(True)) == 1
+        driver.launch_app(f"{shop}/network.html?next-run")
+        (trace,) = finish(True)
+        with ZipFile(trace) as archive:
+            recorded = b"".join(archive.read(name) for name in archive.namelist())
+        assert b"?next-run" in recorded
+        assert b"?between-the-runs" not in recorded
     finally:
         driver.terminate()
 
@@ -2374,6 +2388,21 @@ def test_a_wait_for_an_event_is_refused_while_a_stuck_widget_holds_up_the_record
         assert refused.value.code == Code.E0105
     finally:
         driver.terminate()
+
+
+def test_a_session_ends_around_a_stuck_widget_when_part_of_the_recording_is_refused(shop, remote_headless_chromium, monkeypatch):
+    """The part that the widget still holds up must count as unanswered, or the end closes the browser under it."""
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    async def refused(*_args):
+        raise playwright_api.Error("refused")
+
+    monkeypatch.setattr(playwright_api.BrowserContext, "expose_binding", refused)
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {"context": "existing", "action_timeout_ms": 2000}})
+    driver.launch_app()
+    driver.terminate()
+    assert driver.page is None
 
 
 def test_the_next_page_records_its_events_after_a_launch_around_a_stuck_widget(tmp_path, shop, remote_headless_chromium):

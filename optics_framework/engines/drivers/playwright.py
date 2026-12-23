@@ -565,9 +565,12 @@ class Playwright(DriverInterface):
         stuck. The setup is left to finish on its own, once the frame answers or is gone, so it must note its own success.
         """
         reaching = asyncio.gather(setup, return_exceptions=True)
+        self._unanswered = [call for call in self._unanswered if not call.done()]
+        # The frame that holds up an earlier setup would hold up this one as well, so they share one action.
+        timeout_s = 0 if self._unanswered else self._action_timeout_s()
         # Before the wait, which the caller's own time limit may end first.
         self._unanswered.append(reaching)
-        done, _ = await asyncio.wait({reaching}, timeout=self._action_timeout_s())
+        done, _ = await asyncio.wait({reaching}, timeout=timeout_s)
         if not done:
             return False
         (failure,) = reaching.result()
@@ -578,10 +581,14 @@ class Playwright(DriverInterface):
     async def _record_streams(self):
         """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
         async def record():
-            await asyncio.gather(
+            # Both end before this does: a call left on its own would not count as unanswered.
+            for result in await asyncio.gather(
                 self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event),
                 self._context.add_init_script(self._STREAM_RECORDER),
-            )
+                return_exceptions=True,
+            ):
+                if isinstance(result, BaseException):
+                    raise result
             self._network.record_events()
 
         try:
@@ -1919,14 +1926,21 @@ class Playwright(DriverInterface):
     async def _start_failure_trace(self) -> None:
         if self._trace_output is None or self._tracing:
             return
-        context = self._context
+        context, output = self._context, self._trace_output
+
+        def wanted() -> bool:
+            # A run that has ended wants no trace, and the next one, with an output of its own, starts its own.
+            return context is self._context and output is self._trace_output
 
         async def start():
+            # Once started, a trace takes a snapshot of every frame around each step, which a stuck one would hold up.
+            frames = [frame for page in context.pages for frame in page.frames]
+            await asyncio.gather(*(frame.evaluate("0") for frame in frames), return_exceptions=True)
+            if not wanted():
+                return
             await context.tracing.start(screenshots=True, snapshots=True)
-            if context is self._context and self._trace_output is not None:
-                self._tracing = True
-            else:
-                # The run that wanted it has ended, and the next one starts its own.
+            self._tracing = wanted()
+            if not self._tracing:
                 await context.tracing.stop()
 
         try:
