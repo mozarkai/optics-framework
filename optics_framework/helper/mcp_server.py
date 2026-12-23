@@ -909,7 +909,7 @@ async def _act(action: Action, screen: str, session_id: str) -> Any:
             step = await slot.session.act(action)
         except Fail as fail:
             if fail.kind == "loop":
-                row = slot.session.refs.resolve(action.target)
+                row = slot.session.refs.resolve(action.target, action.accepts)
                 raise Fail("loop", f"{_head(action, row)} {fail}") from fail
             raise _with_hints(fail, action)
         return _step_reply(step, screen)

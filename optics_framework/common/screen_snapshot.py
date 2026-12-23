@@ -524,8 +524,8 @@ class RefTable:
         there = [r for r in now.latest.all_rows if _locator_rungs(r, now.latest) == rungs]
         return len(there) == 1 and self._place_key(ref) == now._place_key(there[0].ref)
 
-    def resolve(self, target: str) -> Row | None:
-        """The row a ref or an exact label names; None means: pass the raw target through."""
+    def resolve(self, target: str, accepts: str = "") -> Row | None:
+        """The row a ref or an exact label names, of those that take ``accepts`` when several do; None passes the raw target through."""
         target = (target or "").strip()
         snap = self.latest
         current = snap.all_rows if snap else ()
@@ -536,6 +536,9 @@ class RefTable:
         matches = [r for r in current if fold(r.name) == fold(target)]
         if len(matches) > 1:
             matches = [r for r in matches if r.act] or matches
+        if len(matches) > 1 and accepts:
+            # A control and the caption that names it share their text; only the control takes the action.
+            matches = [r for r in matches if accepts in r.act] or matches
         if len(matches) > 1:
             # An open menu is in front of the screen, so its item is the one meant (Spotify's Create > Playlist).
             menu = [r for r in matches if _is_menu(r)]
