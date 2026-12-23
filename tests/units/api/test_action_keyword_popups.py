@@ -375,15 +375,20 @@ class TestAPopupNoRuleCovers:
         decided(phone, PopupModel("tap Close")).action_keyword.press_element("Balance card")
         assert phone.taps == [MAYBE_LATER, CARD]
 
-    def test_a_popup_that_closes_while_the_model_decides_is_not_tapped(self, decided, run):
-        phone = Phone(app(), promotion())
+    @pytest.mark.parametrize(("page", "popup", "label"), [
+        pytest.param([], promotion, "tap Maybe Later", id="a popup"),
+        pytest.param([Node("Close", SAVINGS)], lambda: Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER)], dialog=True),
+                     "tap Close", id="a dialog over a page with the same control"),
+    ])
+    def test_a_popup_that_closes_while_the_model_decides_is_not_tapped(self, decided, run, page, popup, label):
+        phone = Phone([*page, *app()], popup())
 
         class Slow(PopupModel):
             def decide(self, situation, options):
                 phone.layers.clear()
                 return super().decide(situation, options)
 
-        decided(phone, Slow("tap Maybe Later")).action_keyword.press_element("Balance card")
+        decided(phone, Slow(label)).action_keyword.press_element("Balance card")
         assert phone.taps == [CARD]
         assert seen(run.drain(), "verdict", "action") == [("handled", "nothing: the popup went away by itself")]
 
