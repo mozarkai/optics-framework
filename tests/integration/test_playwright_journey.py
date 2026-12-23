@@ -1352,7 +1352,8 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
     assert run_project(project, use_printer=False) is True
 
 
-# The feed adds eight posts only when the reader nears its end, so post 33 exists after four loads and post 41 never.
+# The feed adds eight posts only when the reader nears its end, so post 33 exists after four loads.
+# A 16-post feed has no post 17, and its end is a few screens down, well inside the timeout on a slow runner.
 @pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
 def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_path, engine, device):
     feed = (FIXTURE / "feed.html").as_uri()
@@ -1364,8 +1365,8 @@ def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_
         "Assert Presence,Reading post 33,2",
     ], config=config)
     past_the_end = _project(tmp_path / "past_the_end", [
-        f"Launch App,{feed}",
-        "Scroll Until Element Appears,Open post 41,down,15",
+        f"Launch App,{feed}?posts=16",
+        "Scroll Until Element Appears,Open post 17,down,30",
     ], config=config)
 
     assert run_project(found, use_printer=False) is True
@@ -1373,7 +1374,7 @@ def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_
     report = ElementTree.parse(tmp_path / "past_the_end" / "execution_output" / "junit_output.xml")
     failed_scroll = report.find(".//kw[@name='Scroll Until Element Appears'][@status='FAIL']")
     assert failed_scroll is not None
-    assert "did not appear after scrolling down for 15s" in failed_scroll.attrib["message"]
+    assert "did not appear after scrolling down for 30s" in failed_scroll.attrib["message"]
     failures = json.loads((tmp_path / "past_the_end" / "execution_output" / "failed_steps_elements.json").read_text())
     assert any("You have seen every post" in json.dumps(e) for e in failures[0]["elements"])
 

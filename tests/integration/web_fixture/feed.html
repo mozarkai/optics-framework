@@ -16,7 +16,8 @@
   <p id="end" hidden>You have seen every post</p>
   <script>
     // Like a social feed: a page of posts loads only when the reader nears the end of the list.
-    const LAST = 40;
+    // ?posts=N shortens the feed, so a run can reach its end quickly.
+    const LAST = Number(new URLSearchParams(location.search).get('posts')) || 40;
     const feed = document.getElementById('feed');
     let shown = 0;
     let loading = false;
