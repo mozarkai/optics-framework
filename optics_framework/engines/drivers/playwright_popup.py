@@ -93,38 +93,40 @@ class PlaywrightPopupScreen(BlankScreen):
 
     @cached_property
     def _places(self) -> dict:
-        """The XPath of each element by its place among those of its tag. A browser keeps what <noscript> holds as text, so that is left out."""
+        """The XPath of each element by its place among those of its tag. A browser keeps what <noscript> holds as text, so
+        that is left out, and finds an <svg> only by its local name."""
         counts, places = Counter(), {}
         for node in self.root.xpath("//*[not(ancestor::noscript)]"):
             counts[node.tag] += 1
-            places[node] = f"(//{node.tag}[not(ancestor::noscript)])[{counts[node.tag]}]"
+            places[node] = f"(//*[local-name()='{node.tag}'][not(ancestor::noscript)])[{counts[node.tag]}]"
         return places
 
     def ways_out(self) -> list[WayOut]:
-        """The controls first, one named only by its ``aria-label``, such as a close icon, by that; then the other short texts."""
+        """The controls first, one named only by its ``aria-label``, such as a close icon, by that; then the other elements with a short text."""
         if not self.readable:
             return []
         dialogs = self.root.xpath(f"//*[@{_VISIBLE} = '1'][{_DIALOG}]") if self.dialog is not None else []
         scope = dialogs[-1] if dialogs else self.root
         controls, icons = [], {}
         for control in scope.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"):
-            shown = " ".join((control.get("value") or "" if control.tag == "input" else "".join(control.itertext())).split())
+            shown = " ".join((control.get("value") or "").split()) if control.tag == "input" else self._shown_in(control)
             if shown:
-                controls.append((shown, self._places.get(control, shown)))
+                controls.append((shown, self._places[control]))
             elif name := control.get("aria-label"):
-                icons.setdefault(f"tap {name} (icon)", self._places.get(control))
+                icons.setdefault(f"{name} (icon)", self._places[control])
         labels = {shown for shown, _ in controls}
+        # A text beside others in its element is offered as the whole of it, which is what a tap on the element hits.
+        holders = dict.fromkeys(node.getparent() if node.is_text else node.getparent().getparent() for node, _ in self._text_nodes(scope))
+        texts = [(text, self._places[holder]) for holder in holders if holder in self._places and (text := self._shown_in(holder)) not in labels]
         return [
             *taps(controls),
-            *(WayOut(label, PopupAction(type="tap", target=place)) for label, place in icons.items() if place),
-            *taps((text, self._place_of(node, text)) for node, text in self._text_nodes(scope) if text not in labels), way("key", "Escape"),
+            *(WayOut(f"tap {label}", PopupAction(type="tap", target=place)) for label, place in icons.items() if label not in labels),
+            *taps(texts), way("key", "Escape"),
         ]
 
-    def _place_of(self, node, text: str) -> str:
-        """The element that holds ``text`` and nothing else, or ``text`` itself: the middle of a larger element is not on it."""
-        holder = node.getparent()
-        alone = node.is_text and " ".join("".join(holder.itertext()).split()) == text
-        return self._places.get(holder, text) if alone else text
+    @staticmethod
+    def _shown_in(element) -> str:
+        return " ".join("".join(element.itertext()).split())
 
     @staticmethod
     def _text_nodes(scope) -> list[tuple]:

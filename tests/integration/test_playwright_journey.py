@@ -352,8 +352,10 @@ def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, wa
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 @pytest.mark.parametrize("control", [
-    "<button>Close</button>", "<div>Close</div>", '<button aria-label="Close"><svg width="9" height="9"></svg></button>',
-], ids=["a button", "a text", "an icon"])
+    "<button>Close</button>", "<div>Close</div>", "<div>Close<span> offer</span></div>",
+    '<button aria-label="Close"><svg width="9" height="9"></svg></button>',
+    '<svg role="button" aria-label="Close" width="20" height="20"><rect width="20" height="20"/></svg>',
+], ids=["a button", "a text", "a text beside another", "an icon", "an svg"])
 def test_a_decision_model_closes_the_dialog_and_not_the_page_behind_it(tmp_path, monkeypatch, engine, control):
     class Closes(ScriptedDecisionModel):
         def decide(self, situation, options):

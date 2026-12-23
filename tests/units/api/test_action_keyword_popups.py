@@ -392,6 +392,29 @@ class TestAPopupNoRuleCovers:
         assert phone.taps == [CARD]
         assert seen(run.drain(), "verdict", "action") == [("handled", "nothing: the popup went away by itself")]
 
+    def test_a_sensitive_rule_that_matches_only_once_the_model_has_decided_still_holds(self, decided, run):
+        phone = Phone(app(), promotion())
+
+        class Slow(PopupModel):
+            def decide(self, situation, options):
+                phone.layers[0].nodes.append(Node("Confirm with your PIN", (50, 90)))
+                return super().decide(situation, options)
+
+        action = decided(phone, Slow("tap Maybe Later"), rule("PIN", detect={"text_contains": ["your PIN"]}, sensitive=True)).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps, run.stop is not None) == (Code.E0408, [], True)
+
+    def test_a_crowded_screen_still_offers_the_back_key(self, decided):
+        phone = Phone(app(), Layer([Node(f"Offer {n}", (50, 50)) for n in range(80)]))
+        model = PopupModel("none")
+        action = decided(phone, model).action_keyword
+        with pytest.raises(OpticsError):
+            action.press_element("Balance card")
+        [(_, options)] = model.shown
+        assert "back" in [option.text for option in options]
+        assert len(options) == 61
+
     def test_a_dialog_that_stays_is_not_gone_because_the_page_behind_it_changed(self, decided, run):
         phone = Phone([Node("0:01", SAVINGS), *app()], Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER)], dialog=True))
 
