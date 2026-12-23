@@ -260,16 +260,22 @@ class PopupGuard:
             if rule is not None:
                 return self._handle(rule, now, check, matched)
             if decision is not None and chosen is not None:
-                # On another dialog, or on the page behind one that closed, the same label is another control.
-                ways = now.ways_out() if self._same_dialog(now, screen) else []
-                choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
-                return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
+                return self._chosen(decision, chosen, screen, now, check)
+            if decision is None:
+                screen = now
         stops = screen.has_dialog() if decision is None else decision.choice != NONE
         if stops:
             return self._unknown(screen, check, decision)
         self._no_popup = decision is not None
         self._event(check, Verdict.NONE.value, screen=screen, decision=decision)
         return NO_POPUP
+
+    def _chosen(self, decision: Decision, chosen: WayOut, screen: PopupScreen, now: PopupScreen, check: str) -> Outcome:
+        """Use what the model chose on ``screen``, as it is on the screen ``now``."""
+        # On another dialog, or on the page behind one that closed, the same label is another control.
+        ways = now.ways_out() if self._same_dialog(now, screen) else []
+        choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
+        return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
 
     @staticmethod
     def _same_dialog(now: PopupScreen, before: PopupScreen) -> bool:

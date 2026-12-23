@@ -341,7 +341,7 @@ def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, wa
     popup_driver.execute_script("html => { document.body.innerHTML = html; }", f"""
         <h1>Cart</h1><button>Buy</button><button hidden>Hidden</button>
         <div {dialog}><h2>Cookies</h2><p>We and our 1,204 partners store and read cookies on this device.</p>
-            <p>Ends soon. <a href="#">Buy now</a></p>
+            <p>Ends soon. <a href="#">Buy now</a></p><p>Later<button hidden></button></p>
             <button>Accept <b>all</b></button><button aria-label="Close"><svg width="9" height="9"></svg></button></div>
     """)
     found = [way.label for way in _read_popup_screen(popup_driver).ways_out()]
@@ -349,6 +349,7 @@ def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, wa
     assert "tap Close (icon)" in found
     offered = [label.removeprefix("tap ") for label in found[:-1] if not label.endswith("(icon)")]
     assert offered[:len(ways_out)] == [re.sub("<[^>]+>", "", label) for label in ways_out]
+    assert "Later" in offered
     assert "Ends soon. Buy now" not in offered
 
 

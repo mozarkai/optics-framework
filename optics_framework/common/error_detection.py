@@ -102,7 +102,7 @@ def _drop_hidden(soup: Any) -> None:
                 text.extract()
 
 
-def _shown_nodes(root: ET.Element) -> Iterator[ET.Element]:
+def shown_nodes(root: Any) -> Iterator[Any]:
     """The mobile nodes that show, in order. One that does not say follows the node around it; one that says so answers for
     itself, because an iOS container that is not visible can hold an element that is."""
     waiting = [(root, True)]
@@ -131,7 +131,7 @@ def extract_visible_text(page_source: str) -> str:
         root = ET.fromstring(page_source)  # nosec B314
     except ET.ParseError:
         return _lines(_MOBILE_TEXT_ATTRS_RE.findall(page_source))
-    return _lines(node.get(attr) or "" for node in _shown_nodes(root) for attr in MOBILE_TEXT_ATTRS)
+    return _lines(node.get(attr) or "" for node in shown_nodes(root) for attr in MOBILE_TEXT_ATTRS)
 
 
 def describe_detected_error(error: Dict) -> str:

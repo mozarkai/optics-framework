@@ -426,6 +426,19 @@ class TestAPopupNoRuleCovers:
         decided(phone, Slow("")).action_keyword.press_element("Balance card")
         assert phone.taps == taps
 
+    def test_a_dialog_that_comes_up_while_the_model_fails_to_answer_stops_the_step(self, decided):
+        phone, llm = Phone(app(), promotion()), ScriptedModel({"action": "give_up", "reason": "it is not here"})
+
+        class Down(PopupModel):
+            def decide(self, situation, options):
+                phone.layers.append(Layer([Node("Rate Us", (50, 50))], dialog=True))
+                return super().decide(situation, options)
+
+        action = decided(phone, Down(RuntimeError("503")), llm=llm).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps, llm.prompts) == (Code.E0206, [], [])
+
     def test_what_a_rule_does_leaves_the_model_its_own_two_actions(self, decided):
         phone = Phone(app(), Layer(rate_us().nodes, then=promotion("Gold", then=promotion("Silver"))))
         decided(phone, PopupModel("tap Maybe Later"), rule(POPUP_HANDLING)).action_keyword.press_element("Balance card")

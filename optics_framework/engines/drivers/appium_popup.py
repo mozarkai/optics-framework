@@ -5,7 +5,7 @@ from lxml import etree  # type: ignore[import-untyped]
 
 from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
-from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS
+from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS, shown_nodes
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.popup_screen import WayOut, taps, way
@@ -89,7 +89,8 @@ class AppiumScreen:
 
     @property
     def text(self) -> str:
-        return " ".join(self.texts())
+        """What a rule is matched against, which includes a text that the source marks as not shown."""
+        return " ".join(self._texts(self.nodes))
 
     @property
     def platform(self) -> Optional[str]:
@@ -145,7 +146,7 @@ class AppiumScreen:
         return None
 
     def texts(self) -> List[str]:
-        return self._texts(self.nodes)
+        return self._texts(shown_nodes(self.root)) if self.root is not None else []
 
     def ways_out(self) -> List[WayOut]:
         if self._alert_buttons:  # the system's alert is over everything else, and only the driver can answer it
