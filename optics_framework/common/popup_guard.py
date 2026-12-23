@@ -2,6 +2,7 @@
 
 The guard is built from plain callables, so it runs against fake screens with no device.
 """
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,7 @@ GONE_TIMEOUT = 5.0
 GONE_POLL = 0.5
 # The same popup may come up in every test case, so what a model decides is held by the limit per step alone; this one stops a runaway.
 DECIDED_PER_RUN = 1000
+_NUMBER = re.compile(r"\d+")
 
 
 class Verdict(str, Enum):
@@ -248,24 +250,33 @@ class PopupGuard:
         """The decision model's choice about a screen no rule matches; without one, a declared dialog stops the step."""
         if self._no_popup:
             return NO_POPUP
-        decision, chosen = way_out(self._decider, screen, self._step) if self._decider is not None else (None, None)
-        if decision is not None and chosen is not None:
-            # The model took its time: by now a rule may match, and the control's place may hold something else.
+        decision, chosen = None, None
+        if self._decider is not None:
+            decision, chosen = way_out(self._decider, screen, self._step)
+            # The model took its time: whatever it said, a rule may match by now, and the control's place may hold something else.
             self._screen = None
             now = self._read()
             rule, matched, _ = self._matching(rules, now)
             if rule is not None:
                 return self._handle(rule, now, check, matched)
-            # Once the dialog is gone, the same label is a control of the page behind it.
-            ways = now.ways_out() if now.has_dialog() == screen.has_dialog() else []
-            choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
-            return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
+            if decision is not None and chosen is not None:
+                # On another dialog, or on the page behind one that closed, the same label is another control.
+                ways = now.ways_out() if self._same_dialog(now, screen) else []
+                choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
+                return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
         stops = screen.has_dialog() if decision is None else decision.choice != NONE
         if stops:
             return self._unknown(screen, check, decision)
         self._no_popup = decision is not None
         self._event(check, Verdict.NONE.value, screen=screen, decision=decision)
         return NO_POPUP
+
+    @staticmethod
+    def _same_dialog(now: PopupScreen, before: PopupScreen) -> bool:
+        """Whether the dialog is the one the model saw, or there is still none. A countdown in its title does not make it another."""
+        if not (now.has_dialog() and before.has_dialog()):
+            return now.has_dialog() == before.has_dialog()
+        return _NUMBER.sub("", now.popup_title()) == _NUMBER.sub("", before.popup_title())
 
     @staticmethod
     def _decided_rule(choice: Choice, chosen: WayOut, screen: PopupScreen) -> PopupRule:
@@ -280,7 +291,7 @@ class PopupGuard:
     ) -> Outcome:
         run = self._run()
         # A model that is wrong picks another control on each screen, so all it does in a step counts together.
-        counted, decision = (rule.name, None) if choice is None else (POPUP_HANDLING, choice.decision)
+        counted, decision = (rule.name, None) if choice is None else (None, choice.decision)
         step_n, run_n = self._step_counts[counted] + 1, run.attempts[rule.name] + 1
         end = partial(self._end, screen=screen, check=check, rule=rule, matched=matched)
         before = self._save(self._io.screenshot(), "before")

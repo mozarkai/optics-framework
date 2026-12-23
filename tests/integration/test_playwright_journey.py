@@ -334,13 +334,14 @@ def test_popup_screen_reports_the_last_visible_dialog_and_its_labels(engine, pop
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 @pytest.mark.parametrize(("dialog", "ways_out"), [
-    ('role="dialog"', ["Accept <b>all</b>", "Cookies"]),
-    ("", ["Buy", "Accept <b>all</b>", "Cart", "Cookies"]),
+    ('role="dialog"', ["Buy now", "Accept <b>all</b>", "Cookies"]),
+    ("", ["Buy", "Buy now", "Accept <b>all</b>", "Cart", "Cookies"]),
 ], ids=["a declared dialog", "a plain overlay"])
 def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, ways_out):
     popup_driver.execute_script("html => { document.body.innerHTML = html; }", f"""
         <h1>Cart</h1><button>Buy</button><button hidden>Hidden</button>
         <div {dialog}><h2>Cookies</h2><p>We and our 1,204 partners store and read cookies on this device.</p>
+            <p>Ends soon. <a href="#">Buy now</a></p>
             <button>Accept <b>all</b></button><button aria-label="Close"><svg width="9" height="9"></svg></button></div>
     """)
     found = [way.label for way in _read_popup_screen(popup_driver).ways_out()]
@@ -348,6 +349,7 @@ def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, wa
     assert "tap Close (icon)" in found
     offered = [label.removeprefix("tap ") for label in found[:-1] if not label.endswith("(icon)")]
     assert offered[:len(ways_out)] == [re.sub("<[^>]+>", "", label) for label in ways_out]
+    assert "Ends soon. Buy now" not in offered
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
