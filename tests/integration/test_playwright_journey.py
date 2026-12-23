@@ -1598,7 +1598,8 @@ def slow_help_shop():
         "/": """<title>Shop</title><button onclick="window.open('/help')">Open help</button>
                 <button onclick="this.textContent = 'Added'">Add to cart</button>
                 <button onclick="window.open('/offers')">Open offers</button>
-                <button onclick="setTimeout(() => window.open('/offers'), 2500)">Chat later</button>""",
+                <button onclick="setTimeout(() => window.open('/offers'), 2500)">Chat later</button>
+                <p>Coupon</p><div onmouseup="window.open('/offers')">Drop to redeem</div>""",
         "/offers": "<title>Offers</title><h1>Two for one</h1>",
         "/help/en": "<title>Help</title><h1>Ask a question</h1>",
     }
@@ -1632,6 +1633,8 @@ def slow_help_shop():
     pytest.param(["Switch Window,Shop", "Press Element,Add to cart", "Sleep,4", "Assert Presence,Added"], id="stays-there-after-another-press"),
     pytest.param(["Switch Window,Shop", "Press Element,Open offers", "Assert Presence,Two for one", "Sleep,4",
                   "Assert Presence,Two for one"], id="follows-only-the-tab-a-later-press-opened"),
+    pytest.param(["Switch Window,Shop", "Long Press Element,Open offers", "Assert Presence,Two for one"], id="follows-the-tab-a-long-press-opened"),
+    pytest.param(["Switch Window,Shop", "Drag Element,Coupon,Drop to redeem", "Assert Presence,Two for one"], id="follows-the-tab-a-drag-opened"),
     pytest.param(["Switch Window,Shop", "Sleep,4", "Switch Window,Help", "Assert Presence,Ask a question"], id="can-still-switch-to-it"),
     pytest.param(["Switch Window,Shop", "Close Window", "Sleep,4", "Assert Presence,Ask a question"], id="follows-it-once-the-window-chosen-has-closed"),
     pytest.param(["Assert Presence,Ask a question,8"], id="follows-it-without-a-switch"),
