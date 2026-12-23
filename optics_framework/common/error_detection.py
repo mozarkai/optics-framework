@@ -6,7 +6,7 @@ one place.
 """
 import re
 import xml.etree.ElementTree as ET  # nosec B405
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.text_match import holds_words
@@ -102,6 +102,19 @@ def _drop_hidden(soup: Any) -> None:
                 text.extract()
 
 
+def _shown_nodes(root: ET.Element) -> Iterator[ET.Element]:
+    """The mobile nodes that show, in order. One that does not say follows the node around it; one that says so answers for
+    itself, because an iOS container that is not visible can hold an element that is."""
+    waiting = [(root, True)]
+    while waiting:
+        node, shown = waiting.pop()
+        said = [value for value in (node.get("displayed"), node.get("visible")) if value]
+        shown = "false" not in said if said else shown
+        if shown:
+            yield node
+        waiting.extend((child, shown) for child in reversed(node))
+
+
 def extract_visible_text(page_source: str) -> str:
     """The text a page source shows, one line for each separate text, so words of two labels never read as one phrase.
 
@@ -109,8 +122,8 @@ def extract_visible_text(page_source: str) -> str:
     (``ElementSourceInterface.get_shown_text``). It gives ``""`` when bs4 is unavailable or parsing fails: raw HTML
     would match on class names such as ``class="error"``.
 
-    Mobile XML gives the attributes that carry on-screen text, without nodes marked as not shown. Such a node can hold
-    one that shows, so each answers for itself. Malformed XML is read with a regex.
+    Mobile XML gives the attributes that carry on-screen text, without nodes marked as not shown. Malformed XML is read
+    with a regex.
     """
     if page_source.lstrip().lower().startswith(("<html", "<!doctype")):
         return _html_text(page_source)
@@ -118,8 +131,7 @@ def extract_visible_text(page_source: str) -> str:
         root = ET.fromstring(page_source)  # nosec B314
     except ET.ParseError:
         return _lines(_MOBILE_TEXT_ATTRS_RE.findall(page_source))
-    shown = (node for node in root.iter() if "false" not in (node.get("displayed"), node.get("visible")))
-    return _lines(node.get(attr) or "" for node in shown for attr in MOBILE_TEXT_ATTRS)
+    return _lines(node.get(attr) or "" for node in _shown_nodes(root) for attr in MOBILE_TEXT_ATTRS)
 
 
 def describe_detected_error(error: Dict) -> str:
