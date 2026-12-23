@@ -263,9 +263,13 @@ def test_header_names_are_lowercased_and_repeated_headers_joined():
         {"name": "Content-Type", "value": {"type": "string", "value": "application/json"}},
         {"name": "Vary", "value": {"type": "string", "value": "Accept"}},
         {"name": "vary", "value": {"type": "base64", "value": base64.b64encode(b"Origin").decode()}},
+        # Chrome sends the lines of a repeated header in one entry.
+        {"name": "Server-Timing", "value": {"type": "string", "value": "db;dur=5\napp;dur=9"}},
     ]}
 
-    assert _headers(response) == {"content-type": "application/json", "vary": "Accept, Origin"}
+    assert _headers(response) == {
+        "content-type": "application/json", "vary": "Accept, Origin", "server-timing": "db;dur=5, app;dur=9",
+    }
 
 
 @pytest.mark.parametrize(("version", "supported"), [("4.49.0", False), ("4.50.0", True), ("4.51.0", True)])

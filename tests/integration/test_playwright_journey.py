@@ -2435,6 +2435,10 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_a_repeated_header_reads_as_one_comma_list(orders_sdk):
+    network_checks.check_a_repeated_header_reads_as_one_comma_list(orders_sdk)
+
+
 def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
     network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
 

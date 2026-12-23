@@ -85,6 +85,12 @@ def check_binary_media_type_ignores_filename_parameter(sdk):
     assert sdk.wait_for_response("/api/binary")["reason"] == "binary"
 
 
+def check_a_repeated_header_reads_as_one_comma_list(sdk):
+    # The page's own Headers.get gives the same text.
+    sdk.execute_script("fetch('/api/repeated-header')")
+    assert sdk.wait_for_response("/api/repeated-header")["headers"]["x-pair"] == "a, b"
+
+
 def check_decoded_size_controls_response_capture(sdk, route, expected):
     sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
     response = sdk.wait_for_response(route)
