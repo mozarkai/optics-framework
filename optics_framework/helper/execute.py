@@ -10,13 +10,13 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api.keywords import device_keyword_names
-from optics_framework.common import test_context
+from optics_framework.api.keywords import device_keyword_names, keyword_shapes
+from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -26,8 +26,9 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
-    yaml_section_name,
+    yaml_section_kinds,
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
@@ -50,7 +51,8 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
-from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
+from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature, step_candidates
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -121,36 +123,17 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 
 def discover_templates(project_path: str) -> TemplateData:
-    """
-    Discover all image templates in the project directory.
-
-    :param project_path: The path to the project directory.
-    :type project_path: str
-
-    :return: TemplateData containing image name to path mappings.
-    :rtype: TemplateData
-    """
     template_data = TemplateData()
-    project_dir = Path(project_path)
-
-    # Common image extensions
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
-
-    for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
-            skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
-        ):
-            template_data.add_template(image_file.name, str(image_file))
+    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
+    for root, _dirs, files in walk_project(project_path):
+        for name in files:
+            if Path(name).suffix.lower() in image_extensions:
+                template_data.add_template(name, os.path.join(root, name))
     return template_data
 
 
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
-    """
-    Recursively search for CSV and YAML files under `folder_path` and categorize them by content.
-
-    Returns lists of discovered test case, module, element, api and error_definitions files
-    and an optional Config object (if a suitable YAML config is found).
-    """
+    """Recursively discover CSV and YAML project files and an optional Config."""
     *collections, config_obj, _config_path = _find_files_with_config_path(folder_path)
     return (*collections, config_obj)
 
@@ -167,7 +150,6 @@ def _find_files_with_config_path(
             file_path = os.path.join(root, fname)
             lname = fname.lower()
 
-            # Only consider common file extensions
             if lname.endswith((".yml", ".yaml")):
                 loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
                 if loaded is not config_obj:
@@ -207,7 +189,6 @@ def merge_project_popup_rules(rules: List[PopupRule], folder_path: str) -> List[
 
 
 def _initialize_file_collections():
-    """Initialize collections for different file types."""
     return {
         'test_case': [],
         'module': [],
@@ -220,14 +201,12 @@ def _initialize_file_collections():
 def _process_yaml_file(
     file_path: str, file_collections: dict, current_config: Config | None, folder_path: str
 ) -> Config | None:
-    """Process a YAML file for config detection and content categorization."""
     config_obj = _try_load_config_from_yaml(file_path, current_config, folder_path)
     _categorize_file_by_content(file_path, file_collections)
     return config_obj
 
 
 def _try_load_config_from_yaml(file_path: str, current_config: Config | None, folder_path: str) -> Config | None:
-    """Attempt to load configuration from YAML file."""
     try:
         yaml_data = load_project_yaml(file_path) or {}
 
@@ -247,7 +226,6 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
 
 
 def _is_config_file(yaml_data: dict) -> bool:
-    """Check if YAML data represents a configuration file."""
     if not isinstance(yaml_data, dict):
         return False
     if is_devices_block(yaml_data.get("devices")):
@@ -284,7 +262,6 @@ def _malformed_devices_block(folder_path: str, config_path: str | None = None) -
 
 
 def _process_csv_file(file_path: str, file_collections: dict):
-    """Process a CSV file and categorize by content."""
     try:
         _categorize_file_by_content(file_path, file_collections)
     except OpticsError as e:
@@ -292,7 +269,6 @@ def _process_csv_file(file_path: str, file_collections: dict):
 
 
 def _categorize_file_by_content(file_path: str, file_collections: dict):
-    """Categorize a file based on its content type."""
     content_type = identify_file_content(file_path)
 
     if "test_cases" in content_type:
@@ -308,12 +284,7 @@ def _categorize_file_by_content(file_path: str, file_collections: dict):
 
 
 def _identify_csv_content(headers: Optional[Set[str]]) -> Set[str]:
-    """
-    Identify content types based on CSV headers.
-
-    :param headers: Set of CSV header names.
-    :return: Set of content types ('test_cases', 'modules', 'elements').
-    """
+    """Return matching CSV content types from ``{'test_cases', 'modules', 'elements', 'error_definitions'}``."""
     content_types = set()
     if headers:
         if {"test_case", "test_step"}.issubset(headers):
@@ -336,57 +307,19 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
     return "element_name" in headers and any(h != "element_name" and h.startswith("element_") for h in headers)
 
 
-def _identify_yaml_content(data: Dict) -> Set[str]:
-    """
-    Identify content types based on YAML keys.
-
-    :param data: Dictionary loaded from YAML file.
-    :return: Set of content types ('test_cases', 'modules', 'elements', 'api').
-    """
-    keys = _normalize_yaml_keys(data)
-    # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
-    content_types = {section for key in keys if (section := yaml_section_name(key))}
-    if any(k in keys for k in ("api", "apis")):
-        content_types.add("api")
-
-    return content_types
-
-
-def _normalize_yaml_keys(data: Dict) -> Set[str]:
-    """
-    Return a set of normalized (lowercased and stripped) keys from a YAML mapping.
-
-    This centralizes the normalization logic so other functions can reuse it and
-    improves readability.
-    """
-    if not isinstance(data, dict):
-        return set()
-    return {str(k).strip().lower() for k in data.keys()}
-
-
 def identify_file_content(file_path: str) -> Set[str]:
-    """
-    Identify the content type of a file based on its headers (CSV) or keys (YAML).
-
-    :param file_path: Path to the file.
-    :return: Set of content types ('test_cases', 'modules', 'elements').
-    """
+    """Identify a CSV or YAML file's content types from ``{'test_cases', 'modules', 'elements', 'api', 'error_definitions'}``."""
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
-        return _identify_yaml_content(load_project_yaml(file_path) or {})
+        return yaml_section_kinds(load_project_yaml(file_path))
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """
-    Read and return the headers of a CSV file as a set.
-
-    :param file_path: Path to the CSV file.
-    :return: Set of header names or None if reading fails.
-    """
+    """Return lowercased CSV header names as a set, or ``None`` if reading the file fails."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
@@ -399,13 +332,7 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
 def validate_required_files(
     test_case_files: List[str], module_files: List[str], folder_path: str
 ) -> None:
-    """
-    Validate that required files (test cases and modules) are present; exit if missing.
-
-    :param test_case_files: List of test case file paths.
-    :param module_files: List of module file paths.
-    :param folder_path: Path to the project folder.
-    """
+    """Validate that required files (test cases and modules) are present; exit if missing."""
     if not test_case_files or not module_files:
         missing = [
             f
@@ -425,12 +352,7 @@ def filter_test_cases(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
 ) -> Dict[str, Any]:
-    """Narrow test cases to the include/exclude selection (see ``case_selection``).
-
-    Setup/teardown cases are the ones ``categorize_test_cases`` wires around
-    every test, so they always run; a name that merely contains "setup" but
-    runs as a regular test is filtered like any other.
-    """
+    """Filter regular test cases via include/exclude; wrapper setup/teardown cases always run."""
     *_, regular_test_cases = categorize_test_cases(test_cases_dict)
     return select_test_cases(
         test_cases_dict, include, exclude, selectable=regular_test_cases.keys()
@@ -463,10 +385,7 @@ def categorize_test_cases(
     Optional[Tuple[str, Any]],
     Dict[str, Any],
 ]:
-    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases.
-
-    :raises OpticsError: E0503 when two test cases are the same kind of setup or teardown.
-    """
+    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases; raises ``OpticsError`` (E0503) on duplicate setup or teardown kinds."""
     wrappers: Dict[CaseKind, Tuple[str, Any]] = {}
     regular_test_cases = {}
     for name, steps in test_cases_data.items():
@@ -497,35 +416,41 @@ def _second_wrapper(kind: CaseKind, first: str, second: str) -> OpticsError:
 def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]]:
     """Order the test cases to run: suite setup, each test wrapped in its setup and teardown, suite teardown.
 
-    :return: ``(name, steps, kind)`` triples; a test setup or teardown appears once per test, named after it.
+    Returns ``(name, steps, kind)`` triples; a test setup or teardown appears once per test, named after it.
     """
     suite_setup, suite_teardown, setup, teardown, regular_test_cases = (
         categorize_test_cases(test_cases_data)
     )
     queue: List[Tuple[str, Any, CaseKind]] = []
+    used = set(test_cases_data)
+
+    def wrapped(wrapper: Tuple[str, Any], name: str, kind: CaseKind) -> Tuple[str, Any, CaseKind]:
+        alias = f"{wrapper[0]} ({name})"
+        while alias in used:
+            alias += "#"
+        used.add(alias)
+        return alias, wrapper[1], kind
+
     if suite_setup:
         queue.append((*suite_setup, CaseKind.SUITE_SETUP))
     for name, steps in regular_test_cases.items():
         if setup:
-            queue.append((f"{setup[0]} ({name})", setup[1], CaseKind.SETUP))
+            queue.append(wrapped(setup, name, CaseKind.SETUP))
         queue.append((name, steps, CaseKind.TEST))
         if teardown:
-            queue.append((f"{teardown[0]} ({name})", teardown[1], CaseKind.TEARDOWN))
+            queue.append(wrapped(teardown, name, CaseKind.TEARDOWN))
     if suite_teardown:
         queue.append((*suite_teardown, CaseKind.SUITE_TEARDOWN))
     return queue
 
 
 def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[TestCaseNode]:
-    """
-    Create a linked list of TestCaseNode objects from the execution queue.
-
-    :param queue: Ordered ``(name, steps, kind)`` triples.
-    :return: Head of the TestCaseNode linked list, or None if empty.
-    """
+    """Build a ``TestCaseNode`` linked list from ordered ``(name, steps, kind)`` triples; returns its head or ``None`` if empty."""
     head = None
     for name, _, kind in reversed(queue):
-        head = TestCaseNode(name=name, kind=kind, next=head)
+        if kind is CaseKind.SETUP and head is not None:
+            head.starts_case_scope = False
+        head = TestCaseNode(name=name, kind=kind, starts_case_scope=kind is not CaseKind.TEARDOWN, next=head)
     return head
 
 
@@ -555,38 +480,16 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
-    """
-    Populate a TestCaseNode with its ModuleNodes and their KeywordNodes.
-
-    :param tc_node: TestCaseNode to populate.
-    :param modules: List of module names for the test case.
-    :param modules_data: ModuleData object containing module definitions.
-    """
     for module_name in modules:
         module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
         tc_node.add_module(module_node)
 
-        # Get the module definition (list of keywords) from ModuleData
         module_definition = modules_data.get_module_definition(module_name)
 
-        if module_definition:  # Check if the module definition exists
-            # Iterate through the keyword definitions in the list
+        if module_definition:
             for keyword_name, keyword_params in module_definition:
-                # Create a new KeywordNode for the current test case's module
                 keyword_node = KeywordNode(name=keyword_name, params=keyword_params)
                 module_node.add_keyword(keyword_node)
-
-
-def load_api_data(file_path: str) -> ApiData:
-    """Loads API data from a YAML file and validates it."""
-    if not os.path.exists(file_path):
-        raise OpticsError(Code.E0501, message=f"API specification file not found: {file_path}")
-    try:
-        return ApiData(**load_project_yaml(file_path))
-    except yaml.YAMLError as e:
-        raise OpticsError(Code.E0503, message=f"Error parsing YAML file: {e}", details={"exception": str(e)})
-    except Exception as e:
-        raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
 
 
 def _tag_case_owners(cases: list[tuple[str, Any, CaseKind]]) -> list[tuple[tuple[str, Any, CaseKind], str]]:
@@ -627,20 +530,12 @@ def _repeat_queue(
 def build_linked_list(
     test_cases_data: Dict[str, Any], modules_data: ModuleData, *, repeat: int = 1,
 ) -> TestCaseNode:
-    """
-    Build a nested linked list structure representing the test execution flow.
-
-    :param test_cases_data: Dictionary mapping test case names to a list of module names.
-    :param modules_data: Dictionary mapping module names to a list of (keyword, params) tuples.
-    :return: Head of the linked list of TestCaseNode objects representing the full execution flow.
-    """
     try:
         queue = get_execution_queue(test_cases_data)
         aliases = {}
         if repeat > 1:
             queue, aliases = _repeat_queue(queue, repeat)
 
-        # Create TestCaseNode linked list
         head = create_test_case_nodes(queue)
         if head is None:
             raise OpticsError(Code.E0702, message="No test cases found to build execution linked list.")
@@ -665,19 +560,9 @@ _SELENIUM_DEFAULT_URL = "http://127.0.0.1:4444/wd/hub"
 
 def _probe_tcp(url: str | None, default_port: int,
                timeout: float = _PREFLIGHT_SOCKET_TIMEOUT_S) -> bool:
-    """
-    Check whether something is listening at ``url`` with a short TCP probe.
+    """Run a plain TCP connect check (no HTTP/retries) so unreachable servers fail fast before driver startup.
 
-    Deliberately a plain socket attempt (no HTTP round-trip, no retries): it
-    only answers "is a server reachable there?" within ``timeout`` seconds.
-    Missing or unparseable URLs count as unreachable so callers can report the
-    real fix instead of an opaque driver error minutes into the run.
-
-    :param url: Server URL from config.yaml (e.g. ``http://127.0.0.1:4723``).
-    :param default_port: Port used when an ``http`` URL carries none; an ``https``
-        URL without a port means 443.
-    :param timeout: Seconds to wait for the connection.
-    :return: True when the TCP connection succeeds.
+    ``default_port`` is used when an ``http`` URL omits a port; an ``https`` URL without a port uses 443.
     """
     if not url or not url.strip():
         return False
@@ -697,15 +582,9 @@ def _probe_tcp(url: str | None, default_port: int,
 
 
 def _adb_device_count() -> int | None:
-    """
-    Count attached Android devices/emulators via ``adb devices``.
+    """Count ``device``-state entries after the ``adb devices`` header (ignoring offline entries and banners).
 
-    Counts only entries in the ``device`` state (offline/unauthorized entries
-    cannot be driven) and only after the "List of devices attached" header, so
-    daemon banners or error text are never mistaken for devices.
-
-    :return: Device count, or None when adb is missing or cannot be executed —
-             letting callers tell "no tooling installed" apart from "no device".
+    Returns ``None`` when ``adb`` is missing or cannot be executed, distinguishing missing tooling from zero devices.
     """
     adb = shutil.which("adb")
     if adb is None:
@@ -741,30 +620,9 @@ class StartProblem(BaseModel):
 
 
 def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
-    """
-    Beginner-facing environment gate for ``optics execute``, run before any
-    test executes so failures surface as guidance instead of a fake
-    "Launch App | PASS".
+    """Environment gate run before execution so driver/server errors surface as guidance instead of a fake PASS.
 
-    Checks enabled drivers in order until one can proceed:
-
-    - playwright: self-contained, skipped silently.
-    - selenium: probes the configured WebDriver URL (~2s).
-    - appium: probes the configured Appium server URL (~2s); when capabilities
-      say Android, additionally requires adb on PATH and one attached device.
-      iOS projects get the server probe only.
-
-    When every enabled driver is blocked, return the first startup problem so
-    the caller can explain why the run stopped. Dry runs never invoke this gate.
-    With no Config, there is nothing to check. ``BaseRunner._setup_session``
-    handles projects without an enabled driver.
-
-    Set the environment variable ``OPTICS_SKIP_PREFLIGHT`` to ``1`` or
-    ``true`` to skip the entire preflight (e.g. for CI images where servers
-    are known-good or intentionally absent).
-
-    :param config: The project's resolved configuration.
-    :param folder_path: Project folder, used in the re-run hint.
+    Skipped on dry runs or when ``OPTICS_SKIP_PREFLIGHT`` is ``1``/``true``. ``folder_path`` is used only in the re-run hint.
     """
     if os.environ.get(_PREFLIGHT_SKIP_ENV, "").strip().lower() in {"1", "true"}:
         return None
@@ -806,10 +664,8 @@ def start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None
     return _first_start_problem(runner, folder_path) or _connect_problem(runner)
 
 
-def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
-    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
-    asked: list[int] = []
-
+@contextmanager
+def _hold_driver_start(asked: list[int]) -> Iterator[None]:
     def hold(signum: int, frame) -> None:
         # The server finishes a session that is starting, and only a session that Optics knows can be ended.
         if asked:
@@ -817,13 +673,37 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
         asked.append(signum)
         internal_logger.warning("The run stops when the session that is starting is ready. Stop again to not wait for it.")
 
+    with stops(hold):
+        yield
+
+
+@contextmanager
+def _isolated_case_start() -> Iterator[None]:
+    asked: list[int] = []
+    try:
+        with _hold_driver_start(asked):
+            yield
+    finally:
+        if asked:
+            _stop_run(asked[0], None)
+
+
+def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
+    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
+    asked: list[int] = []
+
     def stop_if_asked() -> None:
         if asked:
             _stop_run(asked[0], None)
 
-    with stops(hold), runner.connecting(asked):
+    with _hold_driver_start(asked), runner.connecting(asked):
         try:
-            runner.manager.sessions[runner.session_id].connect(stop_if_asked)
+            session = runner.manager.sessions[runner.session_id]
+            if session.config.case_isolation:
+                session.validate_case_isolation()
+                stop_if_asked()
+            else:
+                session.connect(stop_if_asked)
         except BaseException as error:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
@@ -874,7 +754,6 @@ def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool 
 
 
 def _preflight_selenium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
-    """Probe the configured Selenium/WebDriver URL."""
     url = details.url or _SELENIUM_DEFAULT_URL
     if not _probe_tcp(url, default_port=4444):
         return StartProblem(lines=[
@@ -904,7 +783,6 @@ class RunnerArgs(BaseModel):
     @field_validator("folder_path")
     @classmethod
     def folder_path_must_exist(cls, v: str) -> str:
-        """Ensure folder_path is an existing directory."""
         abs_path = os.path.abspath(v)
         if not os.path.isdir(abs_path):
             raise OpticsError(Code.E0501, message=f"Invalid project folder: {abs_path}")
@@ -913,8 +791,11 @@ class RunnerArgs(BaseModel):
     @field_validator("runner")
     @classmethod
     def strip_runner(cls, v: str) -> str:
-        """Strip whitespace from runner."""
         return v.strip()
+
+
+def _abort_unreadable(error: OpticsError) -> NoReturn:
+    abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
 
 
 class BaseRunner:
@@ -953,7 +834,6 @@ class BaseRunner:
         if not self.test_cases_data:
             internal_logger.debug(f"No test cases found in {test_case_files}")
 
-        # Set self.config from config.yaml (or default if missing)
         if config_obj is not None:
             self.config = config_obj
             self.config.project_path = self.folder_path
@@ -986,29 +866,53 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
+        self.test_cases_data: Dict[str, Any] = {}
+        defined_in: Dict[str, str] = {}
         try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
+            for file_path in test_case_files:
+                for name, steps in _reader_for(file_path).read_test_cases(file_path).items():
+                    if name in defined_in:
+                        self._exit_duplicate_test_case(name, defined_in[name], file_path)
+                    defined_in[name] = file_path
+                    self.test_cases_data[name] = steps
         except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+            _abort_unreadable(e)
+
+    def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
+        """One of the two would silently not run, and which one depends on the order the files are read in."""
+        first, second = sorted(Path(os.path.relpath(path, self.folder_path)).as_posix() for path in (first, second))
+        error = OpticsError(Code.E0503, message=(
+            f"Test case '{name}' is defined in {first} and {second}.\n"
+            "Rename one, or move its steps into the other."
+        ))
+        internal_logger.error(error.message)
+        abort_with_panel(error.message.splitlines(), error.code.value)
 
     def _load_modules(self, module_files):
-        self.modules_data: ModuleData = load_modules(module_files)
+        try:
+            self.modules_data: ModuleData = load_modules(module_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        try:
+            self.elements_data: ElementData = load_elements(element_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        try:
+            self.api_data: ApiData = read_api_files(api_files, self.folder_path)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
         for file_path in error_definition_files:
             raw = self.csv_reader.read_error_definitions(file_path)
-            for code, meta in raw.items():
-                self.error_definitions_data.add_error(code, **meta)
+            for code, definitions in raw.items():
+                for meta in definitions:
+                    self.error_definitions_data.add_match(code, **meta)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""
@@ -1018,12 +922,9 @@ class BaseRunner:
             abort_with_panel([e.message, "", "Fix that popup_rules.json, then re-run."], e.code.value)
 
     def _load_templates(self):
-        """Load template data by discovering image files in the project directory."""
         self.templates_data: TemplateData = TemplateData()
         if hasattr(self.config, 'project_path') and self.config.project_path:
             self.templates_data = discover_templates(self.config.project_path)
-
-
 
     def _filter_and_build_execution_queue(self):
         if not self.test_cases_data:
@@ -1056,10 +957,7 @@ class BaseRunner:
         self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
 
     def _run_on(self, device: str) -> None:
-        """Run as a devices run of ``device`` alone: every step on it, and its outputs in a folder of its own.
-
-        The block keeps its other devices: only a named device gets a session, and a device's shared element sources
-        leave out those of a driver that only another device enables."""
+        """Scope every step and output path to ``device``, keeping other devices in the block so shared element sources filter out other drivers."""
         output = self.config.execution_output_path or os.path.join(self.folder_path, "execution_output")
         self.config.execution_output_path = os.path.join(output, device)
         # A failure's screenshot is saved into it before any report creates it.
@@ -1082,7 +980,6 @@ class BaseRunner:
             abort_with_panel(problems, Code.E0503.value)
 
     def _exit_no_test_cases(self) -> None:
-        """Exit with actionable guidance when the project has no test cases."""
         message = (
             f"No test cases to run in {self.folder_path}.\n"
             "Your test_cases file has no rows yet — a freshly created project "
@@ -1153,24 +1050,16 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = device_keyword_names()
-        modules = self.modules_data.modules
-        pending = [name for steps in self.filtered_test_cases.values() for name in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in device_keywords:
-                    return True
-                pending.extend([keyword, *params])
-        return False
+        return project_uses_keywords(
+            self.filtered_test_cases,
+            self.modules_data.modules,
+            device_keyword_names(),
+            self.elements_data,
+        )
 
     async def run(self, mode: str):
-        """Run the specified mode using ExecutionEngine."""
         token = test_context.repeat_recorder.set(self.repeat_recorder)
+        startup = test_context.case_start_guard.set(_isolated_case_start)
         try:
             params = ExecutionParams(
                 session_id=self.session_id,
@@ -1188,6 +1077,7 @@ class BaseRunner:
             raise
         finally:
             test_context.repeat_recorder.reset(token)
+            test_context.case_start_guard.reset(startup)
             try:
                 if self.repeat_recorder is not None:
                     self.repeat_recorder.finish_interrupted()
@@ -1202,8 +1092,7 @@ class BaseRunner:
         return nullcontext()
 
     def report_no_start(self, problem: StartProblem | None = None) -> None:
-        """Report every queued test case of a run that ends before its first step: as an error when the run could not
-        start, and as not run when a stop ended it."""
+        """Report queued cases for an unstarted run (as error on startup failure, or not-run on stop)."""
         handler = get_junit_handler_registry().get_handler(self.session_id)
         if handler is not None:
             handler.plan_run(
@@ -1212,7 +1101,6 @@ class BaseRunner:
             )
 
     def cleanup(self):
-        """Clean up session resources."""
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
@@ -1221,7 +1109,6 @@ class BaseRunner:
 
 class ExecuteRunner(BaseRunner):
     async def execute(self):
-        """Execute test cases."""
         return await self.run("batch")
 
 
@@ -1229,7 +1116,6 @@ class DryRunRunner(BaseRunner):
     opens_devices = False
 
     async def execute(self):
-        """Perform dry run of test cases."""
         return await self.run("dry_run")
 
 
@@ -1257,7 +1143,6 @@ def execute_main(
     *,
     repeat: int = 1,
 ):
-    """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
     try:
         passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat)
@@ -1279,14 +1164,7 @@ def run_project(
     *,
     repeat: int = 1,
 ) -> bool:
-    """Execute a project; True when nothing failed.
-
-    ``include``/``exclude`` replace the selection in config.yaml when either
-    is given. ``output`` picks how progress is shown; without it ``use_printer``
-    picks ``auto`` or ``none``. A run that cannot start shows why, writes its
-    report and returns False. Split out of ``execute_main`` so an in-process
-    caller can read the outcome instead of catching the ``SystemExit`` the CLI
-    reports failure with."""
+    """Execute a project and return True when nothing failed (split from ``execute_main`` so in-process callers avoid ``SystemExit``)."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude, repeat=repeat,
@@ -1352,8 +1230,7 @@ def stops(handler):
 
 
 def run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C, SIGTERM and Ctrl-Break raise in it at once, so the cleanup that writes the JUnit report and ends
-    the sessions runs."""
+    """Run ``coroutine`` with stop signals raising immediately so JUnit/session cleanup runs."""
     with stops(_stop_run):
         return asyncio.run(coroutine)
 
@@ -1384,7 +1261,6 @@ def dryrun_main(
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
 ):
-    """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
@@ -1412,3 +1288,82 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def _known_names(elements: ElementData, token: str) -> List[str]:
+    """The names a run can read ``token`` as: every value of a whole ``${name}``, else ``token`` with known ``${name}`` filled in."""
+    return [str(name).strip() for name in utils.with_known_values(elements, [token])]
+
+
+def _condition_targets(written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``Condition`` step can run: a module used as a condition, each branch target and the else target."""
+    called: List[str] = []
+    for i, token in enumerate(written):
+        is_condition = i % 2 == 0 and i < len(written) - 1
+        for name in _known_names(elements, token):
+            called.append(name.removeprefix("!").strip() if is_condition else name)
+    return called
+
+
+def _bound_modules(method: Any, param: str, written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``runs_module`` keyword can bind to ``param``, trying each value the fallback ladder tries."""
+    signature = readable_signature(method)
+    if signature is None:
+        return []
+    try:
+        candidates = step_candidates(method, written, elements)
+    except OpticsError:  # an undefined ${name} fails the step before it runs a module
+        return []
+    first = [options[0] for options in candidates]
+    targets: List[str] = []
+    for index, options in enumerate(candidates):
+        for option in options:
+            positional, named = split_params_by_signature(method, [*first[:index], option, *first[index + 1:]])
+            try:
+                bound = signature.bind(*positional, **named).arguments.get(param)
+            except TypeError:  # params the keyword cannot take fail the step before it runs a module
+                continue
+            if isinstance(bound, str):
+                targets.extend(_known_names(elements, bound))
+    return targets
+
+
+def _invoked_modules(
+    keyword: str,
+    params: List[str],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    builtins: Mapping[str, Any],
+    elements: ElementData,
+) -> List[str]:
+    """Modules that ``FlowControl._execute_single_keyword`` can run for this step: a keyword wins over a same-named module."""
+    name = "_".join(keyword.split()).lower()
+    method = builtins.get(name)
+    if method is None:
+        return [keyword] if keyword in modules else []
+    written, _ = utils.split_store_as(params)
+    if name == "condition":
+        return _condition_targets(written, elements)
+    param = getattr(method, "_runs_module", None)
+    return [] if param is None else _bound_modules(method, param, written, elements)
+
+
+def project_uses_keywords(
+    test_cases: Mapping[str, Iterable[Any]],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    target_keywords: Collection[str],
+    elements: ElementData,
+) -> bool:
+    """True when a module the test cases can reach runs one of ``target_keywords``."""
+    builtins = keyword_shapes()
+    pending = [str(step) for steps in test_cases.values() for step in steps]
+    seen: Set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in modules:
+            continue
+        seen.add(name)
+        for keyword, params in modules[name]:
+            if "_".join(keyword.split()).lower() in target_keywords:
+                return True
+            pending.extend(_invoked_modules(keyword, params, modules, builtins, elements))
+    return False

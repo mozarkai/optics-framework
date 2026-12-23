@@ -28,15 +28,6 @@ PHONES = {
 API = pathlib.Path(__file__).parents[1] / "mock_servers" / "api.yaml"
 
 
-def _by_handle(optics, device):
-    return optics.device(device)
-
-
-def _by_use_device(optics, device):
-    optics.use_device(device)
-    return optics
-
-
 @pytest.fixture
 def riders(chromium):
     optics = Optics(RIDERS)
@@ -44,18 +35,17 @@ def riders(chromium):
     optics.quit()
 
 
-@pytest.mark.parametrize("on", [_by_handle, _by_use_device], ids=["optics.device", "Use Device"])
-def test_a_script_drives_two_browsers_with_their_own_values_and_one_store(riders, on):
+def test_a_script_drives_two_browsers_with_their_own_values_and_one_store(riders):
     with pytest.raises(OpticsError) as bare:
         riders.launch_app(STORE)
     for device in ("PH1", "PH2"):
-        on(riders, device).launch_app(STORE)
-        on(riders, device).enter_text("#email", "${email}")
-    on(riders, "PH1").enter_text("#password", "secret")
-    on(riders, "PH1").press_element("Sign in")
-    on(riders, "PH1").store_element("greeting", on(riders, "PH1").get_text("#welcome p"))
-    on(riders, "PH2").enter_text("#password", "${greeting}, ${unknown}")
-    typed = [on(riders, device).get_text(field) for device, field in [("PH1", "#email"), ("PH2", "#email"), ("PH2", "#password")]]
+        riders.device(device).launch_app(STORE)
+        riders.device(device).enter_text("#email", "${email}")
+    riders.device("PH1").enter_text("#password", "secret")
+    riders.device("PH1").press_element("Sign in")
+    riders.device("PH1").store_element("greeting", riders.device("PH1").get_text("#welcome p"))
+    riders.device("PH2").enter_text("#password", "${greeting}, ${unknown}")
+    typed = [riders.device(device).get_text(field) for device, field in [("PH1", "#email"), ("PH2", "#email"), ("PH2", "#password")]]
     with pytest.raises(OpticsError) as held:
         riders.add_element("email", "someone@example.com")
     riders.use_device("PH2")
@@ -126,6 +116,21 @@ def test_apis_error_definitions_and_popup_rules_added_after_setup_reach_every_ph
     taps = {name: server.commands("tap") for name, server in servers.items()}
     assert (sent, errors, codes, taps) == (
         ["GEN"], [[], ["RATE"]], ["4711", "4711"], {"PH1": [], "PH2": [("tap", [(300, 350)])]})
+
+
+@pytest.mark.parametrize("definitions", [
+    pytest.param({"RATE": {"match_string": "rate us"}}, id="one definition"),
+    pytest.param({"RATE": [{"match_string": "not shown"}, {"match_string": "rate us"}]}, id="a list of definitions"),
+])
+def test_a_script_finds_an_error_by_any_definition_of_its_code(servers, definitions):
+    servers["PH1"].page = RATE_US
+    optics = Optics(PHONES)
+    try:
+        optics.add_error_definitions(definitions)
+        found = [(entry["error_code"], entry["match_string"]) for entry in optics.device("PH1").capture_and_detect()]
+    finally:
+        optics.quit()
+    assert found == [("RATE", "rate us")]
 
 
 @pytest.mark.parametrize("refused, sources, error, sessions", [

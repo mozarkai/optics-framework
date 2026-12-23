@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import socket
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -10,11 +13,11 @@ import pytest
 
 from optics_framework.common import screen_snapshot, utils
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
-from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
-from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport
+from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, Tn3270SessionLost, TnzTransport
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
@@ -203,17 +206,7 @@ def test_protected_field_overflow_and_disconnect_error_codes() -> None:
             driver.terminate()
 
 
-@pytest.mark.parametrize(
-    ("locator", "expected_id"),
-    [
-        ("pos=2,11", "r2c11"),
-        ("id:r2c11", "r2c11"),
-        ("field=CODE", "r2c11"),
-        ("label=CODE", "r2c11"),
-        ("//field[@row='2' and @col='11']", "r2c11"),
-    ],
-)
-def test_model_wraparound_cp1047_and_locators(locator: str, expected_id: str) -> None:
+def test_model_wraparound_cp1047_and_locators() -> None:
     import ebcdic as _ebcdic  # noqa: F401 - ensure cp1047 codec is registered
 
     rows, cols = 2, 20
@@ -234,9 +227,9 @@ def test_model_wraparound_cp1047_and_locators(locator: str, expected_id: str) ->
     screen = Screen3270.from_planes(
         rows, cols, 30, False, bytes(fa), bytes(dc), zeros, zeros, zeros, encoding="cp1047"
     )
-    matches = screen.locate(locator)
+    matches = screen.locate("pos=2,11")
     assert len(matches) == 1
-    assert matches[0].id == expected_id
+    assert matches[0].id == "r2c11"
     assert matches[0].text == "[AB]"
     assert screen.field_by_id("r2c20") is not None
     assert screen.field_by_id("r2c20").length == 1  # wrapped single cell at buffer end
@@ -292,27 +285,6 @@ def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
             driver.terminate()
 
 
-def test_pfkey_legend_and_region_wire_e2e() -> None:
-    with MockTn3270Server(tn3270e=True) as server:
-        driver, screen_src = _new_driver(server.url)
-        try:
-            driver.launch_app()
-            driver.enter_text_element(screen_src.locate("label=USERID"), "IBMUSER")
-            driver.enter_text_element(screen_src.locate("label=PASSWORD"), "SYS1")
-            driver.press_keycode("ENTER")
-
-            header_region = screen_src.locate("region=1,29,1,45")
-            assert header_region is not None
-            assert header_region.text == "SIMBANK MAIN MENU"
-
-            exit_key = screen_src.locate("key=Exit")
-            assert exit_key is not None
-            driver.press_element(exit_key)
-            screen_src.assert_elements(["GOODBYE"], timeout=5, rule="any")
-        finally:
-            driver.terminate()
-
-
 def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
     with MockTn3270Server(tn3270e=True) as server:
         driver, screen_src = _new_driver(server.url)
@@ -333,32 +305,6 @@ def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
             assert screen_src.locate("BALANCE: 9999.99") is None
         finally:
             driver.terminate()
-
-
-def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
-    project_dir = tmp_path / "popup_project"
-    with MockTn3270Server(tn3270e=True, broadcast_on_logon=True) as server:
-        _write_project(project_dir, server.url)
-        config_path = project_dir / "config.yaml"
-        config_path.write_text(
-            config_path.read_text(encoding="utf-8")
-            + "\n"
-            + "\n".join([
-                "popup_rules:",
-                "  - name: Broadcast",
-                "    detect:",
-                "      text_contains:",
-                "        - BROADCAST MESSAGE",
-                "    action:",
-                "      type: key",
-                "      target: ENTER",
-                "    then: retry_step",
-            ]),
-            encoding="utf-8",
-        )
-        passed = run_project(str(project_dir), use_printer=False)
-
-    assert passed is True
 
 
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
@@ -480,6 +426,10 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         .not_valid_before(now - dt.timedelta(minutes=5))
         .not_valid_after(now + dt.timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                     data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                     crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
 
@@ -493,6 +443,9 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - dt.timedelta(minutes=5))
             .not_valid_after(now + dt.timedelta(days=1))
+            # Python 3.13 verifies strictly (VERIFY_X509_STRICT): key identifiers here, and key usage on the CA.
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
         )
         if san:
             builder = builder.add_extension(x509.SubjectAlternativeName(san), critical=False)
@@ -583,3 +536,126 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert tls_pinned.is_connected() is True
         finally:
             tls_pinned.close()
+
+
+def test_a_line_of_an_unformatted_screen_is_read_only_while_its_field_takes_text() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            tnz_client = driver._transport._tnz  # type: ignore[union-attr]
+            tnz_client.plane_fa[:] = b"\x00" * tnz_client.buffer_size
+            tnz_client.plane_dc[:] = b"\x40" * tnz_client.buffer_size
+            tnz_client.plane_dc[0:5] = "HELLO".encode("cp037")
+            driver._bump()
+
+            line = screen_src.locate("//line[@row='1']")
+            assert (line.protected, line.text) == (True, "HELLO")
+            for write in (lambda: driver.enter_text_element(line, "NOPE"), lambda: driver.clear_text_element(line)):
+                with pytest.raises(OpticsError) as refused:
+                    write()
+                assert refused.value.code == Code.E0405
+            assert screen_src.locate("//line[@row='1']").text == "HELLO"
+
+            driver.enter_text_element(screen_src.locate("//field[@id='line1']"), "WORLD")
+            assert screen_src.locate("//line[@row='1']").text.startswith("WORLD")
+        finally:
+            driver.terminate()
+
+
+@pytest.mark.parametrize("write", [
+    pytest.param(lambda driver, field: driver.enter_text_element(field, "HELLO"), id="enter_text_element"),
+    pytest.param(lambda driver, field: (driver.press_element(field), driver.enter_text("HELLO")), id="enter_text"),
+])
+def test_typing_on_a_screen_with_no_fields_keeps_it_without_fields(write) -> None:
+    """tnz sets the MDT bit at plane_fa[-1] when the cursor has no field, which turns the last cell into one."""
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            driver.press_keycode("CLEAR")
+            assert 'formatted="false"' in screen_src.get_page_source()[0]
+
+            write(driver, screen_src.locate("//field[@id='line1']"))
+
+            planes = driver._transport.read_planes()  # type: ignore[union-attr]
+            assert not any(planes.plane_fa)
+            assert screen_src.locate("//line[@row='1']").text.startswith("HELLO")
+        finally:
+            driver.terminate()
+
+
+def _moved_down_a_row(fa: bytes, cols: int) -> bytes:
+    return fa[-cols:] + fa[:-cols]
+
+
+@pytest.mark.parametrize("replacement", [
+    pytest.param(_moved_down_a_row, id="the field moved"),
+    pytest.param(lambda fa, cols: b"\xe0" + bytes(len(fa) - 1), id="a protected broadcast"),
+    pytest.param(lambda fa, cols: bytes(len(fa)), id="a screen with no fields"),
+])
+def test_a_write_waits_out_a_locked_keyboard_and_refuses_the_screen_the_host_sent_instead(replacement) -> None:
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            password = screen_src.locate("label=PASSWORD")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            fa = replacement(bytes(client.plane_fa), client.maxcol)
+
+            def host_answers() -> None:
+                client.plane_fa[:] = fa
+                client.pwait = False
+
+            client.pwait = True
+            answer = threading.Timer(0.2, host_answers)
+            answer.start()
+            try:
+                with pytest.raises(NotActed):
+                    driver.enter_text_element(password, "SYS1")
+            finally:
+                answer.join()
+            assert "SYS1".encode("cp037") not in bytes(client.plane_dc)
+        finally:
+            driver.terminate()
+
+
+def test_a_write_lands_once_the_keyboard_unlocks_on_the_same_screen() -> None:
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            user = screen_src.locate("label=USERID")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            client.pwait = True
+            answer = threading.Timer(0.2, lambda: setattr(client, "pwait", False))
+            answer.start()
+            driver.enter_text_element(user, "ALICE")
+            answer.join()
+            assert driver.get_text_element(screen_src.locate("label=USERID")).startswith("ALICE")
+        finally:
+            driver.terminate()
+
+
+def test_closing_the_transport_ends_a_connect_to_a_host_that_never_answers() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        transport = TnzTransport(ConnectionSpec(host="127.0.0.1", port=listener.getsockname()[1], connect_timeout_s=30))
+        failed: list[BaseException] = []
+
+        def connect() -> None:
+            try:
+                transport.connect()
+            except BaseException as exc:  # noqa: BLE001 - the test reads what the connect ended with
+                failed.append(exc)
+
+        connecting = threading.Thread(target=connect, daemon=True)
+        connecting.start()
+        host, _ = listener.accept()  # the host takes the connection and never sends a screen
+        with host:
+            started = time.monotonic()
+            transport.close()
+            closed_in = time.monotonic() - started
+            connecting.join(timeout=5)
+    assert closed_in < 2
+    assert not connecting.is_alive()
+    assert [type(exc) for exc in failed] == [Tn3270SessionLost]

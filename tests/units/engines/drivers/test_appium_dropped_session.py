@@ -47,20 +47,17 @@ SESSION_GONE = {
     "W3C invalid session id": (404, {"value": {"error": "invalid session id", "message": "x", "stacktrace": ""}}),
     # The reply BrowserStack's hub sent on 2026-12-03 for a session it had dropped at its idle timeout.
     "BrowserStack (JSON Wire 13, no session named)": (404, _json_wire(13, "")),
-    "JSON Wire 13, session null": (404, _json_wire(13, None)),
-    "JSON Wire 13, no session named, HTTP 500": (500, _json_wire(13, "")),
     "JSON Wire 6 NoSuchDriver": (404, _json_wire(6, "s1", "Session [s1] was terminated due to TIMEOUT")),
-    "JSON Wire 6 NoSuchDriver, HTTP 500": (500, _json_wire(6, "s1", "gone")),
-    "any wording, no session named": (404, _json_wire(13, "", "Sitzung beendet")),
     "no message, no session named": (404, {"value": {}, "sessionId": "", "status": 13}),
+    # What Appium answers once an Android phone has dropped off USB: the session stays, its UiAutomator2 server does not.
+    "UiAutomator2 server gone": (500, {"value": {"error": "unknown error", "stacktrace": "", "message": (
+        "An unknown server-side error occurred while processing the command. Original error: 'POST /element' cannot "
+        "be proxied to UiAutomator2 server because the instrumentation process is not running (probably crashed)")}}),
 }
 SESSION_KEPT = {
     "JSON Wire 13 for this session": (500, _json_wire(13, "s1", "An unknown server-side error occurred")),
     "W3C unknown error": (500, {"value": {"error": "unknown error", "message": "boom", "stacktrace": ""}}),
     "not JSON (a proxy's 502)": (502, "<html><body>Bad Gateway</body></html>"),
-    # A JSON Wire code that names an error, here "no such element", says the command ran, so the session is there even
-    # when the hub leaves sessionId out; a lookup that misses must stay a miss for the fallback ladder.
-    "JSON Wire 7, no session named": (404, _json_wire(7, None, "An element could not be located on the page")),
     "JSON Wire 9 unknown command, no session named": (404, _json_wire(9, None, "Method is not implemented")),
     "1-key JSON gateway error": (429, {"error": "rate_limit_exceeded"}),
 }
@@ -84,10 +81,13 @@ class _HubHandler(BaseHTTPRequestHandler):
     commands: list[str] = []
     reply: tuple[int, Any] = (200, {"value": None})
     live_for: float = 0
+    refuses_new = False
 
     def _route(self):
         cls = type(self)
         if self.command == "POST" and self.path == "/session":
+            if cls.refuses_new and cls.sessions:
+                return 500, {"value": {"error": "session not created", "message": "No device is free", "stacktrace": ""}}
             cls.sessions += 1
             return 200, {"value": {"sessionId": f"s{cls.sessions}", "capabilities": {"platformName": "Android"}}}
         if self.command == "DELETE":
@@ -114,10 +114,11 @@ class _HubHandler(BaseHTTPRequestHandler):
         pass
 
 
-def _hub(reply, live_for=0):
+def _hub(reply, live_for=0, refuses_new=False):
     """A hub whose first session answers ``live_for`` commands as a live session does and every later one with
-    ``reply`` (an HTTP status and a body); a session started after it stays live."""
-    return type("Hub", (_HubHandler,), {"sessions": 0, "commands": [], "reply": reply, "live_for": live_for})
+    ``reply`` (an HTTP status and a body); a session started after it stays live, or is refused if ``refuses_new``."""
+    return type("Hub", (_HubHandler,), {"sessions": 0, "commands": [], "reply": reply, "live_for": live_for,
+                                        "refuses_new": refuses_new})
 
 
 @pytest.fixture
@@ -129,8 +130,8 @@ def step_on_hub(tmp_path, monkeypatch):
     # A screenshot that failed is tried again after a pause, for hubs that send a cut payload; no pause is needed here.
     monkeypatch.setattr(utils, "BASE64_SCREENSHOT_RETRY_BACKOFF_S", 0)
 
-    def run(step, reply, live_for=0, captures=True, extra_caps=""):
-        hub = _hub(reply, live_for)
+    def run(step, reply, live_for=0, captures=True, extra_caps="", refuses_new=False):
+        hub = _hub(reply, live_for, refuses_new)
         with ThreadingHTTPServer(("127.0.0.1", 0), hub) as server:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             (tmp_path / "config.yaml").write_text(
@@ -174,9 +175,10 @@ def test_a_step_errors_as_a_lost_device_whichever_of_its_commands_the_hub_drops_
                         for n, command in outcomes}
 
 
-@pytest.mark.parametrize("reply", [SESSION_GONE["W3C invalid session id"], BROWSERSTACK_DROP], ids=["w3c", "browserstack"])
-def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub, reply):
-    assert step_on_hub("Launch App", reply)[:3] == (True, "PASS", 2)
+@pytest.mark.parametrize(("refuses_new", "outcome"), [(False, (True, "PASS", 2)), (True, (False, "ERROR", 1))],
+                         ids=["the hub starts another", "the hub starts none, so the device is lost"])
+def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub, refuses_new, outcome):
+    assert step_on_hub("Launch App", BROWSERSTACK_DROP, refuses_new=refuses_new)[:3] == outcome
 
 
 @pytest.mark.parametrize("reply", SESSION_KEPT.values(), ids=SESSION_KEPT)

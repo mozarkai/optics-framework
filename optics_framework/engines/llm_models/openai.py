@@ -23,12 +23,7 @@ _KEYLESS_PLACEHOLDER = "unused"
 
 
 class OpenAILLM(LLMInterface):
-    """
-    Any OpenAI-compatible Chat Completions endpoint, via the ``openai`` SDK.
-
-    Without a ``url`` (or ``OPENAI_BASE_URL``) this talks to OpenAI; with one, to whatever
-    serves the protocol there: OpenRouter, Azure OpenAI, Ollama, vLLM, LM Studio, Groq.
-    """
+    """OpenAI-compatible Chat Completions endpoint via the ``openai`` SDK (OpenAI or any compatible ``url``)."""
 
     def __init__(self, config: dict[str, Any] | None = None):
         if OpenAI is None:
@@ -173,12 +168,7 @@ def _with_schema_instruction(system: str | None, schema: dict[str, Any]) -> str:
 
 
 def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Rewrite a JSON schema into the form OpenAI's strict mode accepts.
-
-    Strict mode requires every object to be closed (``additionalProperties: false``) and to
-    list every property in ``required``. A property that was optional becomes nullable
-    instead, which is how strict mode expresses "may be absent".
-    """
+    """Rewrite a JSON schema for OpenAI strict mode (closed objects, all properties required, optional ones nullable)."""
     out = dict(schema)
     if isinstance(out.get("items"), dict):
         out["items"] = strict_schema(out["items"])

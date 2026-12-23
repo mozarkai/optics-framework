@@ -1,0 +1,5 @@
+test_case,test_step
+Walk The Voice Menu,Call The Menu
+Walk The Voice Menu,Choose By Tone
+Walk The Voice Menu,Choose By Voice
+Voice Menu Suite Teardown,Hang Up

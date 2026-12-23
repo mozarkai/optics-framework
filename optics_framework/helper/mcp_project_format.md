@@ -51,7 +51,9 @@ literal `${`.
 
 Give an element more than one value when you can: the runner tries them in
 order. Put a locator that matches only that element first and the visible label
-last:
+last. Every value must match that same element: on the web, the wait for a value
+ends as soon as a later one is on the screen, so a stale first locator costs no
+wait:
     Element_Name,Element_ID,Element_ID_2
     password_field,[data-test="password"],Password
     login_button,[data-test="login-button"],Login
@@ -121,13 +123,17 @@ A website, run in a local browser:
       - playwright_screenshot: { enabled: true }
 
 and the first module step opens the site: `Open Site,Launch App,https://...`.
+On macOS, `background: true` in `capabilities` keeps a headed browser behind the
+user's windows (`playwright` with Chromium or an Electron app, `selenium` with Chrome, `chrome`).
 
 A desktop app (macOS, Windows, Linux) through Appium and appium-xa11y-driver,
 which runs on the machine that shows the app. Install it there with
 `appium driver install --source=npm appium-xa11y-driver`. `app` is an `.app` path or bundle
 id on macOS and an executable elsewhere; `appName` attaches to a running app
 instead. Locators are XPath over the role tags (`//button[@name="Save"]`),
-`@id` or visible text.
+`@id` or visible text. On macOS, `background: true` keeps the app behind other
+windows and leaves the pointer alone, so a person can use the Mac during the run.
+The start of the session says so; a driver that does not say it keeps the app in front.
     driver_sources:
       - appium:
           enabled: true
@@ -155,6 +161,9 @@ the environment.
             protocol: cdp
             headers:
               Authorization: Bearer ${GRID_TOKEN}
+
+## The user's own browser (chrome)
+The user's own signed-in Chrome, Brave or Edge uses `driver_sources: chrome` and `elements_sources: chrome_screen` (`capabilities: {profile, browser, tab}`, where `profile` is a row's `selector` from `optics://browser-profiles`); the user runs `optics chrome setup` once.
 
 ## Mainframe (TN3270)
 Mainframe 3270 terminals use `driver_sources: tn3270` and `elements_sources: tn3270_screen` (`url: "tn3270://host:port"` or `"tn3270s://host:port"`, with `capabilities: {model, codepage, lu_name}`).

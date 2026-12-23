@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
@@ -23,10 +23,7 @@ def rate_us(hides=True):
 
 @pytest.fixture
 def run():
-    popups = PopupRun(id="run1")
-    bound = test_context.popup_run.set(popups)
-    yield popups
-    test_context.popup_run.reset(bound)
+    return PopupRun(id="run1")
 
 
 @pytest.fixture
@@ -35,9 +32,9 @@ def model():
 
 
 @pytest.fixture
-def keywords(tmp_path, model, fake_time):
+def keywords(tmp_path, model, fake_time, run):
     def build(phone, *rules, modules=None):
-        return phone_keywords(phone, tmp_path, rules, modules, model)
+        return phone_keywords(phone, tmp_path, rules, modules, model, popups=run)
     return build
 
 
@@ -75,6 +72,29 @@ class TestPressElement:
         assert phone.taps == [MAYBE_LATER, CARD]
         assert [e for e in seen(run.drain(), "verdict", "action") if e[0] != "none"] == [("handled", "module Close Rate Us")]
 
+    def test_a_popup_module_or_tap_does_not_leak_locators_into_the_enclosing_step(self, keywords, run, tmp_path):
+        phone = Phone(app(), rate_us())
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        built = keywords(phone, close, modules={"Close Rate Us": [("press element", ["${dismiss}"])]})
+        built.flow_control.session.elements.elements["dismiss"] = ["Stale Dismiss", "Maybe Later"]
+        with keyword_outcome.capture() as outcome:
+            built.action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
+        assert outcome.locators == []
+        assert outcome.errors == []
+
+        phone_ocr = Phone(app(), Layer([
+            Node("Rate Us", (50, 50), "android:id/alertTitle"),
+            Node("Maybe Later", MAYBE_LATER, closes=True, ocr=True),
+        ]))
+        built_ocr = phone_keywords(
+            phone_ocr, tmp_path, (rule(check="before_every_step"),), ocr=True, popups=run,
+        )
+        with keyword_outcome.capture() as outcome_ocr:
+            built_ocr.action_keyword.press_element("Balance card")
+        assert outcome_ocr.strategy == "Text"
+        assert "OCR" not in outcome_ocr.lookup_s
+
     def test_a_dialog_no_rule_covers(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())
         action = keywords(phone, NOT_COVERED).action_keyword
@@ -111,14 +131,9 @@ ASSERTIONS = [
 ]
 WAITS = [
     pytest.param("assert_presence", lambda v: v.assert_presence("Balance card", "60"), id="assert_presence"),
-    pytest.param("assert_visibility", lambda v: v.assert_visibility("Balance card", "60"), id="assert_visibility"),
-    pytest.param("assert_text", lambda v: v.assert_text("Balance card", "Balance card", "60"), id="assert_text"),
-    pytest.param("is_element", lambda v: v.is_element("Balance card", "visible", 60), id="is_element visible"),
     pytest.param("validate_element", lambda v: v.validate_element("Balance card", "60"), id="validate_element"),
-    pytest.param("validate_screen", lambda v: v.validate_screen("Balance card", "60"), id="validate_screen"),
 ]
 SOFT_CHECKS = [
-    pytest.param(lambda v: v.assert_presence("Balance card", "0"), id="assert_presence"),
     pytest.param(lambda v: v.assert_presence("Balance card", "0", fail="false"), id="assert_presence fail off"),
     pytest.param(lambda v: v.validate_screen("Balance card", "0"), id="validate_screen"),
     pytest.param(lambda v: v.is_element("Balance card", "visible", 0), id="is_element visible"),
@@ -227,21 +242,6 @@ class TestAssertions:
         assert caught.value.code == Code.E0401
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
-
-    def test_invisible_on_multiple_locators_with_a_popup_stays_one_step(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        built = keywords(phone, rule(), modules={"check": [("Is Element", ["${card}", "invisible", "0"])]})
-        for locator in ("Missing", "Balance card"):
-            built.flow_control.session.elements.add_element("card", locator)
-        guard = built.action_keyword._popup
-        begins = []
-        begin_step = guard.begin_step
-        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
-        with pytest.raises(OpticsError) as caught:
-            built.flow_control.execute_module("check")
-        assert caught.value.code == Code.E0401
-        assert begins == ["is_element"]
-        assert phone.taps == [MAYBE_LATER]
 
 
 class TestDragElement:

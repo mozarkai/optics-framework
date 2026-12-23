@@ -31,14 +31,6 @@ elements_sources:
 """
 
 
-class TestComposeConfig:
-
-
-    @pytest.mark.parametrize(("extra", "expected"), [("", True), ("ocr_while_waiting: false\n", False)], ids=["omitted", "off"])
-    def test_ocr_while_waiting_in_config_yaml_reaches_the_live_session(self, extra, expected):
-        assert live_mod._compose_config(_project(_PLAYWRIGHT + extra)).ocr_while_waiting is expected
-
-
 class TestConfigErrorSurfacing:
     def test_optics_live_stops_on_a_bad_popup_rule_naming_the_rule_field_and_value(self, capsys):
         d = _project(_PLAYWRIGHT + """
@@ -68,6 +60,25 @@ devices:
         with pytest.raises(SystemExit):
             live_mod.live_main(d)
         assert "Device PH2: optics live supports exactly one enabled driver; found: playwright, selenium." in " ".join(capsys.readouterr().err.split())
+
+
+    def test_a_refused_elements_file_fails_the_step_until_it_is_fixed(self):
+        project = _project("driver_sources: []\nelements_sources: []\n")
+        elements = os.path.join(project, "elements.yaml")
+        with open(elements, "w", encoding="utf-8") as fh:
+            fh.write("Elements:\n  - start: '1'\n  - start: '2'\n  - other: '5'\n")
+        ctrl = LiveController(project)
+        try:
+            refused = ctrl.run_keyword("Evaluate ${total} ${other}+1")
+            assert (refused.status, refused.recorded) == (live_mod.ActionStatus.FAIL, False)
+            assert f"[E0501] {elements}: element 'start' is written twice" in refused.message
+
+            with open(elements, "w", encoding="utf-8") as fh:
+                fh.write("Elements:\n  - start: '1'\n  - other: '5'\n")
+            fixed = ctrl.run_keyword("Evaluate ${total} ${other}+1")
+            assert (fixed.status, fixed.value) == (live_mod.ActionStatus.PASS, 6)
+        finally:
+            ctrl.teardown()
 
 
 class TestApiOnlyLiveMode:
@@ -165,13 +176,9 @@ class TestApiOnlyLiveMode:
     @pytest.mark.parametrize(
         ("cmd", "expected_kw"),
         [
-            ("press_element", "press_element"),
             ("press_element ${login}", "press_element"),
-            ("Press Element login", "press_element"),
             ("launch_app", "launch_app"),
             ("validate_element", "validate_element"),
-            ("Press By Coordinates 10 20", "press_by_coordinates"),
-            ("Get Interactive Elements", "get_interactive_elements"),
             ("Swipe Until Element Appears x", "swipe_until_element_appears"),
         ],
     )

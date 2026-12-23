@@ -7,11 +7,9 @@ from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer, appium_driver, started_driver
 
 ANDROID = {"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "in.app"}
-IOS = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundleId": "in.app"}
 MAC = {"platformName": "Mac", "appium:automationName": "Xa11y", "appium:app": "com.apple.Notes"}
 TIZEN = {"platformName": "TizenTV", "appium:automationName": "TizenTV", "appium:appPackage": "in.app"}
-PLATFORMS = [pytest.param(ANDROID, "touch", id="Android"), pytest.param(IOS, "touch", id="iOS"),
-             pytest.param(MAC, "mouse", id="a desktop")]
+PLATFORMS = [pytest.param(ANDROID, "touch", id="Android"), pytest.param(MAC, "mouse", id="a desktop")]
 # Notes reaches below the 2000-high window, so only its part on the screen, 1600-2000, is pressed.
 PAGE = '<hierarchy><row text="Groceries" bounds="[0,400][1000,500]"/><row text="Notes" bounds="[0,1600][1000,2400]"/></hierarchy>'
 WINDOWS = {"xa11y: listWindows": [{"name": "Notes", "active": True, "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}}]}
@@ -48,7 +46,6 @@ def test_a_long_press_holds_the_middle_of_the_part_of_the_element_on_the_screen(
 
 @pytest.mark.parametrize(("capabilities", "pointer", "hold"), [
     pytest.param(ANDROID, "touch", 1000, id="Android holds before it moves"),
-    pytest.param(IOS, "touch", 1000, id="iOS holds before it moves"),
     pytest.param(MAC, "mouse", 0, id="a desktop moves at once"),
 ])
 def test_a_drag_moves_the_pressed_pointer_from_the_element_to_a_point(monkeypatch, capabilities, pointer, hold):

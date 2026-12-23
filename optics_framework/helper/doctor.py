@@ -1,31 +1,28 @@
-"""``optics doctor`` — a friendly environment and project health check.
+"""``optics doctor`` — environment and project health check.
 
-Doctor answers two beginner questions: "is my machine ready?" and "is my
-project set up correctly?". Machine checks (Python, engines, adb/Appium,
-browser binaries) are best-effort and report warnings — a fresh machine should
-get a readable to-do list, not a wall of failures. Project checks
-(``validate_project``) are the strict ones: a structurally broken config.yaml
-is reported as a failure and makes ``run_doctor(check=True)`` exit non-zero so
-CI can gate on it.
-
-Project configs are parsed with ``load_project_yaml`` — doctor deliberately
-never constructs ``ConfigHandler``, because its constructor creates an
-``execution_output/`` directory as a side effect and a diagnostic command must
-not mutate the project it is inspecting.
+Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
+never creates ``execution_output/`` as a side effect.
 """
+import errno
 import importlib
+import importlib.util
 import json
 import os
+import pkgutil
 import platform
 import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+import threading
+import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
+import requests
+import numpy as np
 import yaml
 from pydantic import TypeAdapter, ValidationError
 from rich.cells import cell_len
@@ -40,7 +37,8 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
-from optics_framework.common.utils import promote_appium_options, session_to_attach
+from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -53,6 +51,8 @@ if TYPE_CHECKING:
 _console = safe_console()
 
 _SOCKET_TIMEOUT_S = 3.0
+# The driver reads the desktop session for its answer, with waits of its own.
+_HOST_STATUS_TIMEOUT_S = 8.0
 _ADB_TIMEOUT_S = 10.0
 
 _STATUS_STYLE = {"ok": "green", "warn": "yellow", "fail": "red", "info": "blue"}
@@ -62,6 +62,7 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_CHROME_BRIDGE = "chrome bridge"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
@@ -70,8 +71,19 @@ _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
 _USB_SCREEN = "usb screenshot"
+_BOARD_SOUND = "audio: airhand"
+_HOST_SOUND = "audio: host_sound"
+_CONFIG_AUDIO = "config: audio"
+_SPEECH_KINDS = ("speech_to_text", "text_to_speech")
+# Engines whose self-check downloads nothing and calls no server.
+_TRIED_ENGINES = frozenset({"faster_whisper", "kokoro", "system_voice"})
+_WHISPER_MB = {"tiny": 75, "base": 145, "small": 484, "medium": 1530, "large-v3": 3090, "turbo": 1620}
+_KOKORO_MB = 120
+_SELF_CHECK_PHRASE = "Testing one two three"
+_LEVEL_S = 1.0
+_OPEN_WAIT_S = 5.0
+_REPLUG = "Replug the dongle, then run doctor again."
 _ANY_DRIVER_SOURCES = frozenset({"camera_screenshot", "usb_screenshot"})
-_AIRHAND_DOCS = "https://github.com/chinmayajha/airhand"
 _XA11Y_DRIVER = "xa11y driver"
 _XA11Y_PACKAGE = "appium-xa11y-driver"
 _XA11Y_INSTALL = f"appium driver install --source=npm {_XA11Y_PACKAGE}"
@@ -80,6 +92,7 @@ _LOCAL_APPIUM = {("127.0.0.1", 4723), ("localhost", 4723)}
 _DEFAULT_APPIUM = ("127.0.0.1", 4723)
 _DESKTOP_SYSTEMS = {"mac": "Darwin", "windows": "Windows", "linux": "Linux"}
 _MACOS_PERMISSIONS = "macOS permissions"
+_DESKTOP_HOST = "desktop host"
 
 
 class _Glyphs(NamedTuple):
@@ -100,16 +113,8 @@ class Check(NamedTuple):
     hint: str = ""
 
 
-# --------------------------------------------------------------------------- #
-# Environment checks                                                           #
-# --------------------------------------------------------------------------- #
-
 def check_core() -> list[Check]:
-    """Python, optics-framework itself, and the install environment.
-
-    The Python row is informational only — it never fails, because the package
-    cannot even be imported below the supported pin, so a failing row would
-    never be seen anyway."""
+    """Check Python, optics-framework, install environment, and updates; Python is informational since unsupported versions cannot import."""
     py = sys.version_info
     rows = [
         Check("python", "ok", f"{py.major}.{py.minor}.{py.micro}",
@@ -153,10 +158,7 @@ def check_engines() -> list[Check]:
 
 
 def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
-    """Android tooling (adb + attached devices) and Appium reachability.
-
-    Everything here is advisory: adb only matters for Android users and an
-    unstarted Appium server is a normal state before the first mobile run."""
+    """Check Android tooling and Appium reachability (all advisory)."""
     rows: list[Check] = []
     adb = shutil.which("adb")
     if adb is None:
@@ -171,23 +173,86 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
 
 
 def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+    return [_playwright_row(playwright_browser), _chrome_bridge_row(), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
-                  target: str | None = None) -> list[Check]:
-    """Appium reachability, the xa11y driver in APPIUM_HOME, and on macOS the privacy permissions it needs."""
+                  target: str | None = None, url: str | None = None) -> list[Check]:
+    """Appium reachability, the xa11y driver in APPIUM_HOME, and what that driver tells about its desktop session."""
     system = system or platform.system()
     server = _appium_row(host, port)
     local = (host, port) in _LOCAL_APPIUM and _DESKTOP_SYSTEMS.get(target or "", system) == system
     rows = [server, _xa11y_row(_appium_home(), server.status == "ok", local)]
-    if system == "Darwin":
+    asks_host = server.status == "ok" and (target in _DESKTOP_SYSTEMS or (host, port) in _LOCAL_APPIUM)
+    told = _desktop_host_row(host, port, url) if asks_host else None
+    if told:
+        rows.append(told)
+    elif system == "Darwin":
         rows.append(Check(
             _MACOS_PERMISSIONS, "info", "not checked by doctor",
             "System Settings > Privacy & Security: give Accessibility, and Screen Recording for screenshots, "
             "to the Node.js that runs Appium (setup.sh shows its path), or to your terminal if you start Appium "
             "in it. Then restart Appium: launchctl kickstart -k gui/$(id -u)/appium-xa11y"))
     return rows
+
+
+def _desktop_host_row(host: str, port: int, url: str | None = None) -> Check | None:
+    """What appium-xa11y-driver tells about the desktop session it runs in; None when it tells nothing."""
+    status = _host_status(_host_status_url(host, port, url))
+    if status is None:
+        return None
+    facts = _host_facts(status)
+    step = status.get("next")
+    step = step if isinstance(step, str) else ""
+    if not facts and not step:
+        return None
+    session = status.get("session")
+    where = f"{status['platformName']}{f', {session} session' if isinstance(session, str) else ''}, at {host}:{port}"
+    missing = ", ".join(name for name, ready in facts.items() if not ready)
+    if missing or step:
+        return Check(_DESKTOP_HOST, "warn", f"{where}: not ready ({missing or 'see the next step'})", step)
+    return Check(_DESKTOP_HOST, "ok", f"{where}: ready ({', '.join(facts)}){_background_fact(status)}")
+
+
+def _background_fact(status: dict) -> str:
+    """What a session with ``background: true`` gets on this host; empty for a driver that does not tell."""
+    told = status.get("background")
+    if not isinstance(told, dict):
+        return ""
+    reason = f" ({told['reason']})" if told.get("reason") else ""
+    if told.get("input") != "full":
+        return f"; background: not possible{reason}"
+    return "; background: input and screenshots" if told.get("screenshots") is True else f"; background: input, no screenshots{reason}"
+
+
+def _host_facts(status: dict) -> dict[str, bool]:
+    """Each thing the driver checked and whether it is ready: the flags of the answer and the entries of its ``checks``."""
+    facts = {name: value for name, value in status.items() if isinstance(value, bool)}
+    checks = status.get("checks")
+    for check in checks if isinstance(checks, list) else []:
+        if isinstance(check, dict):
+            facts[str(check.get("name"))] = check.get("ok") is True
+    return facts
+
+
+def _host_status_url(host: str, port: int, url: str | None) -> str:
+    """Where the driver answers: below the server URL that config.yaml gives, else at the address, as Appium serves it."""
+    if url and "://" in url:
+        parts = urlparse(url)
+        return parts._replace(path=f"{parts.path.rstrip('/')}/xa11y/status", params="", query="", fragment="").geturl()
+    address = f"[{host}]" if ":" in host else host
+    return f"http://{address}:{port}/xa11y/status"  # NOSONAR Appium serves plain HTTP unless its URL tells another scheme
+
+
+def _host_status(url: str) -> dict | None:
+    """The answer of the driver's ``GET /xa11y/status``; None for a server without that driver or with an older one."""
+    try:
+        reply = requests.get(url, timeout=_HOST_STATUS_TIMEOUT_S, allow_redirects=False)
+        body = reply.json() if reply.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+    value = body.get("value") if isinstance(body, dict) else None
+    return value if isinstance(value, dict) and isinstance(value.get("platformName"), str) else None
 
 
 def _appium_home() -> Path:
@@ -253,11 +318,7 @@ def _adb_devices_row(adb: str) -> Check:
 
 
 def _parse_adb_devices(stdout: str) -> list[str] | None:
-    """Serials in the ``device`` state from `adb devices` output.
-
-    Returns None when the device-list header is absent. Real adb prints
-    "List of devices attached"; anything else is a daemon banner or an error
-    message, which must not be mistaken for "zero devices attached"."""
+    """Return ``device``-state serials from ``adb devices``, or None if the header is absent (avoids treating banners/errors as zero devices)."""
     serials: list[str] = []
     in_list = False
     for line in stdout.splitlines():
@@ -304,17 +365,14 @@ def _playwright_browser_dirs() -> list[str]:
         return [override]
     home = os.path.expanduser("~")
     return [
-        os.path.join(home, "Library", "Caches", "ms-playwright"),  # macOS
-        os.path.join(home, ".cache", "ms-playwright"),  # Linux
-        os.path.join(home, "AppData", "Local", "ms-playwright"),  # Windows
+        os.path.join(home, "Library", "Caches", "ms-playwright"),
+        os.path.join(home, ".cache", "ms-playwright"),
+        os.path.join(home, "AppData", "Local", "ms-playwright"),
     ]
 
 
 def _playwright_chromium_revision() -> str | None:
-    """Chromium build the installed Playwright expects, from its own manifest.
-
-    Playwright refuses to launch any build but the one it pins, so a leftover
-    download from an earlier version is not a usable browser."""
+    """Return the exact Chromium revision Playwright's manifest pins (Playwright refuses older builds)."""
     try:
         import playwright
         manifest = (Path(playwright.__file__).parent / "driver" / "package"
@@ -344,6 +402,30 @@ def _playwright_chromium_downloaded() -> bool:
     return False
 
 
+def _chrome_bridge_row() -> Check:
+    from optics_framework.engines.drivers.chrome_bridge.install import discover_browsers, native_host_problems
+
+    browsers = discover_browsers()["browsers"]
+    connected = [b for b in browsers if b["status"] == "connected"]
+    if connected:
+        names = ", ".join(_browser_row_name(b) for b in connected)
+        return Check(_CHROME_BRIDGE, "ok", f"{len(connected)} browser(s) connected: {names}")
+    if not browsers:
+        return Check(_CHROME_BRIDGE, "warn", "no Chromium browser detected", "Install Chrome, Brave or Edge, then run: optics chrome setup")
+    problems = native_host_problems()
+    repairs = f"; `optics chrome setup` or the next run repairs: {'; '.join(problems)}" if problems else ""
+    installed = list(dict.fromkeys(b["browser_name"] for b in browsers if b["status"] == "installed"))
+    if installed:
+        return Check(_CHROME_BRIDGE, "ok", f"extension installed in {', '.join(installed)} (browser closed, auto-launch on run){repairs}")
+    detected = ", ".join(dict.fromkeys(b["browser_name"] for b in browsers))
+    return Check(_CHROME_BRIDGE, "warn", f"extension not loaded yet ({detected} detected){repairs}", "optics chrome setup")
+
+
+def _browser_row_name(row: dict[str, Any]) -> str:
+    who = row["label"] or row["profile_name"] or row["email"]
+    return f"{row['browser_name']} ({who})" if who else row["browser_name"]
+
+
 def _selenium_row() -> Check:
     try:
         version("selenium")
@@ -359,15 +441,8 @@ def _selenium_row() -> Check:
                  "Install a browser with a matching driver (e.g. chromedriver).")
 
 
-# --------------------------------------------------------------------------- #
-# Project checks                                                               #
-# --------------------------------------------------------------------------- #
-
 def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
-    """Read ``<folder>/config.yaml`` with load_project_yaml and resolve its
-    environment references and relative paths. Returns
-    ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
-    whose constructor would create execution_output/ as a side effect."""
+    """Read and resolve ``<folder>/config.yaml`` without constructing ``ConfigHandler`` (avoids creating ``execution_output/``)."""
     path = os.path.join(folder, "config.yaml")
     recreate = "Re-create the project with `optics quickstart`."
     if not os.path.isfile(path):
@@ -386,8 +461,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
-    """Map of name → entry for every ``enabled: true`` item in a dependency
-    section (a list of single-key mappings)."""
+    """Map name to entry for each ``enabled: true`` item in a dependency section."""
     enabled: dict[str, dict] = {}
     for entry in section or []:
         if isinstance(entry, dict):
@@ -426,13 +500,7 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
 
 
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally.
-
-    Checks, for the project or for each device of its devices block, that
-    exactly one driver is enabled, that it has at least one matching
-    ``<driver>_*`` element source, and that the settings needed to open a
-    session are present. Failing rows are what ``run_doctor(check=True)``
-    turns into a non-zero exit."""
+    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
     stacks, shared = _project(folder)
     rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
     if stacks and all(row.status == "ok" for row in rows):
@@ -466,7 +534,7 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
     for driver, cfg in sorted(drivers.items()):
         rows.append(_source_row(driver, sources))
         rows.append(_settings_row(driver, cfg, folder))
-    return rows
+    return rows + _audio_config_rows(stack)
 
 
 def _appium_platforms() -> Any:
@@ -516,27 +584,57 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
                  "Enable at least one matching entry under elements_sources.")
 
 
+def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], bool]:
+    if caps.get("app"):
+        problems = _electron_problems(caps["app"], folder)
+        return problems, bool(problems)
+    if not caps.get("browser"):
+        return ["capabilities.browser missing (chromium is the default)"], False
+    return [], False
+
+
+def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
+    match driver:
+        case "appium" | "selenium":
+            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
+        case "playwright":
+            return _playwright_settings_problems(caps, folder)
+        case "chrome":
+            problems = _chrome_problems(caps)
+        case "ble":
+            problems = _ble_problems(caps)
+        case "tn3270":
+            problems = _tn3270_problems(cfg, folder)
+        case _:
+            return [], False
+    return problems, bool(problems)
+
+
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
-    problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
-    if driver in ("appium", "selenium") and not cfg.get("url"):
-        problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
-        fatal = bool(problems)
-    elif driver == "playwright" and not caps.get("browser"):
-        problems.append("capabilities.browser missing (chromium is the default)")
-    if driver == "ble":
-        problems.extend(_ble_problems(caps))
-        fatal = bool(problems)
-    if driver == "tn3270":
-        problems.extend(_tn3270_problems(cfg, folder))
-        fatal = bool(problems)
+    if driver == "playwright" and caps.get("profile"):
+        return Check(name, "fail", PROFILE_MOVED, PROFILE_MIGRATION_HINT)
+    problems, fatal = _driver_settings_problems(driver, cfg, caps, folder)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _chrome_problems(caps: Any) -> list[str]:
+    from pydantic import ValidationError
+    from optics_framework.common.models import invalid_fields
+    from optics_framework.engines.drivers.chrome_bridge.connect import ChromeCapabilities
+
+    if not isinstance(caps, dict):
+        return ["capabilities must be a mapping"]
+    try:
+        ChromeCapabilities.model_validate(caps)
+    except ValidationError as exc:
+        return [invalid_fields(exc, caps, "capabilities")]
+    return []
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -618,8 +716,8 @@ def _airhand() -> Any:
         return None
 
 
-def check_ble(caps: Any) -> list[Check]:
-    """The dongle the ble driver opens, and whether a paired device holds an encrypted link to it."""
+def check_ble(caps: Any, sound: bool = False) -> list[Check]:
+    """The dongle the ble driver opens, whether a paired device holds an encrypted link to it, and with ``sound`` its sound links."""
     airhand = _airhand()
     # The settings row reports capabilities that are not a mapping.
     if airhand is None or not isinstance(caps, dict):
@@ -627,40 +725,41 @@ def check_ble(caps: Any) -> list[Check]:
     serial, port = caps.get("serial"), caps.get("port")
     if serial is not None and port is not None:
         return []
+    unchecked = [Check(_BOARD_SOUND, "info", "not checked, because the board did not open")] if sound else []
     try:
         dongle = airhand.Dongle(serial, port=port)
     except ValueError as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml.")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml."), *unchecked]
     except airhand.DongleLost as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the airhand dongle named in config.yaml.")]
+        return [_lost_dongle_row(exc), *unchecked]
     except airhand.WrongFirmware as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), f"Install the firmware for this airhand version: {_AIRHAND_DOCS}#quick-start")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Run: airhand setup"), *unchecked]
     with dongle:
         try:
             status = dongle.status()
         except airhand.AirhandError as exc:
-            return [Check(_BLE_DONGLE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
+            return [Check(_BLE_DONGLE, "warn", str(exc), _REPLUG), *unchecked]
         rows = [Check(_BLE_DONGLE, "ok", dongle.identity)]
         try:
-            hosts: list[airhand.Host] | None = dongle.hosts()
-        except airhand.Unsupported:
-            hosts = None
+            hosts = dongle.hosts()
         except airhand.AirhandError as exc:
-            return rows + [Check(_BLE_DEVICE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
-    if hosts:
-        rows.append(Check(_BLE_HOSTS, "ok", ", ".join(_host_label(h) for h in hosts)))
+            return rows + [Check(_BLE_DEVICE, "warn", str(exc), _REPLUG), *unchecked]
+        if sound:
+            rows.append(_board_sound_row(airhand, dongle, hosts))
     host_row = _host_row(caps.get("host"), hosts)
     if host_row:
         rows.append(host_row)
-    return rows + [_link_row(status, hosts or [])]
+    elif hosts:
+        rows.append(Check(_BLE_HOSTS, "ok", ", ".join(_host_label(h) for h in hosts)))
+    return rows + [_link_row(status, hosts)]
 
 
 def _link_row(status: dict[str, str], hosts: "list[airhand.Host]") -> Check:
     if status.get("conn") != "yes":
-        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand in the device's Bluetooth settings.")
+        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand HID in the device's Bluetooth settings. If it does not connect, forget the airhand rows there and run: airhand pair")
     if int(status.get("sec", "0")) < 2:
         return Check(_BLE_DEVICE, "warn", "connected, but the link is not encrypted",
-                     "Forget airhand in the device's Bluetooth settings and pair again.")
+                     "Forget airhand HID in the device's Bluetooth settings and pair again.")
     linked = next((h.name or h.address for h in hosts if h.connected), None)
     return Check(_BLE_DEVICE, "ok", f"{linked} connected and encrypted" if linked else "connected and encrypted")
 
@@ -670,22 +769,274 @@ def _host_label(host: "airhand.Host") -> str:
     return f"{host.name or '?'} ({host.address})" + (f" [{', '.join(marks)}]" if marks else "")
 
 
-def _host_row(host: Any, hosts: "list[airhand.Host] | None") -> Check | None:
+def _host_row(host: Any, hosts: "list[airhand.Host]") -> Check | None:
     """A failure when capabilities.host is one the dongle cannot choose, so the session would stop with E0501."""
     if host is None:
         return None
     if not isinstance(host, str) or not host.strip():
         return Check(_BLE_HOSTS, "fail", f"capabilities.host must be a device name or address, not {host!r}",
                      "Set capabilities.host to a paired device's name or address.")
-    if hosts is None:
-        return Check(_BLE_HOSTS, "fail", "the dongle's firmware cannot choose a host",
-                     "Run airhand update, or remove capabilities.host.")
     airhand = _airhand()
     try:
         airhand.find_host(hosts, host)
     except airhand.Refused as exc:
         return Check(_BLE_HOSTS, "fail", str(exc), "Pair the device with airhand once, or fix capabilities.host.")
     return None
+
+
+def _lost_dongle_row(exc: Exception) -> Check:
+    """The dongle row when the board did not open; a board that a session holds is left to that session."""
+    if isinstance(exc.__cause__, OSError) and exc.__cause__.errno == errno.EAGAIN:
+        return Check(_BLE_DONGLE, "warn", "a running session or another program holds the board, so doctor does not open it",
+                     "Stop that session, then run optics doctor again to check the board.")
+    return Check(_BLE_DONGLE, "warn", str(exc), "Plug in the ESP32; airhand list shows the boards that are plugged in.")
+
+
+def _board_sound_row(airhand: Any, dongle: "airhand.Dongle", hosts: "list[airhand.Host]") -> Check:
+    """The phone's media and hands-free links to the board, the call channel, and one second of what the board hears."""
+    try:
+        links = dongle.audio_status()
+        heard = _board_level(dongle) if links.get("a2dp", "idle") != "idle" or links.get("hfp", "idle") != "idle" else ""
+    except airhand.WrongFirmware as exc:
+        return Check(_BOARD_SOUND, "warn", str(exc), "Run: airhand setup")
+    except airhand.AirhandError as exc:
+        return Check(_BOARD_SOUND, "warn", str(exc), _REPLUG)
+    media, voice = links.get("a2dp", "idle"), links.get("hfp", "idle")
+    detail = (f"media link {media}, hands-free link {voice}, call channel {'open' if voice == 'audio' else 'closed'}"
+              f", call {links.get('call', 'unknown')}" + (f"; {heard}" if heard else ""))
+    phone = next((h for h in hosts if h.connected), None)
+    peer = links.get("peer", "none")
+    if media == voice == "idle":
+        return Check(_BOARD_SOUND, "warn", detail, "In the phone's Bluetooth settings, select airhand audio, and turn on media audio and calls for it.")
+    if phone is not None and peer.casefold() != phone.address.casefold():
+        return Check(_BOARD_SOUND, "warn", f"{detail}; the sound links are with {peer}, not with {phone.name or phone.address}",
+                     "Turn off Bluetooth on the other device, or set capabilities.host to the phone under test.")
+    if media == "idle":
+        return Check(_BOARD_SOUND, "warn", f"{detail}; the phone plays from its own speaker",
+                     "In the phone's Bluetooth settings, select airhand audio, and turn on media audio for it.")
+    if voice == "idle":
+        return Check(_BOARD_SOUND, "warn", f"{detail}; Speak, the assistant and calls cannot run",
+                     "In the phone's Bluetooth settings, select airhand audio, and turn on calls for it.")
+    return Check(_BOARD_SOUND, "ok", f"{detail}; with {phone.name or phone.address if phone else peer}")
+
+
+def _board_level(dongle: "airhand.Dongle") -> str:
+    clip = dongle.record(_LEVEL_S, wait_for_audio_s=_LEVEL_S)
+    return _level(np.frombuffer(clip.pcm, dtype="<i2") / 32768, "the phone plays nothing now")
+
+
+def _level(samples: np.ndarray, quiet: str) -> str:
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    return f"peak {20 * np.log10(peak):.0f} dBFS in {_LEVEL_S:g} s" if peak > 0 else quiet
+
+
+def _ble_uses_assistant(stack: dict) -> bool:
+    caps = _enabled_caps(stack, "driver_sources", "ble")
+    launch = caps.get("launch") if isinstance(caps, dict) else None
+    return isinstance(launch, list) and "assistant" in launch and caps.get("platform") in ("android", "ios")
+
+
+def _ble_assistant_row(stack: dict, sources: dict[str, dict]) -> list[Check]:
+    if not (_ble_uses_assistant(stack) and "airhand" not in sources):
+        return []
+    return [Check(_CONFIG_AUDIO, "fail", "ble capabilities.launch uses assistant, which speaks through the airhand audio source, and airhand is not enabled",
+                  "Enable airhand under audio_sources, or remove assistant from capabilities.launch.")]
+
+
+def _caps(cfg: dict | None) -> dict:
+    """The capabilities of an entry; a value that is not a mapping counts as none, and ``_bad_caps`` reports it."""
+    caps = (cfg or {}).get("capabilities")
+    return caps if isinstance(caps, dict) else {}
+
+
+def _bad_caps(section: str, entries: dict[str, dict]) -> list[Check]:
+    return [
+        Check(_CONFIG_AUDIO, "fail", f"{name} capabilities must be a mapping, not {raw!r}",
+              f"Set capabilities under {section} to a mapping, or remove it.")
+        for name, cfg in entries.items()
+        if (raw := (cfg or {}).get("capabilities")) is not None and not isinstance(raw, dict)
+    ]
+
+
+def _audio_source_rows(stack: dict, sources: dict[str, dict]) -> list[Check]:
+    rows: list[Check] = []
+    if "airhand" in sources and "ble" not in _drivers(stack):
+        rows.append(Check(_CONFIG_AUDIO, "fail", "the airhand audio source records through the board of the ble driver, and no ble driver is enabled",
+                          "Enable ble under driver_sources, or use host_sound."))
+    caps = (sources.get("host_sound") or {}).get("capabilities")
+    caps = {} if caps is None else caps
+    # _bad_caps reports capabilities that are not a mapping.
+    if "host_sound" in sources and isinstance(caps, dict) and not (caps.get("input") or caps.get("output")):
+        rows.append(Check(_CONFIG_AUDIO, "fail", "host_sound has no capabilities.input and no capabilities.output",
+                          "Set capabilities.input to hear the device and capabilities.output to speak to it."))
+    return rows
+
+
+def _audio_config_rows(stack: dict) -> list[Check]:
+    """Problems in the audio part of config.yaml that stop the session or the audio step."""
+    sources = _enabled_entries(stack.get("audio_sources"))
+    assistant_row = _ble_assistant_row(stack, sources)
+    if not sources and not assistant_row:
+        return []
+    rows = [_unknown_engine_row("audiosources", "audio_sources", name) for name in sources] + _bad_caps("audio_sources", sources)
+    for kind in _SPEECH_KINDS:
+        speech = _enabled_entries(stack.get(kind))
+        rows += [_unknown_engine_row(kind, kind, name) for name in speech] + _bad_caps(kind, speech)
+    rows += assistant_row + _audio_source_rows(stack, sources)
+    kept = [row for row in rows if row is not None]
+    return kept or [Check(_CONFIG_AUDIO, "ok", ", ".join(sources))]
+
+
+def _unknown_engine_row(package: str, section: str, name: str) -> Check | None:
+    known = _engine_names(package)
+    if name in known:
+        return None
+    return Check(_CONFIG_AUDIO, "fail", f"{section} has no entry named '{name}'; the names are: {', '.join(known)}",
+                 f"Correct the {section} entry in config.yaml.")
+
+
+def _engine_names(package: str) -> list[str]:
+    folder = importlib.import_module(f"optics_framework.engines.{package}")
+    return sorted(module.name for module in pkgutil.iter_modules(folder.__path__))
+
+
+def check_audio(stack: dict) -> list[Check]:
+    """host_sound's devices and level, and the speech engines that the audio keywords of the stack use."""
+    sources = _enabled_entries(stack.get("audio_sources"))
+    if not sources:
+        return []
+    caps = _caps(sources.get("host_sound"))
+    rows = [_host_sound_row(caps)] if caps.get("input") or caps.get("output") else []
+    return rows + _speech_rows(stack)
+
+
+def _host_sound_row(caps: dict) -> Check:
+    if importlib.util.find_spec("sounddevice") is None:
+        return Check(_HOST_SOUND, "warn", "the sounddevice package is not installed", "optics setup --install host_sound")
+    from optics_framework.engines.audiosources.host_sound import HostSound
+
+    try:
+        HostSound(config={"capabilities": caps})
+    except OpticsError as exc:
+        if isinstance(exc.__cause__, OSError):
+            return Check(_HOST_SOUND, "warn", exc.message, "Install the PortAudio library of the system, then run doctor again.")
+        return Check(_HOST_SOUND, "fail", exc.message, "Set capabilities.input and capabilities.output to names from this list.")
+    if not caps.get("input"):
+        return Check(_HOST_SOUND, "ok", f"output '{caps['output']}' found; doctor plays nothing")
+    output = f"; output '{caps['output']}' found" if caps.get("output") else ""
+    allow = ("Allow the microphone for your terminal in System Settings > Privacy & Security > Microphone."
+             if sys.platform == "darwin" else "Unmute the input, or check its cable.")
+    recorded: list[Any] = []
+    # macOS holds the open until the user answers its microphone prompt, which no one may see.
+    worker = threading.Thread(target=lambda: recorded.append(_record_input(caps["input"])), daemon=True)
+    worker.start()
+    worker.join(_OPEN_WAIT_S)
+    if not recorded:
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' did not open in {_OPEN_WAIT_S:g} s{output}", allow)
+    if isinstance(recorded[0], Exception):
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' did not open: {recorded[0]}{output}",
+                     "Stop the session or the program that uses it, then run doctor again.")
+    heard = _level(recorded[0], "")
+    if not heard:
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' gives only zeros{output}", allow)
+    return Check(_HOST_SOUND, "ok", f"input '{caps['input']}': {heard}{output}")
+
+
+def _record_input(name: str) -> np.ndarray | Exception:
+    import sounddevice
+    from optics_framework.engines.audiosources.host_sound import device_id
+
+    try:
+        index = device_id(name, "input")
+        rate = int(sounddevice.query_devices(index)["default_samplerate"])
+        return sounddevice.rec(int(_LEVEL_S * rate), samplerate=rate, channels=1, dtype="float32", device=index, blocking=True)[:, 0]
+    except sounddevice.PortAudioError as exc:
+        return exc
+
+
+def _speech_rows(stack: dict) -> list[Check]:
+    """The text-to-speech row, then the speech-to-text row, which transcribes the speech that the first one made."""
+    voice_name, voice_cfg = _first_engine(stack, "text_to_speech")
+    voice_row, speech = _engine_row("text_to_speech", voice_name, voice_cfg, _make_speech)
+    speech_name, speech_cfg = _first_engine(stack, "speech_to_text")
+    speech_row, _ = _engine_row("speech_to_text", speech_name, speech_cfg, lambda engine: _transcribe(engine, speech))
+    return [row for row in (voice_row, speech_row) if row is not None]
+
+
+def _first_engine(stack: dict, kind: str) -> tuple[str, dict | None]:
+    """The engine the audio keywords use: the first enabled one, else the default, which has no configuration."""
+    from optics_framework.api.audio_keyword import DEFAULT_ENGINES
+
+    return next(iter(_enabled_entries(stack.get(kind)).items()), (DEFAULT_ENGINES[kind], None))
+
+
+def _engine_row(kind: str, name: str, cfg: dict | None, run: Any) -> tuple[Check | None, Any]:
+    """A row for one speech engine: installed, its model present, and the result of ``run`` on the engine where that is cheap.
+
+    None for a name that no engine has, or for capabilities that are not a mapping; the config rows report both."""
+    if name not in _engine_names(kind) or _bad_caps(kind, {name: cfg or {}}):
+        return None, None
+    row = f"audio: {kind.replace('_', ' ')}"
+    label = name if cfg is not None else f"{name} (the default)"
+    backend = next((engine for engine in ALL_ENGINES.values() if engine.extra == name), None)
+    if backend is not None and not backend.installed():
+        return Check(row, "warn", f"{label}: {backend.packages[0]} is not installed", f"optics setup --install {name}"), None
+    if name not in _TRIED_ENGINES:
+        return Check(row, "info", f"{label}: doctor does not try it"), None
+    caps = _caps(cfg)
+    missing = _missing_model(name, caps)
+    if missing:
+        return Check(row, "info", f"{label}: {missing}"), None
+    from optics_framework.common.factories import SpeechToTextFactory, TextToSpeechFactory
+
+    factory = SpeechToTextFactory if kind == "speech_to_text" else TextToSpeechFactory
+    try:
+        engine = factory.get_driver([{name: cfg or {}}]).instances[0]
+        detail, result = run(engine)
+    except OpticsError as exc:
+        return Check(row, "warn", f"{label}: {exc.message}", exc.hint or f"Correct {kind} in config.yaml."), None
+    return Check(row, "ok", f"{label}: {detail}"), result
+
+
+def _missing_model(name: str, caps: dict) -> str:
+    """What the first speech step downloads, when the engine's model is not on this computer yet."""
+    if name == "kokoro":
+        from optics_framework.common.optics_home import optics_home
+        from optics_framework.engines.text_to_speech.kokoro import MODEL, VOICES
+
+        if all(os.path.exists(os.path.join(optics_home(), "kokoro", file)) for file, _ in (MODEL, VOICES)):
+            return ""
+        return f"its model is not on this computer; the first Speak downloads it (about {_KOKORO_MB} MB)"
+    if name != "faster_whisper":
+        return ""
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    model = caps.get("model", "base")
+    if not isinstance(model, str) or model not in _WHISPER_MB:
+        return ""
+    try:
+        download_model(model, local_files_only=True)
+    except LocalEntryNotFoundError:
+        return f"the '{model}' model is not on this computer; the first speech step downloads it (about {_WHISPER_MB[model]} MB)"
+    return ""
+
+
+def _make_speech(engine: Any) -> tuple[str, tuple[np.ndarray, int]]:
+    started = time.monotonic()
+    samples, rate = engine.synthesize(_SELF_CHECK_PHRASE)
+    return f"made {len(samples) / rate:.1f} s of speech in {time.monotonic() - started:.1f} s", (samples, rate)
+
+
+def _transcribe(engine: Any, speech: tuple[np.ndarray, int] | None) -> tuple[str, None]:
+    """What the engine hears in the speech of the voice row, else in one second of silence."""
+    samples, rate = speech or (np.zeros(16000, dtype=np.float32), 16000)
+    started = time.monotonic()
+    heard = engine.transcribe(samples, rate)
+    took = time.monotonic() - started
+    if speech is None:
+        return f"read one second of silence in {took:.1f} s", None
+    return f"heard '{heard}' for '{_SELF_CHECK_PHRASE}' in {took:.1f} s", None
 
 
 def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check]:
@@ -750,35 +1101,25 @@ def _app_problems(caps: dict, platform: str) -> list[str]:
     return [f"{key} missing in capabilities" for key in ("appPackage", "appActivity") if not _cap(caps, key)]
 
 
-# --------------------------------------------------------------------------- #
-# Report                                                                       #
-# --------------------------------------------------------------------------- #
-
 _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
                    "or pass a project folder")
 
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
     "playwright": (_PLAYWRIGHT_BROWSER,),
+    "chrome": (_CHROME_BRIDGE,),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
     "tn3270": (_TN3270_HOST,),
 }
 
 
 def _engine_row_names_by_driver() -> dict[str, str]:
-    """Driver config key → the Engines row that carries its Python client.
-
-    An engine's ``extra`` is also its ``config.yaml`` source key."""
+    """Map driver config keys (engine extras) to their Engines row names."""
     return {engine.extra: engine.name for engine in ALL_ENGINES.values()}
 
 
 def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
-    """Hints of warnings on an ENABLED driver's must-have pieces.
-
-    A warning for something the user never enabled (say, Playwright's browser
-    while they drive Appium) is an optional extra; a warning for their own
-    driver's server/device/browser blocks the first real run and gets called
-    out in the closing message. Order follows the rows, deduplicated."""
+    """Return deduplicated warning hints for an enabled driver's required rows (excluding optional extras)."""
     hints: list[str] = []
     for row in rows:
         if row.name in required and row.status == "warn" and row.hint and row.hint not in hints:
@@ -786,26 +1127,60 @@ def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
     return hints
 
 
-def _required_rows(stack: dict) -> set[str]:
-    """The rows one stack cannot run without.
+def _is_module_file(path: str) -> bool:
+    from optics_framework.helper.execute import identify_file_content
 
-    An enabled driver's missing Python client blocks as hard as its server:
-    the server can be up and the device attached, and the run still fails on
-    instantiation. An attached adb device is a must-have only when the stack
-    drives Android, and the xa11y driver only when it drives a desktop."""
+    if not path.lower().endswith((".csv", ".yml", ".yaml")):
+        return False
+    try:
+        return "modules" in identify_file_content(path)
+    except (OSError, OpticsError, yaml.YAMLError):
+        return False
+
+
+def _speaks_step(step: str, params: list[str]) -> bool:
+    name = "".join(step.lower().split()).replace("_", "")
+    return name == "speak" and not (params and params[0].strip().lower().endswith(".wav"))
+
+
+def _project_speaks(folder: str | None) -> bool:
+    """True when a module in ``folder`` calls Speak with text rather than a WAV file."""
+    if not folder or not os.path.isdir(folder):
+        return False
+    from optics_framework.helper.execute import load_modules
+
+    files = [os.path.join(root, name) for root, _, names in walk_project(folder) for name in names
+             if _is_module_file(os.path.join(root, name))]
+    if not files:
+        return False
+    try:
+        modules = load_modules(files).modules
+    except (OSError, OpticsError, ValueError, yaml.YAMLError):
+        return False
+    return any(_speaks_step(step, params) for steps in modules.values() for step, params in steps)
+
+
+def _required_rows(stack: dict, speaks: bool = False) -> set[str]:
+    """Return report row names a stack cannot run without (client, server, and target-specific tools)."""
     drivers = set(_drivers(stack))
     engine_rows = _engine_row_names_by_driver()
     required = {engine_rows[driver] for driver in drivers if driver in engine_rows}
     required.update(name for driver, names in _DRIVER_ROW_NAMES.items() if driver in drivers for name in names)
     if "appium" in drivers:
         required.update((_APPIUM_SERVER, *_target_rows().get(_appium_platform(stack), ())))
+    sources = _enabled_entries(stack.get("audio_sources"))
+    required.update(f"audio: {name}" for name in sources)
+    if sources:
+        required.update(f"audio: {kind.replace('_', ' ')}" for kind in _SPEECH_KINDS if _enabled_entries(stack.get(kind)))
+        if speaks or _ble_uses_assistant(stack):
+            required.add("audio: text to speech")
     return required
 
 
 def _target_rows() -> dict[str, tuple[str, ...]]:
     platforms = _appium_platforms()
     desktops = platforms.DESKTOP if platforms else ()
-    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER,) for name in desktops}}
+    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER, _DESKTOP_HOST) for name in desktops}}
 
 
 def _appium_platform(stack: dict) -> str:
@@ -819,6 +1194,12 @@ def _appium_sessions(stacks: dict[str, dict]) -> list[tuple[tuple[str, int], str
     sessions = [(_split_host_port(_drivers(stack)["appium"].get("url")) or _DEFAULT_APPIUM, _appium_platform(stack))
                 for stack in stacks.values() if "appium" in _drivers(stack)]
     return list(dict.fromkeys(sessions)) or [(_DEFAULT_APPIUM, "android")]
+
+
+def _appium_urls(stacks: dict[str, dict]) -> dict[tuple[tuple[str, int], str], str]:
+    """The URL that config.yaml gives for each appium session: a server address and a platform."""
+    urls = ((_drivers(stack)["appium"].get("url"), _appium_platform(stack)) for stack in stacks.values() if "appium" in _drivers(stack))
+    return {(address, target): url for url, target in urls if (address := _split_host_port(url))}
 
 
 def _playwright_browser(stacks: dict[str, dict]) -> str | None:
@@ -840,14 +1221,14 @@ def _split_host_port(url: object) -> tuple[str, int] | None:
     try:
         # "//" (not http://) lets urlparse read a bare host:port as a netloc.
         parsed = urlparse(url if "://" in url else f"//{url}")
-        return parsed.hostname or "127.0.0.1", parsed.port or 4723
+        # A URL with a scheme and no port goes to the port of the scheme, as the session does; a bare host is Appium's 4723.
+        return parsed.hostname or "127.0.0.1", parsed.port or {"http": 80, "https": 443}.get(parsed.scheme, 4723)
     except ValueError:
         return None
 
 
 def _row_text(row: Check, name_width: int, glyphs: _Glyphs) -> Text:
-    """One check as a single line: glyph, padded name, detail — no table
-    borders to break when a narrow terminal wraps a long detail string."""
+    """Render one check as a plain line without table borders so narrow terminals wrap cleanly."""
     glyph = glyphs.status.get(row.status, "•")
     style = _STATUS_STYLE.get(row.status, "")
     return Text.assemble(
@@ -879,16 +1260,7 @@ def _print_section(title: str, rows: list[Check], name_width: int, glyphs: _Glyp
 
 def print_report(sections: list[tuple[str, list[Check]]],
                    mandatory_hints: list[str]) -> None:
-    """Print the report as grouped, left-aligned lines (not a bordered
-    table), the counts line and the closing message.
-
-    A four-column table sized wider than the visible terminal/pane wraps its
-    box-drawing characters mid-line and comes out jagged; plain lines instead
-    degrade gracefully — a long detail or hint just wraps as text.
-
-    ``mandatory_hints`` carries the warnings on the ENABLED driver's own
-    requirements; when non-empty the reassurance line is replaced by a
-    targeted call-to-action listing them."""
+    """Print grouped left-aligned lines (not a bordered table, which wraps poorly on narrow terminals) and replace the reassurance line when ``mandatory_hints`` is non-empty."""
     rows = [row for _, section_rows in sections for row in section_rows]
     name_width = min(max((len(row.name) for row in rows), default=0),
                       _MAX_NAME_COLUMN)
@@ -917,9 +1289,7 @@ def print_report(sections: list[tuple[str, list[Check]]],
 
 
 class Diagnosis(NamedTuple):
-    """The outcome of a doctor run, so a caller can print it *and* act on it
-    without paying for the checks twice — several shell out to adb or open a
-    socket."""
+    """Outcome of a doctor run, cached so callers can print and act without re-running subprocess/socket probes."""
 
     sections: list[tuple[str, list[Check]]]
     blocking: list[str]
@@ -931,15 +1301,7 @@ class Diagnosis(NamedTuple):
 
 
 def diagnose(folder: str | None = None) -> Diagnosis:
-    """Run every check and collect the result without printing anything.
-
-    With ``folder``, the Appium probe targets the enabled appium url of the
-    project, or of each device of its devices block (falling back to
-    127.0.0.1:4723), and ``validate_project`` rows are appended.
-
-    Without ``folder``, the diagnosed folder is the current directory: when it
-    holds no config.yaml a ⚠️ row says so (a warning, never a --check
-    failure)."""
+    """Run all checks without printing; with ``folder`` validates its config and probes its Appium URLs, otherwise warns if cwd has no config.yaml."""
     stacks = _project(folder)[0] if folder else {}
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
     if folder:
@@ -949,8 +1311,9 @@ def diagnose(folder: str | None = None) -> Diagnosis:
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
+    speaks = _project_speaks(folder)
     required = {name for identifier, stack in stacks.items()
-                for row in _required_rows(stack) for name in (row, f"{identifier}: {row}")}
+                for row in _required_rows(stack, speaks=speaks) for name in (row, f"{identifier}: {row}")}
     # Hints read the raw row names, so a secret that matches a name cannot hide a blocking warning.
     blocking = [_literal(hint) for hint in _mandatory_hints(rows, required)]
     sections = [(title, [_literal_check(row) for row in section_rows]) for title, section_rows in sections]
@@ -962,19 +1325,25 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     sessions = _appium_sessions(stacks)
     (host, port), *others = dict.fromkeys(address for address, _ in sessions)
     desktops = [session for session in sessions if session[1] in _DESKTOP_SYSTEMS] or sessions[:1]
-    desktop_rows = [row for (desktop_host, desktop_port), target in desktops
-                    for row in check_desktop(desktop_host, desktop_port, target=target)]
+    urls = _appium_urls(stacks)
+    desktop_rows = [row for address, target in desktops
+                    for row in check_desktop(*address, target=target, url=urls.get((address, target)))]
     bluetooth: list[Check] = []
     usb_only: list[Check] = []
     mainframe: list[Check] = []
+    audio: list[Check] = []
     for identifier, stack in stacks.items():
         tn3270 = _enabled_entries(stack.get("driver_sources")).get("tn3270")
         if isinstance(tn3270, dict):
             mainframe.extend(_named(identifier, row) for row in check_mainframe(tn3270))
         ble_caps = _enabled_caps(stack, "driver_sources", "ble")
         rows = check_usb_screen(_enabled_caps(stack, "elements_sources", "usb_screenshot"), ble_caps)
-        target, rows = (usb_only, rows) if ble_caps is None else (bluetooth, check_ble(ble_caps) + rows)
-        target.extend(_named(identifier, row) for row in rows)
+        if ble_caps is not None:
+            rows = check_ble(ble_caps, sound=_enabled_caps(stack, "audio_sources", "airhand") is not None) + rows
+        board = [row for row in rows if row.name == _BOARD_SOUND]
+        target = usb_only if ble_caps is None else bluetooth
+        target.extend(_named(identifier, row) for row in rows if row not in board)
+        audio.extend(_named(identifier, row) for row in board + check_audio(stack))
     sections = [
         ("Mobile", check_mobile(host, port) + [_appium_row(*address) for address in others]),
         ("Desktop", list(dict.fromkeys(desktop_rows))),
@@ -982,6 +1351,7 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
         ("Bluetooth", bluetooth),
         ("Screen over USB", usb_only),
         ("Mainframe", mainframe),
+        ("Audio", audio),
     ]
     return [section for section in sections if section[1]]
 
@@ -1000,9 +1370,7 @@ def print_diagnosis(diagnosis: Diagnosis) -> None:
 
 
 def run_doctor(folder: str | None = None, check: bool = False) -> int:
-    """Diagnose and print. Returns 0, or 1 under ``check=True`` when a
-    project-config row failed (environment gaps stay warnings — they are
-    installable later and must not fail a fresh machine)."""
+    """Diagnose and print; return 1 under ``check=True`` only on project-config failures (environment gaps stay warnings)."""
     diagnosis = diagnose(folder)
     print_diagnosis(diagnosis)
     return 1 if check and diagnosis.failed else 0

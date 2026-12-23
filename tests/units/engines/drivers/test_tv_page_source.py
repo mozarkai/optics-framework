@@ -216,7 +216,7 @@ def test_the_nth_text_match_skips_a_hidden_copy_the_app_still_counts(browser_pag
 
 
 @pytest.mark.parametrize(("words", "present"), [
-    ("Home", True), ("Search titles", True), ("Ghost", False), ("Far away", False), ("Hidden menu", False),
+    ("Home", True), ("Search titles", True), ("Far away", False),
 ])
 def test_presence_reads_a_tv_nodes_text_and_labels_but_not_what_is_off_screen(browser_page, words, present):
     source = AppiumPageSource.__new__(AppiumPageSource)

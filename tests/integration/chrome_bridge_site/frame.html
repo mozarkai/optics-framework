@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Frame Page</title></head>
+<body style="margin:0">
+<div style="height:200px">header</div>
+<iframe src="frame-inner.html" title="Embedded frame" style="position:absolute;left:300px;top:200px;width:400px;height:200px;border:0"></iframe>
+<script>
+window.frameClicks = [];
+window.topClicks = [];
+addEventListener("message", (e) => window.frameClicks.push(e.data));
+document.addEventListener("click", (e) => window.topClicks.push(e.target.id || e.target.localName), true);
+</script>
+</body></html>

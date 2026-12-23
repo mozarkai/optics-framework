@@ -6,7 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -15,17 +15,19 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
-    one_capture_per_source, read_again,
+    including_alerts, one_capture_per_source, read_again,
 )
+from optics_framework.common.driver_interface import AlertButton, nth_press
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, trajectory, utils
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
-    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
+    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
+from optics_framework.common.decision_model import Decider
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -80,10 +82,11 @@ def _locate_element(
     aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float,
     index: int,
     is_aoi_used: bool,
+    later: tuple[Any, ...] = (),
 ):
     if is_aoi_used:
-        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index)
-    return strategy_manager.locate(element, index=index)
+        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index, later=later)
+    return strategy_manager.locate(element, index=index, later=later)
 
 
 def _save_annotated_for_result(
@@ -183,12 +186,9 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
     available_texts = [
         el.get("text") for el in interactive if isinstance(el, dict) and el.get("text")
     ]
-    raise OpticsError(
-        Code.E0201,
-        message=(
-            f"Option '{option}' not found in dropdown '{dropdown_element}'. "
-            f"Available options: {available_texts}"
-        ),
+    raise ElementNotFound(
+        option,
+        hint=f"Available options in '{dropdown_element}': {available_texts}",
     )
 
 
@@ -200,6 +200,7 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
+_NETWORK_STATES = ("offline", "online")
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -211,6 +212,14 @@ def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], 
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
+    """``value`` stripped and lowercased; E0403 unless it is one of ``allowed``."""
+    wanted = str(value).strip().lower()
+    if wanted not in allowed:
+        raise OpticsError(Code.E0403, message=f"'{name}' must be {' or '.join(allowed)}, got '{str(value)[:20]}'")
+    return wanted
 
 
 def _repeat(value: Any) -> int:
@@ -304,12 +313,14 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source, self.text_detection, self.image_detection, driver=self.driver
         )
         session_config = builder.session_config
+        self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
-        self._own_popup_run = PopupRun()
+        self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
+        self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
         self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
@@ -319,7 +330,9 @@ class ActionKeyword:
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
+        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
+            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -331,8 +344,8 @@ class ActionKeyword:
         self._ai_healer: Optional[AISelfHealHandler] = None
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
-        self._last_heal_info: Optional[Dict[str, Any]] = None
-        self._heal_popup_stop: Optional[OpticsError] = None
+        self._heals = HealRecord()
+        self._heal_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
@@ -383,15 +396,21 @@ class ActionKeyword:
                 keyword_catalog=self._heal_catalog,
                 curate=True,
                 guide=HEAL_GUIDE,
+                decider=self._decider,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
-        with changing_screen():
+        started = time.time()
+        with changing_screen(), keyword_outcome.apart(), including_alerts(False):
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
-        stop, self._heal_popup_stop = self._heal_popup_stop, None
+        if trajectory.collecting():
+            trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
+        stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
+        if result.ok:
+            keyword_outcome.clear_found(healed=True)
         self._log_heal_outcome(result, func_name, element, intent_args, value)
         return result.ok
 
@@ -404,7 +423,7 @@ class ActionKeyword:
     def _log_heal_outcome(self, result: Any, func_name: str, element: Any, args: tuple, value: str | None) -> None:
         """Log the heal result and, on success, record it for reporting.
 
-        Exposes ``_last_heal_info`` with a human-readable ``summary`` and a structured
+        Puts a heal with a human-readable ``summary`` and a structured
         ``suggested_steps`` list that reporting layers (HTTP/MCP) can persist as
         replacement steps. ``suggested_steps`` is the clean replayable recovery, written as CSV steps.
         """
@@ -432,22 +451,17 @@ class ActionKeyword:
             )
         else:
             summary = f"AI self-heal recovered '{func_name}' (goal already satisfied)"
-        self._last_heal_info = {
+        self._heals.put({
             "summary": summary,
             "suggested_steps": [
                 {"keyword": name, "params": list(params)} for name, params in steps
             ],
-        }
+        })
 
     @staticmethod
     def _render_heal_step(keyword: str, params: List[str]) -> str:
         """Human-readable 'keyword param1 param2' line for the summary string."""
         return keyword if not params else f"{keyword} {' '.join(str(p) for p in params)}"
-
-    def _pop_last_heal_info(self) -> Optional[Dict[str, Any]]:
-        """Return and clear the heal info of the most recent call."""
-        info, self._last_heal_info = self._last_heal_info, None
-        return info
 
     # -- Self-heal keyword executor and catalog --------------------------------
 
@@ -486,8 +500,9 @@ class ActionKeyword:
                 self.ai_self_heal_enabled = original_enabled
             return KeywordExecResult(ok=True)
         except OpticsError as exc:
-            if exc.code in _POPUP_STOPS:
-                self._heal_popup_stop = exc
+            # The action ran, or part of it did, or the device is gone: another turn would repeat it or fail the same way.
+            if exc.code in (*_POPUP_STOPS, Code.E0405, Code.E0106) or isinstance(exc, PartlyActed):
+                self._heal_stop = exc
                 raise
             return KeywordExecResult(ok=False, message=str(exc.message))
         except Exception as exc:  # noqa: BLE001 - never crash the heal loop
@@ -552,7 +567,11 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
+                # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
+                results, screenshot_np = self._look(
+                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
+                    later=() if is_aoi_used else fallback.later_values(element),
+                )
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
@@ -561,14 +580,14 @@ class ActionKeyword:
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
-        wait_s: float = LOCATE_WAIT_S,
+        wait_s: float = LOCATE_WAIT_S, later: tuple[Any, ...] = (),
     ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
@@ -652,8 +671,8 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0403, Code.E0405, Code.E0106):
-                raise  # the action ran, or the device is gone: another result cannot do better
+            if e.code in (Code.E0403, Code.E0405, Code.E0106) or isinstance(e, PartlyActed):
+                raise  # the action ran, or part of it did, or the device is gone: another result would repeat it
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             error = e
@@ -720,6 +739,8 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
+        if act_ran:
+            fallback.input_sent()
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
@@ -745,11 +766,11 @@ class ActionKeyword:
         )
 
     def _start_popup_run(self) -> None:
-        """A served or live request is one run, so its popup limits and events start empty."""
-        self._own_popup_run = PopupRun()
+        """A live request is one run, so its popup limits and events start empty."""
+        self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
-        return test_context.popup_run.get() or self._own_popup_run
+        return self._popups
 
     def _popup_io(self) -> PopupIO:
         return PopupIO(
@@ -789,22 +810,36 @@ class ActionKeyword:
     def _popup_run_module(self, name: str) -> None:
         if self._module_runner is None:
             raise OpticsError(Code.E0601, message=f"Module '{name}' cannot run: these keywords were not built with build_keywords.")
-        self._module_runner(name)
+        with including_alerts(False):
+            self._module_runner(name)
+
+    def _answer_alert(self, label: str, count: int = 1, event_name: Optional[str] = None) -> None:
+        """Press ``label`` on the open system alert through the routed driver."""
+        internal_logger.info(f"Pressing '{label}' on the system alert")
+        for done in range(count):
+            with nth_press(done, count):
+                self.driver.answer_alert(label)
+        if event_name and self._event_sdk is not None:
+            self._event_sdk.capture_event(event_name)
 
     def _popup_tap(self, target: str) -> bool:
         """Tap ``target`` through the locate ladder and the driver. Not through press_element, which would ask the guard again."""
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label)
+            elif isinstance(located, tuple):
                 self.driver.press_coordinates(*located)
             else:
                 self.driver.press_element(located, 1)
 
-        try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
-        except OpticsError as e:
-            internal_logger.debug(f"Popup target '{target}' not found: {e}")
+        # The popup's target is not the step's element, so its lookups and errors belong to no step.
+        with keyword_outcome.apart(), including_alerts():
+            try:
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
+            except OpticsError as e:
+                internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
 
     def _popup_while_waiting(self) -> Callable[[], None]:
@@ -865,7 +900,9 @@ class ActionKeyword:
         count, dx, dy = _repeat(repeat), _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
 
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label, count, event_name=event_name)
+            elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
                 self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
@@ -873,10 +910,11 @@ class ActionKeyword:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
 
-        self._locate_and_act(
-            element, "press_element", act, (repeat, offset_x, offset_y),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
-        )
+        with including_alerts():
+            self._locate_and_act(
+                element, "press_element", act, (repeat, offset_x, offset_y),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            )
 
     def long_press_element(
         self, element: str, duration: str = "1", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -923,7 +961,7 @@ class ActionKeyword:
         def act(located: Any) -> None:
             self.driver.upload_files(located, files)
             if event_name:
-                self.session.event_sdk.capture_event(event_name)
+                self._event_sdk.capture_event(event_name)
 
         self._locate_and_act(element, "upload_file", act, (paths,), index=index)
 
@@ -963,15 +1001,21 @@ class ActionKeyword:
 
         The request must start after the latest action, including Enter Text, Scroll, Execute Script
         and Execute Main Script. Consecutive waits consume one response each in completion order.
-        Server-sent-event streams are never delivered. The ``set-cookie`` header value is hidden.
+        With ``method=EVENT`` the wait claims a server-sent event instead: each event an EventSource
+        receives is delivered on its own, as ``url``, ``event``, ``data`` (JSON when it parses) and
+        ``id``; it counts from when it arrives, and ``path`` and ``condition`` check its ``data``. Only
+        messages and the named events the page listens for are seen. A page open before Optics attached
+        is recorded from its next navigation. Any other wait never claims an event, and events are kept
+        apart from responses, so a busy stream does not push responses out. Other streaming responses,
+        including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
         ``body=None`` and a ``reason``.
 
         :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
             With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.
-        :param method: The request's method; any when left out.
-        :param status: The response's status; any when left out.
+        :param method: The request's method; any when left out. ``EVENT`` waits for a server-sent event.
+        :param status: The response's status; any when left out. An event has none.
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
@@ -983,8 +1027,11 @@ class ActionKeyword:
             raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
         parsed = prepare_response_assertion(path, condition) if path is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
+        method = (method or "").strip() or None
+        if code is not None and method is not None and method.upper() == EVENT:
+            raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
         response = self.driver.wait_for_response(
-            url, (method or "").strip() or None, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
+            url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
         )
         if parsed is not None:
             check_response_body(response, path, condition, parsed)
@@ -1000,8 +1047,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_percentage")
         self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
@@ -1014,8 +1060,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_coordinates")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
         self.driver.press_coordinates(x, y, event_name=event_name)
 
@@ -1038,6 +1083,7 @@ class ActionKeyword:
         except Exception as e:
             if fallback.advances(e) and fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
         if result:
@@ -1150,7 +1196,7 @@ class ActionKeyword:
 
         self._scroll_dropdown_until_found(element, option, container, float(timeout), event_name=event_name)
 
-    def _find_option_element(self, option: str, timeout_str: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
+    def _find_option_element(self, option: str, timeout: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
         """
         helper for `select_dropdown_option()`
 
@@ -1158,7 +1204,7 @@ class ActionKeyword:
         """
         try:
             return self.verifier.assert_visibility(
-                option, timeout_str=timeout_str, rule="any"
+                option, timeout=timeout, rule="any"
             )
         except OpticsError as e:
             if e.code != Code.E0201:
@@ -1222,7 +1268,7 @@ class ActionKeyword:
             current_hash = self._safe_pagesource_hash()
             remaining = timeout - (time.time() - start_time)
             check_timeout = max(1, min(int(_DROPDOWN_OPTION_CHECK_TIMEOUT), int(remaining)))
-            if self._find_option_element(option, timeout_str=str(check_timeout)):
+            if self._find_option_element(option, timeout=str(check_timeout)):
                 self.press_element(option, event_name=event_name)
                 return
             if previous_hash is not None and current_hash == previous_hash:
@@ -1257,8 +1303,7 @@ class ActionKeyword:
         """
         direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe(x, y, direction, length, event_name=event_name)
 
@@ -1278,8 +1323,7 @@ class ActionKeyword:
         direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
 
@@ -1295,8 +1339,7 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_seekbar_to_right_android")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
         self.driver.swipe_element(element, 'right', 50, event_name=event_name)
 
@@ -1359,8 +1402,7 @@ class ActionKeyword:
         :param event_name: The event triggering the scroll.
         """
         direction = self._direction(direction)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "scroll")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "scroll")
         internal_logger.info(f"Scrolling {direction} with event {event_name}")
         self.driver.scroll(direction, 1000, event_name=event_name)
 
@@ -1385,7 +1427,7 @@ class ActionKeyword:
         deadline = time.monotonic() + int(timeout)
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
+                if self.verifier.assert_presence(element, timeout=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
                 if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
@@ -1451,7 +1493,9 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
+                results, screenshot_np = self._look(
+                    element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
+                )
                 if read_again(frames):
                     # The element was found on a newer screen than the target, or finding it moved the page: look for
                     # the target on the screen as it is now, without waiting and without moving it.
@@ -1597,9 +1641,7 @@ class ActionKeyword:
         :param orientation: portrait or landscape.
         :param event_name: The event triggering the rotation.
         """
-        wanted = str(orientation).strip().lower()
-        if wanted not in _ORIENTATIONS:
-            raise OpticsError(Code.E0403, message=f"'orientation' must be portrait or landscape, got '{str(orientation)[:20]}'")
+        wanted = _choice(orientation, "orientation", _ORIENTATIONS)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "rotate_device")
         self.driver.rotate(wanted, event_name=event_name)
 
@@ -1616,6 +1658,69 @@ class ActionKeyword:
         duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
         self.driver.background_app(duration, event_name=event_name)
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """
+        Cut the network or give it back, as a person who loses the connection mid-journey and gets it back.
+
+        The steps after ``offline`` show how the app copes, such as an offline banner or a retry; after
+        ``online``, whether it picks up where it stopped, such as syncing a saved order.
+
+        Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
+        were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome, and the
+        chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
+        E0105. A phone can take a few seconds to reconnect after ``online``, so check the app with an assertion
+        that waits.
+
+        :param state: offline or online.
+        :param event_name: The event triggering the change.
+        """
+        wanted = _choice(state, "state", _NETWORK_STATES)
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
+        self.driver.set_network(wanted, event_name=event_name)
+
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """
+        Answer the app's fetch and XHR requests to ``url`` with a made-up response, as a tester who needs the
+        server to fail or to return data that it does not have.
+
+        The request does not reach the server. The mock stays on every tab of the session until ``Clear Mocks``
+        or the end of the session; on Playwright with case isolation, until the end of the case. A later mock of
+        the same ``url`` replaces it, and the newest mock that fits a request answers it. Supported on Playwright
+        sessions (matching the initial request URL; responses returned by a service worker, including cached
+        responses, are not mocked, and a service worker's own network requests are mocked only on Chromium) and
+        the chrome driver, where a request still reaches the server from a frame of another site, through a
+        service worker, and from a popup before the run moves to it. Other drivers raise E0105.
+
+        :param url: The requests to answer, written as the ``url`` of Wait For Response.
+        :param status: The status of the response.
+        :param body: The body of the response.
+        :param content_type: The Content-Type header of the response.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        header = str(content_type).strip()
+        if not header or any(ord(ch) < 32 or ord(ch) == 127 for ch in header):
+            raise OpticsError(Code.E0403, message="content_type must be a single-line HTTP header value")
+        self.driver.mock_response(url, _bounded(status, "status", 100, 599), str(body), header)
+
+    def clear_mocks(self) -> None:
+        """
+        Remove every mock of Mock Response, so each request reaches its server again.
+        """
+        self.driver.clear_mocks()
+
+    def use_virtual_authenticator(self) -> None:
+        """
+        Create and use passkeys with a made-up device, as a person who approves each passkey prompt with a
+        fingerprint.
+
+        From this step on, the session's tabs register a passkey and sign in with it, and no system dialog
+        opens. A passkey stays in the tab that made it and ends with the session. Supported on the chrome
+        driver; other drivers raise E0105.
+        """
+        self.driver.use_virtual_authenticator()
+
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.
@@ -1713,7 +1818,23 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        if self._cancel_event is None:
+            time.sleep(seconds)
+            return
+        if self._cancel_event.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+        if seconds <= 0:
+            time.sleep(seconds)
+            return
+        # Short waits keep Ctrl-C (SIGINT) responsive on Windows Python 3.12/3.13, where a long Event.wait() blocks it.
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._cancel_event.wait(min(remaining, 0.2)):
+                raise OpticsError(Code.E0401, message="Session was stopped.")
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """
@@ -1730,7 +1851,8 @@ class ActionKeyword:
             return script, args
 
         try:
-            parsed = json.loads(script_or_json)
+            # The runner and the SDK replace ${name} in this param before the keyword gets it, so a key may hold a secret.
+            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403, show_key=False)
             if not isinstance(parsed, dict):
                 return script, args
 
@@ -1777,13 +1899,8 @@ class ActionKeyword:
         :rtype: Any
         """
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "execute_script")
-
         script, args = self._parse_script_and_args(script_or_json)
-
         internal_logger.info(f'Executing script: {script[:100]}...')  # Log first 100 chars
-        if args:
-            result = self.driver.execute_script(script, *args, event_name=event_name)
-        else:
-            result = self.driver.execute_script(script, event_name=event_name)
+        result = self.driver.execute_script(script, *args, event_name=event_name)
         internal_logger.debug(f'Script execution result: {result}')
         return result

@@ -10,6 +10,7 @@ from typing import Any
 from selenium.webdriver.common.keys import Keys  # type: ignore
 
 from optics_framework.common import utils
+from optics_framework.common.driver_interface import nth_press
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger, is_secret_value
 from optics_framework.common.utils import SpecialKey
@@ -200,10 +201,7 @@ class DpadFocus:
 
 
 def directions(focused: Rect, target: Rect) -> list[str]:
-    """Remote keys that bring focus closer to ``target``, the axis with the larger gap first.
-
-    Keys that touch have no gap on either axis, so the centre offset then picks the axis.
-    """
+    """Remote keys moving focus toward ``target`` (larger-gap axis first, falling back to center offset when touching)."""
     fl, ft, fw, fh = focused
     tl, tt, tw, th = target
     dx = tl + tw / 2 - (fl + fw / 2)
@@ -273,8 +271,9 @@ class TvWebApp:
     def press_element(self, element: Any, repeat: int, event_name: str | None = None) -> None:
         self.focus(element)
         timestamp = self._events.get_current_time_for_events()
-        for _ in range(repeat):
-            self._press("ENTER")
+        for done in range(repeat):
+            with nth_press(done, repeat):
+                self._press("ENTER")
         if event_name:
             self._events.capture_event_with_time_input(event_name, timestamp)
 
@@ -297,7 +296,7 @@ class TvWebApp:
 
     def _script(self, js: str, *args: Any) -> Any:
         """The TVs' chromedrivers read only the legacy ``ELEMENT`` key, which Selenium no longer sends."""
-        return self._execute(js, *(_element_ref(a) for a in args))
+        return self._execute(js, *(element_ref(a) for a in args))
 
     def read(self, target: Any = None) -> DpadFocus:
         state = self._script(_FOCUS_JS, target, [list(m) for m in self._markers]) or {}
@@ -485,7 +484,7 @@ def _shown(text: str, hidden: bool) -> str:
     return "****" if hidden and text else text
 
 
-def _element_ref(value: Any) -> Any:
+def element_ref(value: Any) -> Any:
     element_id = getattr(value, "id", None)
     return {"ELEMENT": element_id, W3C_ELEMENT: element_id} if isinstance(element_id, str) else value
 

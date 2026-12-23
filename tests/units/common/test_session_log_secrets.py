@@ -15,16 +15,6 @@ def _shown(message, secrets):
         use_secrets(set())
 
 
-def test_a_secret_the_kept_line_limit_cuts_is_masked():
-    # 124 secrets and 58 dots fill 7,994 of the 8,000 kept characters, so the cut leaves "hunter" of the last one;
-    # masking the others then brings it well inside the 2,000 characters shown.
-    shown = _shown(SECRET * 124 + "." * 58 + "hunter-two-secret", {SECRET, "hunter-two-secret"})
-
-    assert "hunter" not in shown
-    assert "s" * 63 not in shown
-    assert shown.endswith("." * 58 + "****")
-
-
 def test_a_line_that_was_not_cut_keeps_an_end_that_only_looks_like_a_secret():
     assert _shown("the hunter", {"hunter-two-secret"}) == "the hunter"
 

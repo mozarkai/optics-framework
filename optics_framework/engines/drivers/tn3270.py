@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from optics_framework.common import caller_policy, utils
 from optics_framework.common.config_handler import expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, nth_press
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -22,6 +22,7 @@ from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import (
     AID_KEYS,
+    NO_FIELD,
     ConnectionSpec,
     Tn3270SessionLost,
     TnzTransport,
@@ -80,6 +81,16 @@ class Tn3270Capabilities(BaseModel):
         if not cleaned or not cleaned[-1].isdigit():
             raise ValueError(f"codepage '{value}' must end in a numeric codepage id (e.g. cp037, cp1047)")
         return cleaned
+
+    @field_validator("back_key")
+    @classmethod
+    def _validate_back_key(cls, value: str) -> str:
+        key = _normalize_key(value)
+        if not key:
+            raise ValueError("back_key must name a terminal key, such as PF3")
+        if key == "BACK":
+            raise ValueError("back_key must name a terminal key, such as PF3; BACK itself means go back")
+        return value
 
     @model_validator(mode="after")
     def _validate_scroll_keys(self) -> "Tn3270Capabilities":
@@ -327,8 +338,10 @@ class Tn3270(DriverInterface):
 
     def press_element(self, element: Any, repeat: int = 1, event_name: Optional[str] = None) -> None:
         if isinstance(element, PFKey):
-            for _ in range(max(1, int(repeat))):
-                self.press_keycode(element.key, event_name=event_name)
+            count = max(1, int(repeat))
+            for done in range(count):
+                with nth_press(done, count):
+                    self.press_keycode(element.key, event_name=event_name)
             return
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
@@ -349,18 +362,20 @@ class Tn3270(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def _resolve_writable_field(self, element: Any) -> Field3270:
+    def _resolve_writable_field(self, element: Any) -> tuple[Field3270, int]:
+        """The input field ``element`` names, and the data address a write checks it by after the keyboard wait."""
         if isinstance(element, PFKey):
             raise OpticsError(Code.E0405, message=f"Cannot modify PF key '{element.key}'.")
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
-        target = self.snapshot(drain=False).resolve_input_field(element)
+        screen = self.snapshot(drain=False)
+        target = screen.resolve_input_field(element)
         if target is None:
             raise OpticsError(Code.E0405, message=f"Field '{element.id}' is protected and has no paired input field.")
-        return target
+        return target, target.start_addr if screen.formatted else NO_FIELD
 
     def enter_text_element(self, element: Any, text: str | utils.SpecialKey, event_name: Optional[str] = None) -> None:
-        target = self._resolve_writable_field(element)
+        target, data_addr = self._resolve_writable_field(element)
         if isinstance(text, utils.SpecialKey):
             self._require_transport().set_cursor(target.row, target.col)
             self._bump()
@@ -376,6 +391,7 @@ class Tn3270(DriverInterface):
             plain,
             erase=True,
             strict_overflow=self.capabilities.strict_overflow,
+            field_data_addr=data_addr,
         )
         self._bump()
         if event_name:
@@ -398,8 +414,8 @@ class Tn3270(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        target = self._resolve_writable_field(element)
-        self._require_transport().erase_at(target.row, target.col)
+        target, data_addr = self._resolve_writable_field(element)
+        self._require_transport().erase_at(target.row, target.col, field_data_addr=data_addr)
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -454,31 +470,8 @@ class Tn3270(DriverInterface):
     def launch_other_app(self, app_name: str, event_name: str | None = None) -> None:
         self._unsupported("launch_other_app")
 
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
-
-    def press_percentage_coordinates(
-        self, percentage_x: float, percentage_y: float, repeat: int, event_name: Optional[str] = None
-    ) -> None:
-        self._unsupported("press_percentage_coordinates")
-
-    def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe")
-
     def swipe_percentage(self, *_args: Any, **_kwargs: Any) -> None:
         self._unsupported("swipe_percentage")
-
-    def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe_element")
-
-    def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("force_terminate_app")
-
-    def get_driver_session_id(self) -> Optional[str]:
-        self._unsupported("get_driver_session_id")
-
-    def execute_script(self, script: str, *args: Any, event_name: Optional[str] = None) -> Any:
-        self._unsupported("execute_script")
 
     def is_element_checked(self, element: Any) -> bool:
         self._unsupported("is_element_checked")

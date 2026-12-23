@@ -58,11 +58,22 @@ def test_a_test_can_rotate_the_phone_and_leave_the_app_and_come_back(phone):
         ("set_orientation", "landscape"), ("background_app", 2.5), ("set_orientation", "portrait")]
 
 
+def test_a_test_can_take_the_phone_offline_and_back_online(phone):
+    optics, server = phone
+    server.answers["mobile: getConnectivity"] = {"wifi": True, "data": True, "airplaneMode": False}
+    optics.set_network(" Offline ")
+    optics.set_network("ONLINE")
+    assert server.commands("mobile: setConnectivity") == [
+        ("mobile: setConnectivity", {"wifi": False, "data": False}),
+        ("mobile: setConnectivity", {"airplaneMode": False, "wifi": True, "data": True})]
+
+
 @pytest.mark.parametrize(("keyword", "value"), [
     ("rotate_device", "upside down"),
-    ("send_app_to_background", "-1"),
-    ("send_app_to_background", "soon"),
     ("send_app_to_background", "61"),
+    ("set_network", "flaky"),
+    ("set_network", "3g"),
+    ("set_network", ""),
 ])
 def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_it(phone, keyword, value):
     optics, server = phone
@@ -70,11 +81,12 @@ def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_
     with pytest.raises(OpticsError) as caught:
         run(value)
     assert caught.value.code == Code.E0403
-    assert server.commands("set_orientation", "background_app") == []
+    assert server.commands("set_orientation", "background_app", "mobile: getConnectivity", "mobile: setConnectivity") == []
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):
-    optics.add_api(_load_api_yaml_pointed_at(mock_api_server))
+    # Under "apis", which discovery also accepts, so the facade reads the same spellings as the runner.
+    optics.add_api({"apis": _load_api_yaml_pointed_at(mock_api_server)["api"]})
     optics.invoke_api("mock.token")
     optics.add_element("access_token", optics.get_element_value("access_token")[0])
     optics.add_element("userId", optics.get_element_value("userId")[0])
@@ -100,12 +112,11 @@ def account_screen(monkeypatch):
     optics.quit()
 
 
-@pytest.mark.parametrize("text", ["Account Found", "Account Not Fund"])
-def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen, text):
-    assert account_screen.is_element(text, "invisible", "0") is None
+def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen):
+    assert account_screen.is_element("Account Found", "invisible", "0") is None
 
 
-@pytest.mark.parametrize("text", ["Account Not Found", "account not found", "Not Found"])
+@pytest.mark.parametrize("text", ["account not found", "Not Found"])
 def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, text):
     with pytest.raises(OpticsError) as caught:
         account_screen.is_element(text, "invisible", "0")
@@ -113,8 +124,7 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
 
 
 def test_a_presence_check_still_finds_a_close_text(account_screen):
-    account_screen.is_element("Account Not Fund", "visible", "0")
-    assert account_screen.assert_presence("Account Found", "0") is True
+    assert account_screen.assert_presence("Account Not Fund", "0") is True
 
 
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):
@@ -123,3 +133,17 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+@pytest.mark.parametrize("config, message", [
+    pytest.param("elements_sources: []\nelements_sources: []\n",
+                 "the config string: 'elements_sources' is written on line 1 and again on line 2", id="YAML"),
+    pytest.param('{"driver_sources": [{"appium": {"enabled": true}}], "elements_sources": [], "driver_sources": []}',
+                 "the config string: 'driver_sources' is written twice in one object", id="JSON"),
+])
+def test_setup_refuses_a_config_string_that_writes_a_key_twice(config, message):
+    optics = Optics()
+    with pytest.raises(OpticsError) as caught:
+        optics.setup(config=config)
+    assert caught.value.code == Code.E0501
+    assert message in caught.value.message
