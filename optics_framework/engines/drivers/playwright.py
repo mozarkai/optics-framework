@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Iterator
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
@@ -315,6 +315,7 @@ class Playwright(DriverInterface):
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
+        self._recordings: set[asyncio.Task] = set()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs, self._main_logs = SessionLog(), SessionLog()
@@ -600,7 +601,7 @@ class Playwright(DriverInterface):
             internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
 
     async def _record_streams(self):
-        """Report server-sent events from pages that load from now on; ``_record_open_pages`` records the pages already open."""
+        """Report server-sent events from pages that load from now on; ``_open_page_recordings`` records the pages already open."""
         try:
             await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
             await self._context.add_init_script(self._STREAM_RECORDER)
@@ -612,35 +613,44 @@ class Playwright(DriverInterface):
         """Record the streams of the pages open before Optics attached for at most one action, so that a page slow to
         answer or holding many streams takes no more of the launch."""
         budget_s = self._action_timeout_s()
+        recordings = [asyncio.create_task(recording) for recording in self._open_page_recordings()]
+        if not recordings:
+            return
         try:
-            await asyncio.wait_for(self._record_open_pages(), budget_s)
-        except TimeoutError:
+            done, late = await asyncio.wait(recordings, timeout=budget_s)
+        finally:
+            # A recording cut short still detaches its CDP session, which a page that stopped answering holds up for as
+            # long as it does not answer: nothing waits for it here, and it ends with the browser connection at the latest.
+            for recording in recordings:
+                recording.cancel()
+                self._recordings.add(recording)
+                recording.add_done_callback(self._recordings.discard)
+        for recording in done:
+            recording.result()
+        if late:
             internal_logger.warning(
                 "[Playwright] Pages open before Optics attached took over %gs to record; streams not reached by then "
                 "are not recorded", budget_s,
             )
 
-    async def _record_open_pages(self):
-        """Record streams in the pages open before the context was configured, which no init script reached.
+    def _open_page_recordings(self) -> Iterator[Coroutine[Any, Any, None]]:
+        """What records the pages open before the context was configured, which no init script reached.
 
-        An Electron app's first window and the tabs of a ``context: existing`` browser load before Optics attaches.
+        An Electron app's first window and the tabs of a ``context: existing`` browser load before Optics attaches. Each
+        recording stands alone, so that a page or frame that does not answer keeps no other from being recorded.
         """
-        pages = list(self._context.pages)
-        # Every open document gets the recorder before any is searched for earlier streams, so that a search that
-        # outlasts the limit still leaves each document recording the streams it opens from then on.
-        for page in pages:
-            for frame in page.frames:
-                try:
-                    await frame.evaluate(self._STREAM_RECORDER)
-                except PlaywrightError as e:
-                    internal_logger.debug("[Playwright] A frame open before Optics attached records no streams: %s", e)
-        for page in pages:
+        for page in self._context.pages:
+            yield from map(self._record_open_frame, page.frames)
             # A blank tab, such as each one Optics opens itself, has opened no stream yet; a frame in a blank tab may have.
             if any(frame.url != "about:blank" for frame in page.frames):
-                await self._adopt_open_streams(page)
                 # A frame from another site runs in a process of its own, which the page's session does not reach.
-                for frame in page.frames[1:]:
-                    await self._adopt_open_streams(frame)
+                yield from map(self._adopt_open_streams, [page, *page.frames[1:]])
+
+    async def _record_open_frame(self, frame: Frame):
+        try:
+            await frame.evaluate(self._STREAM_RECORDER)
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] A frame open before Optics attached records no streams: %s", e)
 
     async def _adopt_open_streams(self, target: Page | Frame):
         """On Chromium, record each EventSource the page, or a frame in a process of its own, opened before the
@@ -672,9 +682,10 @@ class Playwright(DriverInterface):
                 await cdp.detach()
 
     async def _adopt_streams_in(self, cdp, world: int):
-        # The browser's own EventSource prototype, which every stream has, as the recorder found it.
+        # The browser's own EventSource prototype, which every stream has, as the recorder finds it. The recorder runs
+        # here too, since the recording that puts it in this frame may not have yet; it runs once per document.
         native = await cdp.send("Runtime.evaluate", {
-            "expression": "window.EventSource && EventSource.__opticsAdopt && EventSource.__opticsStreams",
+            "expression": f"{self._STREAM_RECORDER} window.EventSource && EventSource.__opticsAdopt && EventSource.__opticsStreams",
             "contextId": world,
         })
         prototype = native["result"].get("objectId")

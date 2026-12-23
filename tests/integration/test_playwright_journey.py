@@ -2655,6 +2655,43 @@ def test_a_tab_behind_one_whose_streams_take_the_whole_limit_records_a_stream_it
     assert run_project(project, use_printer=False) is True
 
 
+# Holds up its tab for longer than the 9 s launch, once the call that carries it has answered.
+_FREEZE = ("location.pathname === '/network.html' && void setTimeout(() => {"
+           " const end = Date.now() + 15000; while (Date.now() < end); })")
+
+
+def _freeze_before_the_recorder(monkeypatch):
+    evaluate = playwright_api.Frame.evaluate
+
+    async def after_a_freeze(self, expression, arg=None):
+        await evaluate(self, _FREEZE)
+        return await evaluate(self, expression, arg)
+
+    monkeypatch.setattr(playwright_api.Frame, "evaluate", after_a_freeze)
+
+
+def _freeze_during_the_adoption(monkeypatch):
+    async def freeze(send, method):
+        if method == "Runtime.enable":
+            await send("Runtime.evaluate", {"expression": _FREEZE})
+
+    _watch_cdp(monkeypatch, after=freeze)
+
+
+@pytest.mark.parametrize("freeze", [_freeze_before_the_recorder, _freeze_during_the_adoption])
+def test_a_tab_that_stops_answering_keeps_neither_the_launch_nor_another_tabs_stream(
+        tmp_path, monkeypatch, shop, remote_headless_chromium, freeze):
+    # The tab in use opened its stream before Optics attached; the other, another site's, freezes as Optics reaches it.
+    _load_before_attach(remote_headless_chromium, f"{shop}/events.html", "Stream ready")
+    _open_tab_before_attach(remote_headless_chromium, shop.replace("127.0.0.1", "localhost") + "/network.html", "Orders feed")
+    freeze(monkeypatch)
+    project = _project(tmp_path, [
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_short_launch_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_page_class_that_extends_event_source_does_not_claim_every_stream(tmp_path, shop):
     project = _project(tmp_path, [
         "Assert Presence,Stream ready,5",
