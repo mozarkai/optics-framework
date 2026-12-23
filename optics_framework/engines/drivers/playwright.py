@@ -267,6 +267,7 @@ class Playwright(DriverInterface):
         self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
+        self._trace_turn = asyncio.Lock()
         self._unanswered: list[asyncio.Future] = []
         self._tracing = False
         self._network = NetworkCapture()
@@ -572,11 +573,17 @@ class Playwright(DriverInterface):
         self._unanswered.append(reaching)
         done, _ = await asyncio.wait({reaching}, timeout=timeout_s)
         if not done:
+            reaching.add_done_callback(self._log_late_failure)
             return False
         (failure,) = reaching.result()
         if failure is not None:
             raise failure
         return True
+
+    @staticmethod
+    def _log_late_failure(reaching: asyncio.Future):
+        if not reaching.cancelled() and (failure := reaching.result()[0]) is not None:
+            internal_logger.debug("[Playwright] A setup that a page or frame held up has failed: %s", failure)
 
     async def _record_streams(self):
         """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
@@ -1936,12 +1943,14 @@ class Playwright(DriverInterface):
             # Once started, a trace takes a snapshot of every frame around each step, which a stuck one would hold up.
             frames = [frame for page in context.pages for frame in page.frames]
             await asyncio.gather(*(frame.evaluate("0") for frame in frames), return_exceptions=True)
-            if not wanted():
-                return
-            await context.tracing.start(screenshots=True, snapshots=True)
-            self._tracing = wanted()
-            if not self._tracing:
-                await context.tracing.stop()
+            # One at a time: a trace that its run no longer wants must stop before the next can start.
+            async with self._trace_turn:
+                if not wanted():
+                    return
+                await context.tracing.start(screenshots=True, snapshots=True)
+                self._tracing = wanted()
+                if not self._tracing:
+                    await context.tracing.stop()
 
         try:
             if not await self._reach_open_frames(start()):

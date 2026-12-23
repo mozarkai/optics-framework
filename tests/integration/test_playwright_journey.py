@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from urllib.parse import urlencode
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -871,14 +872,15 @@ def remote_headless_chromium(tmp_path, full_chromium):
     )
     try:
         for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
+            # The port answers a moment before the browser has opened its first tab.
+            with contextlib.suppress(OSError), urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as tabs:
+                if any(tab["type"] == "page" for tab in json.load(tabs)):
                     break
             time.sleep(0.1)
         else:
             if os.environ.get("CI"):
-                pytest.fail("a headless Chromium would not open its debugging port")
-            pytest.skip("a headless Chromium would not open its debugging port")
+                pytest.fail("a headless Chromium would not open its first tab")
+            pytest.skip("a headless Chromium would not open its first tab")
         yield f"http://127.0.0.1:{port}"
     finally:
         browser.terminate()
@@ -2371,6 +2373,31 @@ def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop
             recorded = b"".join(archive.read(name) for name in archive.namelist())
         assert b"?next-run" in recorded
         assert b"?between-the-runs" not in recorded
+    finally:
+        driver.terminate()
+
+
+def test_a_trace_that_starts_after_its_run_has_ended_does_not_stop_the_next_one_from_starting(tmp_path, shop, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True, "trace_on_failure": True, "action_timeout_ms": 2000}})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        answered = threading.Event()
+        tracing = type(driver.page.context.tracing)
+        start = tracing.start
+
+        async def start_and_answer_late(self, **options):
+            await start(self, **options)
+            while not answered.is_set():
+                await asyncio.sleep(0.05)
+
+        monkeypatch.setattr(tracing, "start", start_and_answer_late)
+        assert driver.start_run_artifacts(str(tmp_path))(True) == []
+        finish = driver.start_run_artifacts(str(tmp_path))
+        answered.set()
+        driver.launch_app(f"{shop}/network.html")
+        assert len(finish(True)) == 1
     finally:
         driver.terminate()
 
