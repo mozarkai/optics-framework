@@ -711,6 +711,37 @@ def test_a_dropdown_caption_chooses_in_the_select_it_labels(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_dropdown_chooses_an_option_its_list_has_scrolled_out_of_view(tmp_path):
+    # The list shows four of its ten options; Mango is reached only by scrolling the list.
+    fruits = "".join(f"<li role='option'>{fruit}</li>" for fruit in (
+        "Apple", "Apricot", "Avocado", "Banana", "Cherry", "Date", "Fig", "Grape", "Lemon", "Mango",
+    ))
+    page = tmp_path / "fruit.html"
+    page.write_text(
+        "<button onclick='list.hidden = false'>Choose fruit</button>"
+        f"<ul role='listbox' id='list' hidden style='max-height: 80px; overflow: auto'>{fruits}</ul>"
+        "<p id='done'>Nothing chosen</p><script>const list = document.getElementById('list');"
+        " for (const option of list.children) option.onclick = () => {"
+        " document.getElementById('done').textContent = 'Chose ' + option.textContent; list.hidden = true; };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        "Select Dropdown Option,Choose fruit,Mango",
+        "Assert Presence,Chose Mango,2",
+        "Select Dropdown Option,Choose fruit,Kiwi",
+    ], launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    chosen, shown, missing = [
+        kw for kw in report.iter("kw") if kw.get("name") in ("Select Dropdown Option", "Assert Presence")
+    ]
+    assert [(kw.get("status"), kw.get("code")) for kw in (chosen, shown, missing)] == [
+        ("PASS", None), ("PASS", None), ("FAIL", "E0201"),
+    ]
+    assert "'Lemon', 'Mango'" in report.find(".//failure").text
+
+
 def test_a_suite_acts_inside_nested_iframes(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'frames.html').as_uri()}",
