@@ -51,6 +51,7 @@ from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
+from optics_framework.engines.drivers.web_scroll import SCROLL_JS
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -816,21 +817,19 @@ class SeleniumDriver(DriverInterface):
 
     @_acting
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
+        driver = self.require_webdriver()
+        timestamp = self.event_sdk.get_current_time_for_events()
         try:
-            if event_name:
-                self.event_sdk.capture_event(event_name)
-            if direction == "down":
-                self.driver.execute_script("window.scrollBy(0, window.innerHeight);")
-            elif direction == "up":
-                self.driver.execute_script("window.scrollBy(0, -window.innerHeight);")
-            elif direction == "right":
-                self.driver.execute_script("window.scrollBy(window.innerWidth, 0);")
-            elif direction == "left":
-                self.driver.execute_script("window.scrollBy(-window.innerWidth, 0);")
-            internal_logger.debug(f"Scrolled {direction} with event: {event_name}")
+            moved = driver.execute_script(f"return ({SCROLL_JS})(arguments[0]);", direction)
         except Exception as e:
-            internal_logger.error(f"Failed to scroll {direction}: {e}")
-            raise
+            raise_if_session_dead(e)
+            if not isinstance(e, WebDriverException):
+                raise
+            raise OpticsError(Code.E0401, message=f"The scroll {direction} failed", cause=e) from e
+        if not moved:
+            internal_logger.debug(f"Scroll {direction} moved nothing")
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         if not self.capture_responses:
