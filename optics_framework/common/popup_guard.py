@@ -246,7 +246,9 @@ class PopupGuard:
             # The model took its time, so the control is looked for again: by now its place may hold something else.
             self._screen = None
             now = self._read()
-            choice = Choice(decision, chosen.label, next((way for way in now.ways_out() if way.label == chosen.label), None))
+            # Once the dialog is gone, the same label is a control of the page behind it.
+            ways = now.ways_out() if now.has_dialog() == screen.has_dialog() else []
+            choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
             return self._handle(self._decided_rule(choice, chosen, screen), now if choice.way else screen, check, [], choice)
         stops = screen.has_dialog() if decision is None else decision.choice != NONE
         if stops:
