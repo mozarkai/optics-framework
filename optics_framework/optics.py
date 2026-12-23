@@ -1345,11 +1345,12 @@ class Optics:
         timeout: fallback_str = "15",
         last: fallback_str = "",
         source: fallback_str = "",
+        or_means: fallback_str = "false",
     ) -> str:
-        """Assert that the device said the phrases since the last action; returns what it said."""
+        """Assert that the device said the phrases since the last action, or the same in other words with ``or_means``; returns what it said."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source)))
+        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source, or_means)))
 
     @keyword("Assert Speech Means")
     @fallback_params
