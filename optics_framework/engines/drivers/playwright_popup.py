@@ -4,12 +4,15 @@ from pathlib import Path
 
 from lxml import etree, html  # type: ignore[import-untyped]
 
-from optics_framework.common.models import PopupDetect
-from optics_framework.common.popup_screen import BlankScreen
+from optics_framework.common import utils
+from optics_framework.common.models import PopupAction, PopupDetect
+from optics_framework.common.popup_screen import BlankScreen, taps
 from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
 
 _VISIBLE = "data-optics-popup-visible"
+_DIALOG = "self::dialog[@open] or @role='dialog' or @role='alertdialog' or @aria-modal='true'"
+_CONTROL = "self::button or self::a or @role='button' or self::input[@type='button' or @type='submit']"
 _POPUP_DOM_JS = (Path(__file__).resolve().with_name("chrome_extension") / "popup-dom.js").read_text(encoding="utf-8")
 READ_POPUP_DOM = f"marker => {{\n{_POPUP_DOM_JS}\n{VISIBILITY_RULE_JS}\nreturn opticsReadPopupDom(marker);\n}}"
 
@@ -84,3 +87,29 @@ class PlaywrightPopupScreen(BlankScreen):
 
     def popup_title(self) -> str:
         return " ".join(self.title.split())[:200] or self.popup_text()
+
+    def texts(self) -> list[str]:
+        return self._texts_in(self.root) if self.readable else []
+
+    def ways_out(self) -> list[PopupAction]:
+        """The controls first, one named only by its ``aria-label``, such as a close icon, by that; then the other short texts."""
+        if not self.readable:
+            return []
+        dialogs = self.root.xpath(f"//*[@{_VISIBLE} = '1'][{_DIALOG}]") if self.dialog is not None else []
+        scope = dialogs[-1] if dialogs else self.root
+        labels, icons = [], {}
+        for control in scope.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"):
+            shown = " ".join((control.get("value") or "" if control.tag == "input" else "".join(control.itertext())).split())
+            if shown:
+                labels.append(shown)
+            elif name := control.get("aria-label"):
+                icons[f"//*[@aria-label={utils.xpath_literal(name)}]"] = None
+        return [
+            *taps(labels), *(PopupAction(type="tap", target=xpath) for xpath in icons),
+            *taps(text for text in self._texts_in(scope) if text not in labels), PopupAction(type="key", target="Escape"),
+        ]
+
+    @staticmethod
+    def _texts_in(scope) -> list[str]:
+        # The browser snapshot emptied each text node that is not rendered.
+        return [text for node in scope.xpath(".//body//text() | self::*[not(self::html)]//text()") if (text := " ".join(node.split()))]

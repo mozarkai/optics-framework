@@ -24,8 +24,9 @@ from optics_framework.common.logging_config import internal_logger, mask_secrets
 
 NONE = "none"  # offered in every situation: "none of these"
 RECORDING_CLEANUP = "recording_cleanup"
+POPUP_HANDLING = "popup_handling"
 # The features that ask for decisions; a configured feature outside these is never asked.
-FEATURES = frozenset({RECORDING_CLEANUP})
+FEATURES = frozenset({RECORDING_CLEANUP, POPUP_HANDLING})
 _PICKS = ("one", "some")
 
 
@@ -38,7 +39,7 @@ class Option:
 @dataclass(frozen=True)
 class Situation:
     feature: str   # one of FEATURES: picks the configured model, keys the cache and the log
-    question: str  # one sentence: what to decide
+    question: str  # what to decide
     context: str   # what the model looks at, e.g. the screen text or the recorded steps
     pick: Literal["one", "some"] = "one"  # one option (or NONE), or any subset (keep-or-drop)
 

@@ -408,6 +408,7 @@ fallbacks_while_waiting: true  # on by default; set to false to turn off
 
 ### decision_models
 - What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or has made its `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
+- `popup_handling` handles a popup that no popup rule matches; it needs no rule and no `ai_self_heal`. When a step does not find its element, the model gets the step, the texts on the screen and the controls that could close a popup, and picks one: Optics uses it and tries the step again, at most twice in one step. When nothing closes the popup safely, the step fails with `E0206` and the model's reason. When there is no popup, the step goes on as without the model. Popup rules are always tried first, so write a rule for a popup where the choice matters, such as a permission, and `sensitive: true` for one that nothing may press. The model reads text only, so it cannot see a popup that is one image. Each choice is in the run's popup events, with the model that made it and its reason. It is asked once for each failed lookup on a new screen, and not again in a step where it saw no popup, so a suite that often checks for absent elements uses more of `max_decisions`.
 - `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
 ```bash
 decision_models:
@@ -418,6 +419,8 @@ decision_models:
     recording_cleanup:
       engine: gemini
       model: gemini-2.5-flash
+    popup_handling:
+      engine: gemini
 ```
 
 ### project_path

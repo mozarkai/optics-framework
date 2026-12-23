@@ -122,6 +122,23 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
     assert TextDetectionStrategy(web_source, detector, web_mgr).can_assert(locator) is True
 
 
+def _screen_xml(rows: dict[int, str]) -> str:
+    lines = "".join(f'<line id="line{row}" row="{row}" text="{text}"/>' for row, text in rows.items())
+    return f'<screen rows="24" cols="80"><fields/><lines>{lines}</lines></screen>'
+
+
+@pytest.mark.parametrize(("rows", "waits"), [
+    pytest.param({5: "READY", 6: "***"}, True, id="tso"),
+    pytest.param({1: "Q DISK", 24: f"{'':60}MORE...   VMSYS1"}, True, id="vm-more"),
+    pytest.param({1: "Q DISK", 24: f"{'':60}HOLDING   VMSYS1"}, True, id="vm-holding"),
+    pytest.param({3: "3  VIEW STOCK HOLDINGS", 24: "PF3=EXIT"}, False, id="a-menu-of-holdings"),
+    pytest.param({10: "MORE... SEE PF1", 24: "PF1=HELP"}, False, id="more-in-the-text"),
+    pytest.param({24: f"{'':60}RUNNING   VMSYS1"}, False, id="vm-running"),
+])
+def test_only_a_terminal_that_waits_for_a_key_declares_a_popup(rows: dict[int, str], waits: bool) -> None:
+    assert Tn3270PopupScreen(_screen_xml(rows)).has_dialog() is waits
+
+
 def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     screen = _build_demo_screen()
     normal_popup = Tn3270PopupScreen(screen.to_xml())

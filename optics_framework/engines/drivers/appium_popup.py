@@ -7,7 +7,8 @@ from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
 from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.models import PopupDetect
+from optics_framework.common.models import PopupAction, PopupDetect
+from optics_framework.common.popup_screen import taps
 
 TEXT_LIMIT = 200
 
@@ -51,6 +52,7 @@ class AppiumScreen:
                 internal_logger.debug("Popup guard: page source is not XML: %s", e)
         self.nodes = [n for n in self.root.iter() if isinstance(n.tag, str)] if self.root is not None else []
         self.missed = ""
+        self._alert_buttons: List[str] = []
 
     def add_alert(self, text: str, buttons: Sequence[str]) -> None:
         """Show a system alert on this screen. iOS leaves it out of the page source, so it is read through the driver."""
@@ -61,6 +63,7 @@ class AppiumScreen:
             etree.SubElement(alert, "XCUIElementTypeButton", name=button, label=button)
         self.nodes = [n for n in self.root.iter() if isinstance(n.tag, str)]
         self.raw = etree.tostring(self.root, encoding="unicode")
+        self._alert_buttons = list(buttons)
 
     @staticmethod
     def _texts(nodes) -> List[str]:
@@ -82,7 +85,7 @@ class AppiumScreen:
 
     @property
     def text(self) -> str:
-        return " ".join(self._texts(self.nodes))
+        return " ".join(self.texts())
 
     @property
     def platform(self) -> Optional[str]:
@@ -136,6 +139,16 @@ class AppiumScreen:
     def chained_page_id(self) -> Optional[str]:
         """Open native/web dialogs must stop matching the rule rather than advancing on inline text edits."""
         return None
+
+    def texts(self) -> List[str]:
+        return self._texts(self.nodes)
+
+    def ways_out(self) -> List[PopupAction]:
+        if self._alert_buttons:  # the system's alert is over everything else, and only the driver can answer it
+            return [PopupAction(type="alert", target=button) for button in self._alert_buttons]
+        dialog = self.dialog()
+        reachable = [node for node in (dialog.iter() if dialog is not None else self.nodes) if _centre(node)]
+        return taps(self._texts(reachable)) + ([PopupAction(type="back")] if self.platform == "android" else [])
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         """The centre of the first shown, enabled node ``target`` names (an xpath, a resource-id or its visible text), from its own bounds."""

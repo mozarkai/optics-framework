@@ -8,6 +8,7 @@ import pytest
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.app_management import AppManagement
 from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.decision_model import POPUP_HANDLING, Decider, Decision
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -17,7 +18,7 @@ from optics_framework.common.popup_guard import PopupGuard, PopupIO, PopupRun, V
 from optics_framework.common.strategies import StrategyManager, one_capture_per_source
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers import ble
-from tests.units.fakes import FakeTime, PhoneCamera, given
+from tests.units.fakes import FakeTime, PhoneCamera, ScriptedDecisionModel, given
 from tests.units.popup_helpers import rule
 
 
@@ -92,43 +93,30 @@ def test_ble_popup_taps_use_the_ocr_target(rig, target, point):
     assert rig(BANNER).driver.popup_screen(None).point_of(target) == point
 
 
-def guard(rig, *rules):
+def guard(rig, *rules, decider=None):
     clock, run = FakeTime(), PopupRun()
     io = PopupIO(read_source=lambda: None, screen_of=rig.driver.popup_screen,
                  tap=lambda target: False, tap_at=rig.driver.press_coordinates,
                  back=rig.driver.go_back, alert=lambda button: None, run_module=lambda name: None,
                  read_alert=lambda: None, screenshot=lambda: None,
                  save_image=lambda image, name: None, save_text=lambda source, name: None)
-    popup = PopupGuard(lambda: rules, io, lambda: run, clock=clock.monotonic, sleep=clock.sleep)
+    popup = PopupGuard(lambda: rules, io, lambda: run, clock=clock.monotonic, sleep=clock.sleep, decider=decider)
     popup.begin_step("press_element", "Pay")
     return popup, run
 
 
-@pytest.mark.parametrize(("rows", "unknown"), [
-    (BANNER, True),
-    ([*BANNER, text("Crossing content", 20, 20, width=180, height=280)], False),
-    ([*BANNER, text("Status", 20, 15, height=20)], True),
-    ([*BANNER, text("Clipped body", 480, 150, height=100)], False),
-    ([text("New message", 30, 60), text("Not", 300, 100, width=35), text("now", 340, 95, width=45, height=25), *BODY], True),
-    ([text("Settings", 20, 65), text("Please close account", 20, 100, width=300), *BODY], False),
-    ([text("Settings", 20, 65), text("Close", 20, 100, width=80), text("your account", 105, 100), *BODY], False),
-    ([text("Settings", 20, 65), text("Please", 20, 100, width=65), text("Close", 90, 100, width=70), *BODY], False),
-    ([text("Settings", 20, 60), text("Close", 20, 100, width=75), text("your account", 20, 122), *BODY], False),
-    ([text("12:30", 10, 5), text("Settings", 20, 65), *BODY], False),
-    ([text("Settings", 20, 65), text("Wi-Fi", 20, 100), *BODY], False),
-    ([text("Settings", 20, 65), text("Close", 300, 65), *BODY], False),
-    ([text("New message", 30, 350), text("Dismiss", 300, 390), *BODY], False),
-])
-def test_only_a_separated_top_banner_is_an_unknown_popup(rig, rows, unknown):
-    device = rig(rows)
-    assert device.driver.popup_screen(None).has_dialog() is unknown
-    popup, run = guard(device, rule("Other", detect={"text_contains": ["unrelated"]}))
-    outcome = popup.on_failure()
-    assert outcome.code == (Code.E0206 if unknown else None)
-    assert bool(run.unknown) is unknown
-    if unknown:
-        assert "New message" in run.events[-1]["popup_text"]
-        assert "Pay" not in run.events[-1]["popup_text"]
+def test_text_alone_is_no_popup_and_a_decision_model_closes_one(rig):
+    device = rig(BANNER)
+    popup, _ = guard(device, rule("Other", detect={"text_contains": ["unrelated"]}))
+    assert popup.on_failure().verdict == Verdict.NONE
+
+    device = rig(BANNER, BODY)
+    model = ScriptedDecisionModel(Decision(("2",), "it hides the message", "fake"))
+    popup, _ = guard(device, decider=Decider({POPUP_HANDLING: model}))
+    assert popup.on_failure().verdict == Verdict.HANDLED
+    device.dongle.tap.assert_called_once_with(0.75, 0.11)
+    [(_, options)] = model.shown
+    assert [option.text for option in options[:-1]] == ["tap New message", "tap Dismiss", "tap Pay", "back"]
 
 
 @pytest.mark.parametrize(("after", "verdict", "reads"), [

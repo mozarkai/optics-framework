@@ -116,7 +116,7 @@ def event(**fields):
         "check": "on_failure", "rule": None, "matched": [], "popup_kind": None, "popup_text": None, "popup_title": None,
         "verdict": "none", "timestamp": STAMP, "action": "", "popup_gone": None, "dismissed_in_ms": None,
         "step_count": 0, "run_count": 0, "screenshots": [], "page_source": None, "code": None, "stop_run": False,
-        **fields,
+        "decided_by": None, "reason": None, **fields,
     }
 
 

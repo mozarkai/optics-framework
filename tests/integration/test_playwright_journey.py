@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -326,6 +327,24 @@ def test_popup_screen_reports_the_last_visible_dialog_and_its_labels(engine, pop
 
     popup_driver.execute_script("() => document.querySelector('#front').removeAttribute('aria-labelledby')")
     assert _read_popup_screen(popup_driver).popup_title() == "Cookie settings"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("dialog", "ways_out"), [
+    ('role="dialog"', ["Accept <b>all</b>", "Cookies"]),
+    ("", ["Buy", "Accept <b>all</b>", "Cart", "Cookies"]),
+], ids=["a declared dialog", "a plain overlay"])
+def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, ways_out):
+    popup_driver.execute_script("html => { document.body.innerHTML = html; }", f"""
+        <h1>Cart</h1><button>Buy</button><button hidden>Hidden</button>
+        <div {dialog}><h2>Cookies</h2><p>We and our 1,204 partners store and read cookies on this device.</p>
+            <button>Accept <b>all</b></button><button aria-label="Close"><svg width="9" height="9"></svg></button></div>
+    """)
+    found = [(way.type, way.target) for way in _read_popup_screen(popup_driver).ways_out()]
+    assert found[-1] == ("key", "Escape")
+    assert ("tap", '//*[@aria-label="Close"]') in found
+    offered = [target for _, target in found[:-1] if not target.startswith("//")]
+    assert offered[:len(ways_out)] == [re.sub("<[^>]+>", "", label) for label in ways_out]
 
 
 def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
