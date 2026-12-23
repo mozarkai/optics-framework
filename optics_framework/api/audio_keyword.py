@@ -357,7 +357,6 @@ class AudioKeyword:
         if not wanted or any(phrase.lower().endswith(".wav") for phrase in wanted):
             raise OpticsError(Code.E0403, message="Assert Speech takes the words to hear", hint="Use Assert Sound for a sound file.")
         every, wait = checked_rule(rule) == "all", _number(timeout, "timeout")
-        judge = self._judge("or_means of Assert Speech") if utils.to_bool(or_means) else None
         exact = self.session.config.speech_match == "exact"
 
         def missing(heard: str) -> list[str]:
@@ -372,14 +371,14 @@ class AudioKeyword:
         failure = f"Did not hear {', '.join(map(repr, absent))}; the device said" + (f": {heard}" if heard else f" nothing in {_span(clip)}")
         if not heard:
             raise OpticsError(Code.E0207, message=failure)
-        if judge is None:
+        if not utils.to_bool(or_means):
             raise OpticsError(Code.E0207, message=failure, hint=OTHER_WORDS_HINT)
         statement = (
             f"The device said {'each' if every else 'at least one'} of these, in these words or in others that mean the same, "
             f"with the same names, amounts and times: {'; '.join(map(repr, absent))}"
         )
         try:
-            verdict, reason, _ = self._verdict(judge, statement, heard, clip)
+            verdict, reason, _ = self._verdict(self._judge("or_means of Assert Speech"), statement, heard, clip)
         except Exception as error:  # noqa: BLE001 - an LLM that fails leaves the miss as it was
             raise OpticsError(Code.E0207, message=f"{failure}. The LLM gave no verdict: {plain(error)}", cause=error) from error
         if verdict != "true":
