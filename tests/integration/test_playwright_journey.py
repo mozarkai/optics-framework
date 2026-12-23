@@ -2288,18 +2288,19 @@ def _short_launch_config(endpoint):
 
 
 def _open_shop_around_a_stuck_widget(endpoint, shop, in_use):
-    """Open the shop in two tabs of the remote browser, then keep the script of a widget from another site busy in one."""
+    """Open the shop in the remote browser, then keep the script of a widget from another site busy, in its only tab or in one of two."""
     async def load():
         async with playwright_api.async_playwright() as pw:
             browser = await pw.chromium.connect_over_cdp(endpoint)
-            await browser.contexts[0].new_page()
+            if not in_use:
+                await browser.contexts[0].new_page()
             await browser.close()
-            # A new connection lists the tabs as Optics will see them; the first is the one it drives.
+            # A new connection mostly lists the tabs as Optics will see them, the one it drives first; only a single tab is certain.
             browser = await pw.chromium.connect_over_cdp(endpoint)
             pages = browser.contexts[0].pages
             for page in pages:
                 await page.goto(f"{shop}/network.html")
-            holder = pages[0 if in_use else -1]
+            holder = pages[-1]
             await holder.evaluate(
                 "url => new Promise(done => document.body.append("
                 "Object.assign(document.createElement('iframe'), {src: url, onload: () => done()})))",

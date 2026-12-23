@@ -150,6 +150,7 @@ class Playwright(DriverInterface):
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
+    _CALLS_LAND_S = 1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
     _STREAM_BINDING = "__opticsStreamEvent"
     # Runs before the page's own scripts in every frame. An EventSource reports each message, open and
@@ -403,6 +404,9 @@ class Playwright(DriverInterface):
             if app_identifier:
                 internal_logger.debug("[Playwright] Navigating to %s", app_identifier)
                 await self._navigate_to(app_identifier)
+                if self._unanswered:
+                    # Leaving the page a frame was stuck in ends its calls, which then reach this page: let them, before a step acts.
+                    await asyncio.wait(self._unanswered, timeout=self._CALLS_LAND_S)
 
             if event_name and self.event_sdk:
                 self.event_sdk.capture_event(event_name)
@@ -561,9 +565,10 @@ class Playwright(DriverInterface):
         stuck. The calls are left to finish on their own, once it answers or is gone.
         """
         reaching = asyncio.gather(*calls, return_exceptions=True)
+        # Before the wait, which the caller's own time limit may end first.
+        self._unanswered.append(reaching)
         done, _ = await asyncio.wait({reaching}, timeout=self._action_timeout_s())
         if not done:
-            self._unanswered.append(reaching)
             return False
         for result in reaching.result():
             if isinstance(result, BaseException):
