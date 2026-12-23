@@ -530,6 +530,16 @@ class LiveController:
         """
         if self._elements_loaded:
             return
+        # Every device reads the store of the session that holds them, so that is where a project's elements go.
+        group = self.session.group
+        elements = group.elements if self.session.elements is not None else ElementData()
+        for read in self._read_project_elements():
+            self._merge_elements(read, elements)
+        group.elements = elements
+        self._elements_loaded = True
+
+    def _read_project_elements(self) -> List[Dict[str, List[str]]]:
+        """The elements each of the project's elements files defines; a file the reader refuses raises its ``OpticsError``."""
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
         reads: List[Dict[str, List[str]]] = []
@@ -543,13 +553,7 @@ class LiveController:
                 raise
             except Exception as exc:  # pragma: no cover - defensive
                 internal_logger.debug("Failed to load elements from %s: %s", path, exc)
-        # Every device reads the store of the session that holds them, so that is where a project's elements go.
-        group = self.session.group
-        elements = group.elements if self.session.elements is not None else ElementData()
-        for read in reads:
-            self._merge_elements(read, elements)
-        group.elements = elements
-        self._elements_loaded = True
+        return reads
 
     def element_names(self) -> List[str]:
         """Names of loaded elements (loads them on first call)."""
@@ -978,10 +982,12 @@ class LiveController:
                 raise SaveConflictError(conflicts)
 
         self._redact_learned_secrets()
+        # Read before any file is written, so an elements file the reader refuses fails the save with nothing written.
+        defined = {name.strip().lower() for read in self._read_project_elements() for name in read}
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, tc, mod)
-        elements_path = self._write_elements()
+        elements_path = self._write_elements(defined)
 
         artifacts_path: Optional[str] = None
         if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
@@ -1082,17 +1088,18 @@ class LiveController:
         with open(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
-    def _write_elements(self) -> str:
-        """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
+    def _write_elements(self, defined: set[str]) -> str:
+        """Append the session elements no project file defines (``defined``, lower case) to the project's elements
+        CSV, else write the agent's to a new one. A copy of another file's element would shadow that file's later edits."""
         self.ensure_elements_loaded()
         existing = self._find_elements_csv()
         if existing is not None:
-            self._append_new_elements(existing)
+            self._append_new_elements(existing, defined)
             return existing
         elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
         os.makedirs(os.path.dirname(elements_path), exist_ok=True)
         self._ensure_elements_stub(elements_path)
-        self._append_new_elements(elements_path, only=self._agent_elements)
+        self._append_new_elements(elements_path, defined, only=self._agent_elements)
         return elements_path
 
     def _find_elements_csv(self) -> Optional[str]:
@@ -1112,20 +1119,8 @@ class LiveController:
             return preferred
         return min(matches)
 
-    def _existing_element_names(self, path: str) -> set[str]:
-        """Return lowercased element names already present in ``path`` (case-insensitive header match)."""
-        names: set[str] = set()
-        for row in self._read_rows(path):
-            for key, value in row.items():
-                if key is not None and key.strip().lower() == "element_name":
-                    name = (value or "").strip()
-                    if name:
-                        names.add(name.lower())
-        return names
-
-    def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
+    def _append_new_elements(self, path: str, present: set[str], only: Optional[set[str]] = None) -> None:
         """Append missing session elements verbatim to ``path`` (case-insensitive dedupe, repairing a missing trailing newline)."""
-        present = self._existing_element_names(path)
         rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
         if not rows:
             return
