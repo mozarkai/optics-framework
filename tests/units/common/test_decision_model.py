@@ -13,7 +13,6 @@ from optics_framework.common.decision_model import (
     Decision,
     LLMDecisionModel,
     Option,
-    RulesDecisionModel,
     Situation,
     decider_from_config,
 )
@@ -33,8 +32,8 @@ def situation(pick="one", context="Welcome / Login", feature=CLEANUP):
     return Situation(feature, "Which steps reproduce the goal?", context, pick)
 
 
-def chose(*ids, reason="the scroll only revealed Login", **rest):
-    return Decision(ids, reason, "fake", **rest)
+def chose(*ids, reason="the scroll only revealed Login"):
+    return Decision(ids, reason, "fake")
 
 
 @pytest.fixture
@@ -68,12 +67,12 @@ class TestDecider:
         assert model.shown == []
         assert (decider.configured(CLEANUP), decider.configured("error_detection")) == (True, False)
 
-    def test_a_choice_comes_back_with_its_reason_model_ranking_and_confidence(self, decision_log):
-        decider = Decider({CLEANUP: ScriptedDecisionModel(chose("2", confidence=0.75, ranking=("1", "7", "2")))})
+    def test_a_choice_comes_back_with_its_reason_and_model(self, decision_log):
+        decider = Decider({CLEANUP: ScriptedDecisionModel(chose("2"))})
 
         decision = decider.decide(situation(), STEPS)
 
-        assert decision == Decision(("2",), "the scroll only revealed Login", "fake", 0.75, ("1",))
+        assert decision == Decision(("2",), "the scroll only revealed Login", "fake")
         assert decision.choice == "2"
         [line] = infos(decision_log)
         assert line.startswith("Decision recording_cleanup by fake: chose 2 in ")
@@ -138,11 +137,12 @@ class TestDecider:
         assert masked in line
 
     def test_what_a_model_logs_while_it_decides_is_masked_with_the_sessions_secrets(self, password, decision_log):
-        def logs_its_reply(situation, options):
-            internal_logger.info("provider replied: the field holds %s", password)
-            return chose("1")
+        class LogsItsReply(ScriptedDecisionModel):
+            def decide(self, situation, options):
+                internal_logger.info("provider replied: the field holds %s", password)
+                return super().decide(situation, options)
 
-        Decider({CLEANUP: RulesDecisionModel(logs_its_reply)}).decide(situation(), STEPS)
+        Decider({CLEANUP: LogsItsReply(chose("1"))}).decide(situation(), STEPS)
 
         assert "provider replied: the field holds ****" in [text for _, text in decision_log]
 
@@ -174,15 +174,16 @@ class TestDecider:
         assert (first.cached, second.cached, second.chosen, len(model.shown)) == (False, True, ("1",), 1)
         assert "(cached)" in infos(decision_log)[1]
 
-    def test_the_run_stops_asking_once_its_decisions_are_spent(self, decision_log):
-        model = ScriptedDecisionModel(chose("1"), chose("2"), chose("1"))
-        decider = Decider({CLEANUP: model}, max_decisions=2)
+    def test_a_feature_stops_asking_once_its_decisions_are_spent_and_leaves_another_its_own(self, decision_log):
+        model, other = ScriptedDecisionModel(chose("1"), chose("2"), chose("1")), ScriptedDecisionModel(chose("2"))
+        decider = Decider({CLEANUP: model, "another": other}, max_decisions=2)
 
         made = [decider.decide(situation(context=f"screen {n}"), STEPS) for n in range(3)]
 
         assert [d.chosen if d else None for d in made] == [("1",), ("2",), None]
         assert len(model.shown) == 2
-        assert "none, the run's 2 decisions are spent" in warnings(decision_log)[0]
+        assert "none, its 2 decisions are spent" in warnings(decision_log)[0]
+        assert decider.decide(situation(feature="another"), STEPS).chosen == ("2",)
 
     def test_a_failed_decision_is_asked_again_next_time(self):
         model = ScriptedDecisionModel(RuntimeError("503 from the provider"), chose("2"))
@@ -207,11 +208,11 @@ class TestDecider:
 
 class TestProviders:
     def test_an_llm_model_offers_the_ids_as_an_enum_and_reads_its_choice(self):
-        llm = ScriptedModel({"choice": "2", "reason": "Login is what was pressed", "confidence": 0.9, "ranking": ["1"]})
+        llm = ScriptedModel({"choice": "2", "reason": "Login is what was pressed"})
 
         decision = Decider({CLEANUP: LLMDecisionModel(llm, "gemini:gemini-2.5-flash")}).decide(situation(), STEPS)
 
-        assert decision == Decision(("2",), "Login is what was pressed", "gemini:gemini-2.5-flash", 0.9, ("1",))
+        assert decision == Decision(("2",), "Login is what was pressed", "gemini:gemini-2.5-flash")
         [schema] = llm.schemas
         assert schema["properties"]["choice"]["enum"] == ["1", "2", NONE]
         assert schema["required"] == ["choice", "reason"]
@@ -240,14 +241,6 @@ class TestProviders:
 
         assert Decider({CLEANUP: LLMDecisionModel(llm, "m")}).decide(situation(), STEPS) is None
         assert 'the reply has no "choice"' in warnings(decision_log)[0]
-
-    def test_a_rule_decides_with_no_model_at_all(self):
-        def keep_presses(situation, options):
-            return Decision(tuple(o.id for o in options if o.text.startswith("press")), "presses only", "rules")
-
-        decision = Decider({CLEANUP: RulesDecisionModel(keep_presses)}).decide(situation(pick="some"), STEPS)
-
-        assert (decision.chosen, decision.model) == (("2",), "rules")
 
 
 def llm_config(**decision_models):
