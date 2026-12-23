@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, asks_if_changed
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
@@ -104,7 +104,7 @@ class CdpResponses:
             self._pending.pop(next(iter(self._pending)))
         # requestWillBeSent names the headers the page set; a header the browser adds for its cache comes only later.
         headers = params["request"].get("headers")
-        asked = isinstance(headers, dict) and any(str(name).lower() == "if-none-match" for name in headers)
+        asked = isinstance(headers, dict) and asks_if_changed(headers)
         self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method, asked)
 
     def _update(

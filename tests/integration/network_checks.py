@@ -89,8 +89,9 @@ def check_a_revalidated_response_is_what_the_page_got(sdk):
         response = sdk.wait_for_response("/api/profile", path="$.name")
         assert (response["status"], response["body"]) == (200, {"name": "ravi"})
     # A page that asks whether the response changed gets the 304 itself.
-    sdk.execute_script(f"fetch('/api/profile', {{headers: {{'If-None-Match': '{PROFILE_ETAG}'}}}})")
-    assert sdk.wait_for_response("/api/profile")["status"] == 304
+    for header, value in (("If-None-Match", PROFILE_ETAG), ("If-Modified-Since", "Wed, 23 Dec 2026 00:00:00 GMT")):
+        sdk.execute_script(f"fetch('/api/profile', {{headers: {{'{header}': '{value}'}}}})")
+        assert sdk.wait_for_response("/api/profile")["status"] == 304, header
 
 
 def check_binary_media_type_ignores_filename_parameter(sdk):

@@ -160,7 +160,8 @@ class _Shop(BaseHTTPRequestHandler):
 
     def _send_revalidated(self):
         # no-cache makes a browser that keeps the response ask again each time; a 304 tells it to use what it kept.
-        if self.headers.get("If-None-Match") == PROFILE_ETAG:
+        # The profile never changes, so any If-Modified-Since date has it unchanged.
+        if self.headers.get("If-None-Match") == PROFILE_ETAG or self.headers.get("If-Modified-Since"):
             self.send_response(304)
             self.send_header("ETag", PROFILE_ETAG)
             self.send_header("Cache-Control", "no-cache")

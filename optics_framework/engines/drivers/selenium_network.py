@@ -15,7 +15,7 @@ import selenium
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, asks_if_changed
 
 # network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
 # their own field (response, initiator, error text), with no request, context or timestamp to match them by.
@@ -111,8 +111,8 @@ class BidiNetworkSource:
         self._collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
-        # Each request's start, and whether the page's own request sent If-None-Match; one made before the latest action
-        # has a start that no wait can claim.
+        # Each request's start, and whether the page's own request asked if the response changed; one made before the
+        # latest action has a start that no wait can claim.
         self._started: dict[tuple[Any, int], tuple[RequestStart, bool]] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
@@ -303,8 +303,8 @@ class BidiNetworkSource:
             start = self.capture.request_started_before_action(scope)
         else:
             start = self.capture.request_started(scope)
-        # The response's request also names the If-None-Match that the browser adds when it revalidates what it kept.
-        page_asked_if_changed = "if-none-match" in _headers(_field(event, "request") or {})
+        # The response's request also names the header the browser adds when it revalidates what it kept.
+        page_asked_if_changed = asks_if_changed(_headers(_field(event, "request") or {}))
         if (completed := self._parked.pop(self._key(event), None)) is not None:
             self._complete(start, page_asked_if_changed, completed)
         else:

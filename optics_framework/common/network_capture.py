@@ -6,7 +6,7 @@ from contextlib import suppress
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass, replace
 from functools import wraps
 from threading import Lock
@@ -57,8 +57,7 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
-    # The page's own request sent If-None-Match, so a 304 is what the page got; a browser's own revalidation does not
-    # show that header to the page's request.
+    # The page's own request asked whether the response changed, so a 304 is what the page got; see asks_if_changed.
     page_asked_if_changed: bool = False
 
 
@@ -77,6 +76,15 @@ class _KeptResponse:
         updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
         return replace(raw, status=self.status, headers={**self.headers, **updates}, read_body=lambda: self.body,
                        body_size=len(self.body))
+
+
+def asks_if_changed(header_names: Iterable[str]) -> bool:
+    """Whether the headers a page set on its request ask the server if the response changed.
+
+    Fetch hands the page a 304 for such a request as it is. A browser that revalidates what it kept adds the header
+    itself, after the page's own headers are reported.
+    """
+    return any(str(name).lower() in ("if-none-match", "if-modified-since") for name in header_names)
 
 
 def _may_carry_body(raw: RawResponse) -> bool:
@@ -100,8 +108,11 @@ class _Revalidations:
         kept = self._kept.get(raw.url) if raw.method == "GET" and not raw.page_asked_if_changed else None
         if kept is None or raw.headers.get("etag") != kept.etag:
             return None
-        # Only a 304, or Chromium's 200 that names no type, may be a revalidation; a 204 or an error is its own answer.
-        return kept if raw.status == 304 or (raw.status == 200 and not raw.headers.get("content-type")) else None
+        if raw.status == 304:
+            return kept
+        # Otherwise only Chromium's 200 that names no type may be one; a body over the limit cannot be the kept one.
+        untyped_200 = raw.status == 200 and not raw.headers.get("content-type")
+        return kept if untyped_200 and _body_skip_reason(raw) != _TOO_LARGE else None
 
     def keep(self, raw: RawResponse, payload: bytes | None) -> None:
         etag = raw.headers.get("etag")
