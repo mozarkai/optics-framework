@@ -319,6 +319,11 @@ class TestScreenObservationAndAgentSurfaces:
         assert LOCATION[0] in visible_text
         assert "Allow While Using App" in visible_text
 
+    def test_a_message_of_two_lines_is_one_text_of_the_screen(self, tmp_path):
+        phone = ios_phone(alert=("Payment\nfailed", ["OK"]))
+        text = phone_keywords(phone, tmp_path).action_keyword.strategy_manager.read_screen_text().text
+        assert "Payment failed\nOK" in text
+
     async def test_mcp_agent_observes_checks_and_taps_alert_button_by_ref(self, tmp_path):
         phone = ios_phone()
         kw = phone_keywords(phone, tmp_path)
