@@ -1377,7 +1377,8 @@ def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_
     assert "did not appear after scrolling down for 30s" in failed_scroll.attrib["message"]
     failures = json.loads((tmp_path / "past_the_end" / "execution_output" / "failed_steps_elements.json").read_text())
     end_marker = [e for e in failures[0]["elements"] if e.get("label") == "You have seen every post"]
-    assert end_marker and not end_marker[0].get("offscreen")
+    assert end_marker
+    assert not end_marker[0].get("offscreen")
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
