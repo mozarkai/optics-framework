@@ -117,6 +117,8 @@ class EventStreamPrinter(EventSubscriber):
             return line + ": " + "; ".join(locator_health.describe(rescue) for rescue in rescues)
         if event.status in _PROBLEMS:
             line += self._reason(event)
+        elif event.status is EventStatus.NOT_RUN and event.message:
+            line += ": " + " ".join(event.message.split())
         return line
 
     def _reason(self, event: Event) -> str:
