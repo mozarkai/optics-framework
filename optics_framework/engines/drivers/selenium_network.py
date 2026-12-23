@@ -32,6 +32,7 @@ _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 _PARKED_LIMIT = 200
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
 _BIDI_POLL_S = 0.005
+_CLOCK_READINGS = 5
 
 
 if sys.platform == "win32" and time.get_clock_info("time").resolution > 0.001:
@@ -201,16 +202,20 @@ class BidiNetworkSource:
     def _read_clock(self, driver: Any) -> None:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
         self._clock_offset_ms, self._action_ms = None, float("-inf")
+        readings = []
         try:
-            before = _wall_ms()
-            browser_ms = float(driver.execute_script("return Date.now()"))
-            after = _wall_ms()
+            for _ in range(_CLOCK_READINGS):
+                before = _wall_ms()
+                browser_ms = float(driver.execute_script("return Date.now()"))
+                readings.append((_wall_ms() - before, before, browser_ms))
         except Exception as e:  # without the clock, only the order events arrive in decides
             internal_logger.debug("[Selenium] The browser's clock was not read: %s", e)
             return
-        self._clock_offset_ms = browser_ms - (before + after) / 2
+        # A reading can be off by half its round trip, and on a busy machine one of them can be slow.
+        took, before, browser_ms = min(readings)
+        self._clock_offset_ms = browser_ms - (before + took / 2)
         # A reading lags by up to its clock's resolution, so the offset can be too large by that much.
-        self._clock_error_ms = (after - before) / 2 + 1 + _wall_resolution_ms()
+        self._clock_error_ms = took / 2 + 1 + _wall_resolution_ms()
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
