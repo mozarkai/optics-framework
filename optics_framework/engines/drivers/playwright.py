@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
@@ -266,6 +266,7 @@ class Playwright(DriverInterface):
         self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
+        self._unanswered: list[asyncio.Future] = []
         self._tracing = False
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
@@ -553,11 +554,33 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
 
+    async def _reach_open_frames(self, *calls: Awaitable[Any]) -> bool:
+        """Make calls that Playwright passes on to every open frame, and say whether each frame took them within one action.
+
+        A frame that has stopped answering, such as another site's widget, would hold up the launch for as long as it is
+        stuck. The calls are left to finish on their own, once it answers or is gone.
+        """
+        reaching = asyncio.gather(*calls, return_exceptions=True)
+        done, _ = await asyncio.wait({reaching}, timeout=self._action_timeout_s())
+        if not done:
+            self._unanswered.append(reaching)
+            return False
+        for result in reaching.result():
+            if isinstance(result, BaseException):
+                raise result
+        return True
+
     async def _record_streams(self):
         """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
         try:
-            await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
-            await self._context.add_init_script(self._STREAM_RECORDER)
+            if not await self._reach_open_frames(
+                self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event),
+                self._context.add_init_script(self._STREAM_RECORDER),
+            ):
+                internal_logger.warning(
+                    "[Playwright] A page or frame that was already open did not answer within %gs; going on, but "
+                    "server-sent events are not recorded until it does", self._action_timeout_s(),
+                )
             self._network.record_events()
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
@@ -1889,11 +1912,11 @@ class Playwright(DriverInterface):
         if self._trace_output is None or self._tracing:
             return
         try:
-            await self._context.tracing.start(screenshots=True, snapshots=True)
+            self._tracing = await self._reach_open_frames(self._context.tracing.start(screenshots=True, snapshots=True))
         except PlaywrightError:
+            self._tracing = False
+        if not self._tracing:
             internal_logger.warning("[Playwright] Could not start the browser trace")
-        else:
-            self._tracing = True
 
     async def _stop_failure_trace(self, keep: bool) -> None:
         if not self._tracing:
@@ -1975,6 +1998,11 @@ class Playwright(DriverInterface):
 
     async def _release_resources(self):
         browser, pw, electron = self._browser or self._context, self._pw, self._electron
+        # A close would end a call that a stuck frame still holds up, whose answer then breaks Playwright's connection.
+        # Stopping Playwright, below, ends the browser if launched here, else disconnects.
+        if not all(call.done() for call in self._unanswered):
+            browser = None
+        self._unanswered.clear()
         guard, self._network_guard = self._network_guard, None
         stop_giving_back(self._behind)
         self.page = self._context = self._browser = self._pw = self._electron = self._behind = None

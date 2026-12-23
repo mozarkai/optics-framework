@@ -2278,6 +2278,68 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     assert "streaming response" in failure
 
 
+def _short_launch_config(endpoint):
+    """``context: existing`` with a launch budget of 9 s, of which one action is 3 s."""
+    return CONFIG.replace(
+        "      enabled: true\n      capabilities:\n        headless: true",
+        f"      enabled: true\n      url: {endpoint}\n      capabilities:\n        context: existing\n"
+        "        connect_timeout_ms: 3000\n        navigation_timeout_ms: 3000\n        action_timeout_ms: 3000", 1,
+    )
+
+
+def _open_shop_around_a_stuck_widget(endpoint, shop, in_use):
+    """Open the shop in two tabs of the remote browser, then keep the script of a widget from another site busy in one."""
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            await browser.contexts[0].new_page()
+            await browser.close()
+            # A new connection lists the tabs as Optics will see them; the first is the one it drives.
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            pages = browser.contexts[0].pages
+            for page in pages:
+                await page.goto(f"{shop}/network.html")
+            holder = pages[0 if in_use else -1]
+            await holder.evaluate(
+                "url => new Promise(done => document.body.append("
+                "Object.assign(document.createElement('iframe'), {src: url, onload: () => done()})))",
+                shop.replace("127.0.0.1", "localhost") + "/events.html",
+            )
+            # Longer than the whole launch budget, once this call has answered.
+            await holder.frames[1].evaluate("void setTimeout(() => { const end = Date.now() + 30000; while (Date.now() < end); })")
+
+    asyncio.run(load())
+
+
+@pytest.mark.parametrize(("in_use", "trace"), [
+    pytest.param(True, False, id="in-the-tab-in-use"),
+    pytest.param(False, False, id="in-another-tab"),
+    pytest.param(True, True, id="with-a-trace"),
+])
+def test_a_widget_stuck_for_the_whole_run_holds_up_neither_the_launch_nor_the_end(
+        tmp_path, shop, remote_headless_chromium, in_use, trace):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use)
+    config = _short_launch_config(remote_headless_chromium)
+    if trace:
+        config = config.replace("        context: existing", "        context: existing\n        trace_on_failure: true")
+    project = _project(tmp_path, [
+        "Press Element,Load orders",
+        "Wait For Response,/api/orders,path=$.items,condition=len($) == 3",
+    ], config=config, launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_the_next_page_records_its_events_after_a_launch_around_a_stuck_widget(tmp_path, shop, remote_headless_chromium):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_short_launch_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop, engine):
     project = _project(tmp_path, [
