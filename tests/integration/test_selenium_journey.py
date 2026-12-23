@@ -133,6 +133,12 @@ def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
         "Assert Presence,items in cart,2",
         "Press Element,Save draft",
         "Assert Presence,hit draft",
+        "Press Element,Add to cart",
+        "Assert Presence,hit cart",
+        "Press Element,Add to basket",
+        "Assert Presence,hit basket",
+        "Press Element,username",
+        "Assert Presence,hit username",
     ])
     assert run_project(project, use_printer=False) is True
 
