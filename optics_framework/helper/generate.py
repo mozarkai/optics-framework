@@ -11,7 +11,6 @@ from functools import lru_cache
 from collections.abc import Callable, Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
-import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
@@ -25,7 +24,7 @@ from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import device_problems, merge_project_popup_rules, read_csv_headers
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -874,17 +873,13 @@ def detect_file_type(file_path: str) -> List[Tuple[str, str]]:
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
-    try:
-        df = pd.read_csv(file_path, nrows=1)
-        headers = [h.strip().lower() for h in df.columns]
-        if "test_case" in headers and "test_step" in headers:
-            return "csv", "test_cases"
-        if "module_name" in headers and "module_step" in headers:
-            return "csv", "modules"
-        if is_elements_header(set(headers)):
-            return "csv", "elements"
-    except Exception as e:
-        logger.exception(f"Error reading CSV {file_path}: {e}")
+    headers = read_csv_headers(file_path) or set()
+    if {"test_case", "test_step"} <= headers:
+        return "csv", "test_cases"
+    if {"module_name", "module_step"} <= headers:
+        return "csv", "modules"
+    if is_elements_header(headers):
+        return "csv", "elements"
     return None
 
 
@@ -928,7 +923,7 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
     if data_type == "test_cases":
         return reader.read_test_cases(file_path)  # NOSONAR
     if data_type == "modules":
-        return reader.read_modules(file_path)
+        return reader.read_modules(file_path)  # NOSONAR
     return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
 
 

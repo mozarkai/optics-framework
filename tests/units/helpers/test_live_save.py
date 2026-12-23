@@ -5,6 +5,7 @@ import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.runner.data_reader import CSVDataReader
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
@@ -85,6 +86,25 @@ def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, exp
     assert result.module_name == expected_mod
     assert _rows(result.modules_path)[0]["module_name"] == expected_mod
     assert _rows(result.test_cases_path)[0]["test_case"] == expected_tc
+
+
+@pytest.mark.parametrize(("path", "before", "read", "saved"), [
+    ("modules/modules.csv", "module_name,module_step,Param 2,Param 1\nOld,Press Element,b,a\n", "read_modules",
+     {"Old": [("Press Element", ["b", "a"])], "New": [("Enter Text", ["${Field}", "hello"])]}),
+    ("modules/modules.csv", "module_name,module_step,param_2\nOld,Press Element,a\n", "read_modules",
+     {"Old": [("Press Element", ["a"])], "New": [("Enter Text", ["${Field}", "hello"])]}),
+    ("test_cases/test_cases.csv", "test_case,test_step,test_step_2\nAdd,Press Seven,Press Eight\n", "read_test_cases",
+     {"Add": ["Press Seven", "Press Eight"], "TC": ["New"]}),
+], ids=["param columns out of number order", "fewer param columns than params", "a test_step_2 column"])
+def test_save_reads_back_as_recorded(tmp_path, driverless_session, path, before, read, saved):
+    seeded = tmp_path / path
+    seeded.parent.mkdir(parents=True)
+    seeded.write_text(before, encoding="utf-8")
+    c = _Controller(str(tmp_path), driverless_session(ElementData(elements={"Field": ["id:field"]})))
+    c.keyword_map = {"enter_text": lambda element, text: None}
+    c.recorded = [("enter_text", ["${Field}", "hello"])]
+    c.save("TC", "New")
+    assert getattr(CSVDataReader(), read)(str(seeded)) == saved
 
 
 def _seed_elements_csv(tmp_path, content: str) -> str:
