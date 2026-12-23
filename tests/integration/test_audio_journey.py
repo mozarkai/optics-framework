@@ -162,8 +162,9 @@ class Recogniser:
     ("Please hold.", "or_means=true", [{"verdict": "cannot_judge", "reason": "No balance."}], {"Assert Speech": "E0207"}, 1),
     ("There are 500 rupees in your account.", "or_means=true", [RuntimeError("503")], {"Assert Speech": "E0207"}, 1),
     ("There are 500 rupees in your account.", "", [SAME], {"Assert Speech": "E0207"}, 0),
-    ("There are 500 rupees in your account.", "or_means=true", None, {"Assert Speech": "E0501"}, 0),
-], ids=["same meaning", "same words", "another amount", "cannot judge", "no answer", "not asked for", "no llm"])
+    ("There are 500 rupees in your account.", "or_means=true", None, {"Assert Speech": "E0207"}, 0),
+    ("Your balance is 500 rupees.", "or_means=true", None, {}, 0),
+], ids=["same meaning", "same words", "another amount", "cannot judge", "no answer", "not asked for", "no llm", "same words, no llm"])
 def test_a_suite_can_accept_the_same_meaning_in_other_words(monkeypatch, tmp_path, said, or_means, replies, failed, asked):
     monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
     monkeypatch.setattr("optics_framework.api.audio_keyword.SpeechToTextFactory.get_driver", lambda config: Recogniser(said))
@@ -185,6 +186,7 @@ def test_a_suite_can_accept_the_same_meaning_in_other_words(monkeypatch, tmp_pat
     report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
     assert (passed, failed_steps(tmp_path), len(llm.prompts)) == (not failed, failed, asked)
     assert ("Passed by meaning, not by words" in report) is (passed and asked == 1)
+    assert ("Assert Speech needs an LLM" in report) is (replies is None and not passed)
 
 
 TALK = (
