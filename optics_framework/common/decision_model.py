@@ -1,8 +1,8 @@
 """Decision models: models that choose among a closed set of options, next to the LLMs that write text.
 
 A feature never calls a model. It asks the session's :class:`Decider`, which masks secret values before anything
-leaves the device, cuts a long context, bounds each decision in time and the run in decisions, reuses the answer for
-an identical situation, refuses a reply that names an option it did not offer, and logs one line per decision.
+leaves the device, cuts a long context, bounds each decision in time and each feature in decisions, reuses the answer
+for an identical situation, refuses a reply that names an option it did not offer, and logs one line per decision.
 ``None`` from the Decider means "decide as you do without a decision model".
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import dataclasses
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -36,7 +37,7 @@ class Option:
 
 @dataclass(frozen=True)
 class Situation:
-    feature: str   # "recording_cleanup", "error_detection": picks the configured model, keys the cache and the log
+    feature: str   # one of FEATURES: picks the configured model, keys the cache and the log
     question: str  # one sentence: what to decide
     context: str   # what the model looks at, e.g. the screen text or the recorded steps
     pick: Literal["one", "some"] = "one"  # one option (or NONE), or any subset (keep-or-drop)
@@ -46,9 +47,7 @@ class Situation:
 class Decision:
     chosen: tuple[str, ...]  # offered ids; (NONE,) for none. Exactly one id when pick="one".
     reason: str
-    model: str               # e.g. "gemini:gemini-2.5-flash", "rules", "fake"
-    confidence: float | None = None
-    ranking: tuple[str, ...] = ()  # the other offered ids, best first, when the model gives them
+    model: str               # e.g. "gemini:gemini-2.5-flash"
     cached: bool = False
 
     @property
@@ -71,8 +70,8 @@ class _NoDecision(Exception):
 class Decider:
     """The session's decisions: ``models`` maps a feature to the model that decides for it.
 
-    ``decide`` returns ``None`` when the feature has no model, the run's ``max_decisions`` are spent, the model raises
-    or does not answer within ``timeout_s``, or its reply is not a choice among the offered options. The model sees
+    ``decide`` returns ``None`` when the feature has no model, its ``max_decisions`` are spent, the model raises or
+    does not answer within ``timeout_s``, or its reply is not a choice among the offered options. The model sees
     the situation with every known secret masked and its context cut to ``max_context_chars``.
     """
 
@@ -90,7 +89,7 @@ class Decider:
         self.max_context_chars = max_context_chars
         self._lock = threading.Lock()
         self._answers: dict[tuple[Situation, tuple[Option, ...]], Decision] = {}
-        self._asked = 0
+        self._asked: Counter[str] = Counter()
 
     def configured(self, feature: str) -> bool:
         """Whether ``feature`` has a decision model; without one, ``decide`` returns ``None`` for it."""
@@ -105,15 +104,15 @@ class Decider:
         shown, cut = self._shown(situation, offered)
         with self._lock:
             earlier = self._answers.get(shown)
-            spent = earlier is None and self._asked >= self.max_decisions
+            spent = earlier is None and self._asked[situation.feature] >= self.max_decisions
             if earlier is None and not spent:
-                self._asked += 1
+                self._asked[situation.feature] += 1
         if earlier is not None:
             decision = dataclasses.replace(earlier, cached=True)
             _log_decision(situation.feature, decision, 0.0, cut)
             return decision
         if spent:
-            _log_none(situation.feature, model.name, f"the run's {self.max_decisions} decisions are spent", cut)
+            _log_none(situation.feature, model.name, f"its {self.max_decisions} decisions are spent", cut)
             return None
         started = time.monotonic()
         try:
@@ -179,15 +178,10 @@ def _checked(reply: Any, pick: str, options: tuple[Option, ...], model: str) -> 
     if not isinstance(reply, Decision):
         raise _NoDecision(f"the model returned {type(reply).__name__}, not a Decision")
     offered = {option.id for option in options}
-    chosen = _chosen(reply.chosen, pick, offered)
-    ranking = tuple(each for each in dict.fromkeys(reply.ranking or ())
-                    if isinstance(each, str) and each in offered and each not in chosen)
     return Decision(
-        chosen,
+        _chosen(reply.chosen, pick, offered),
         reply.reason if isinstance(reply.reason, str) else "",
         reply.model if isinstance(reply.model, str) and reply.model else model,
-        _confidence(reply.confidence),
-        ranking,
     )
 
 
@@ -216,13 +210,6 @@ def _choice_problem(chosen: tuple[str, ...], pick: str, offered: set[str]) -> st
     return ""
 
 
-def _confidence(value: Any) -> float | None:
-    """A confidence from 0 to 1, else None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
-        return None
-    return float(value)
-
-
 def _why(exc: Exception) -> str:
     return exc.message if isinstance(exc, OpticsError) else str(exc) or type(exc).__name__
 
@@ -247,17 +234,6 @@ def _log_none(feature: str, model: str, why: str, cut: tuple[int, int] | None) -
     )
 
 
-class RulesDecisionModel(DecisionModel):
-    """A deterministic chooser: ``rule`` returns the Decision itself."""
-
-    def __init__(self, rule: Callable[[Situation, Sequence[Option]], Decision], name: str = "rules") -> None:
-        self.rule = rule
-        self.name = name
-
-    def decide(self, situation: Situation, options: Sequence[Option]) -> Decision:
-        return self.rule(situation, options)
-
-
 _SYSTEM = (
     "You make one decision for a test-automation tool. You get a question, the context to decide on, and a closed "
     "set of options, each with an id. Answer only with ids from the options; \"none\" means that no option fits. "
@@ -267,14 +243,13 @@ _HOW = {
     "one": 'Put exactly one id in "choice": the option that fits best, or "none".',
     "some": 'Put every id that applies in "chosen", or only "none" when none does.',
 }
-_EXTRAS = 'You may also put the other ids in "ranking", best first, and how sure you are in "confidence", from 0 to 1.'
 
 
 def _decision_prompt(situation: Situation, options: Sequence[Option]) -> str:
     listed = [f"- {option.id}: {' '.join(option.text.split())}" for option in options]
     return "\n".join([
         f"QUESTION: {situation.question}", "", "CONTEXT:", situation.context, "", "OPTIONS:",
-        *listed, f"- {NONE}: none of these", "", _HOW[situation.pick], _EXTRAS,
+        *listed, f"- {NONE}: none of these", "", _HOW[situation.pick],
     ])
 
 
@@ -286,29 +261,14 @@ def decision_schema(ids: Sequence[str], pick: str) -> dict[str, Any]:
         if pick == "one"
         else {"chosen": {"type": "array", "items": choices, "description": "Every id that applies, or only \"none\"."}}
     )
-    properties: dict[str, Any] = {
-        **answer,
-        "reason": {"type": "string", "description": "Why, in one sentence."},
-        "confidence": {"type": "number", "description": "How sure, from 0 to 1."},
-    }
-    if ids:
-        properties["ranking"] = {
-            "type": "array", "items": {"type": "string", "enum": list(ids)}, "description": "The other ids, best first.",
-        }
-    return {"type": "object", "properties": properties, "required": [*answer, "reason"]}
+    reason = {"type": "string", "description": "Why, in one sentence."}
+    return {"type": "object", "properties": {**answer, "reason": reason}, "required": [*answer, "reason"]}
 
 
 def _reply_decision(reply: Any, pick: str, name: str) -> Decision:
     if not isinstance(reply, dict):
         raise _NoDecision("the reply is not a JSON object")
-    ranking = reply.get("ranking")
-    return Decision(
-        _reply_chosen(reply, pick),
-        reply.get("reason") if isinstance(reply.get("reason"), str) else "",
-        name,
-        _confidence(reply.get("confidence")),
-        tuple(each for each in ranking if isinstance(each, str)) if isinstance(ranking, list) else (),
-    )
+    return Decision(_reply_chosen(reply, pick), reply.get("reason") if isinstance(reply.get("reason"), str) else "", name)
 
 
 def _reply_chosen(reply: dict[str, Any], pick: str) -> tuple[str, ...]:

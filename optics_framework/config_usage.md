@@ -407,12 +407,12 @@ fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
 ### decision_models
-- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or the session has used `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
+- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or has made its `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
 - `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
 ```bash
 decision_models:
   timeout_s: 10            # per decision
-  max_decisions: 50        # per session, shared by every optics live instruction; a repeated situation reuses its answer
+  max_decisions: 50        # per feature and session; a repeated situation reuses its answer
   max_context_chars: 20000 # the recording is cut to this; the question and the steps to choose from are not
   features:
     recording_cleanup:
