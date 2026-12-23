@@ -127,6 +127,19 @@ def test_an_unmet_check_is_an_error_step(screen, spans):
     assert step.attributes["optics.step.checks_unmet"] == 1
 
 
+def test_a_lost_session_still_ends_its_step_span_with_the_recorded_step(screen, spans):
+    screen.fail = OpticsError(Code.E0106, "the session is gone")
+
+    _call("tap", {"target": "Add Event"})
+
+    step = _named(spans, "optics.step tap")
+    assert step.status.status_code is StatusCode.ERROR
+    assert step.attributes["error.type"] == "E0106"
+    assert step.attributes["optics.step.ok"] is False
+    assert step.attributes["optics.step.verified"] == "fail"
+    assert "optics.step.checks_unmet" in step.attributes
+
+
 def test_no_span_holds_a_typed_password_or_any_error_message(screen, spans):
     screen.rows.append(_row("", "text_field", act=("tap", "input"), hint="Password"))
     _call("type_text", {"target": "Password", "text": SECRET})

@@ -1078,7 +1078,14 @@ class AgentSession:
         # prepare refuses an unknown verb inside the span; until then the span names it by a fixed label
         verb = action.verb if action.verb in VERBS else "unknown"
         with step_trace.step_span(len(self.steps) + 1, verb) as span:
-            step = await self._act(action)
+            recorded = len(self.steps)
+            try:
+                step = await self._act(action)
+            except Fail:
+                # A lost session raises after recording its step; end the span with that step too.
+                if len(self.steps) > recorded:
+                    step_trace.end_step(span, self.steps[-1])
+                raise
             step_trace.end_step(span, step)
             return step
 
