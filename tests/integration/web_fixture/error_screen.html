@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+  <title>Title fault</title>
+  <style>.gone { display: none } .faded { opacity: 0 } .kept { visibility: hidden } .kept b { visibility: visible }</style>
+</head>
+<body>
+  <p>Payment <b>failed</b>, try again</p>
+  <div class="gone"><p>Stylesheet fault</p></div>
+  <div class="faded">Faded fault</div>
+  <div class="kept">Invisible fault <b>Visible fault</b></div>
+  <details><summary>More</summary><p>Folded fault</p></details>
+  <select><option>All</option><option>Option fault</option></select>
+  <textarea>Typed fault</textarea>
+  <div><span>Network</span></div><div><span>fault</span></div>
+  <x-toast><span>Slotted fault</span></x-toast>
+  <iframe srcdoc="<style>.gone { display: none }</style><p>Frame fault</p><p class='gone'>Hidden frame fault</p>"></iframe>
+  <script>
+    const root = document.querySelector('x-toast').attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>p { display: none }</style><div>Shadow fault</div><p>Hidden shadow fault</p><slot></slot>';
+  </script>
+</body>
+</html>

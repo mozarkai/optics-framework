@@ -657,8 +657,8 @@ class Optics:
         ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
         ``match_string``, ``description``, ``severity``, and
         ``detected_at=context_label``; the optional ``test_case`` argument adds a
-        ``test_case`` field on each entry. Matching is case-insensitive substring
-        matching (not regex).
+        ``test_case`` field on each entry. Matching is by whole words, in
+        any case (not regex).
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``

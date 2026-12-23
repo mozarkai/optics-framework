@@ -21,6 +21,9 @@ class SeleniumFindElement(ElementSourceInterface):
         timestamp = utils.get_timestamp()
         return str(page_source), str(timestamp)
 
+    def get_shown_text(self) -> Optional[str]:
+        return selenium_locator.webdriver_shown_text(self.driver.require_webdriver())
+
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)

@@ -6,9 +6,10 @@ one place.
 """
 import re
 import xml.etree.ElementTree as ET  # nosec B405
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.text_match import holds_words
 
 try:
     from bs4 import BeautifulSoup as _BeautifulSoup
@@ -43,49 +44,60 @@ _MOBILE_TEXT_ATTRS_RE = re.compile(
 )
 
 
+_BLOCK_END = "\x1e"
+_INLINE_TAGS = frozenset(
+    "a abbr b bdi bdo br cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup time tt u var wbr".split()
+)
+_HIDDEN_HTML = 'head, noscript, option, [hidden], [style*="display"], [style*="visibility"]'
+_HIDING_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+
+
+def _lines(texts: Iterable[str]) -> str:
+    return "\n".join(filter(None, (" ".join(text.split()) for text in texts)))
+
+
+def _html_text(page_source: str) -> str:
+    if not _BS4_AVAILABLE or _BeautifulSoup is None:
+        internal_logger.warning(
+            "beautifulsoup4 is not installed; cannot extract visible text "
+            "from HTML page source. Install the 'beautifulsoup4' package to "
+            "enable HTML error detection."
+        )
+        return ""
+    # Only guard against malformed-markup parse failures here — the import
+    # is handled at module load, so this never masks an ImportError.
+    try:
+        soup = _BeautifulSoup(page_source, "lxml")
+    except (ValueError, TypeError) as exc:
+        internal_logger.warning("Failed to parse HTML page source: %s", exc)
+        return ""
+    for node in soup.select(_HIDDEN_HTML):
+        if not node.decomposed and (node.name in ("head", "noscript", "option") or node.has_attr("hidden") or _HIDING_STYLE.search(node["style"])):
+            node.decompose()
+    for node in soup.find_all(lambda tag: tag.name not in _INLINE_TAGS):
+        node.insert_before(_BLOCK_END)
+        node.insert_after(_BLOCK_END)
+    return _lines(soup.get_text(separator=" ").split(_BLOCK_END))
+
+
 def extract_visible_text(page_source: str) -> str:
-    """Extract only user-visible text from a page source string.
+    """The text a page source shows, one line for each separate text, so words of two labels never read as one phrase.
 
-    For HTML (Selenium/Playwright): strips all tags via BeautifulSoup,
-    returning only rendered text content.  Returns ``""`` when bs4 is
-    unavailable or parsing fails — raw HTML is never returned as it would
-    cause severe false positives (CSS class names like ``class="error"``).
+    HTML gives its blocks, without what the markup itself hides; a stylesheet's hiding is known only to the browser
+    (``ElementSourceInterface.get_shown_text``). It gives ``""`` when bs4 is unavailable or parsing fails: raw HTML
+    would match on class names such as ``class="error"``.
 
-    For Appium / mobile XML: parses via ElementTree and collects values of
-    the attributes that carry on-screen text (text, content-desc, label,
-    value, hint, name), ignoring resource-ids, class names, bounds, and
-    other metadata.  Falls back to regex extraction when the XML is
-    malformed.
+    Mobile XML gives the attributes that carry on-screen text, without nodes marked as not shown. Such a node can hold
+    one that shows, so each answers for itself. Malformed XML is read with a regex.
     """
-    stripped = page_source.lstrip()
-    if stripped.lower().startswith(("<html", "<!doctype")):
-        if not _BS4_AVAILABLE or _BeautifulSoup is None:
-            internal_logger.warning(
-                "beautifulsoup4 is not installed; cannot extract visible text "
-                "from HTML page source. Install the 'beautifulsoup4' package to "
-                "enable HTML error detection."
-            )
-            return ""
-        # Only guard against malformed-markup parse failures here — the import
-        # is handled at module load, so this never masks an ImportError.
-        try:
-            return _BeautifulSoup(page_source, "lxml").get_text(separator=" ", strip=True)
-        except (ValueError, TypeError) as exc:
-            internal_logger.warning("Failed to parse HTML page source: %s", exc)
-            return ""
-
-    # Mobile / Appium XML — prefer ElementTree over regex.
+    if page_source.lstrip().lower().startswith(("<html", "<!doctype")):
+        return _html_text(page_source)
     try:
         root = ET.fromstring(page_source)  # nosec B314
-        texts: List[str] = []
-        for elem in root.iter():
-            for attr in MOBILE_TEXT_ATTRS:
-                val = (elem.get(attr) or "").strip()
-                if val:
-                    texts.append(val)
-        return " ".join(texts)
     except ET.ParseError:
-        return " ".join(_MOBILE_TEXT_ATTRS_RE.findall(page_source))
+        return _lines(_MOBILE_TEXT_ATTRS_RE.findall(page_source))
+    shown = (node for node in root.iter() if "false" not in (node.get("displayed"), node.get("visible")))
+    return _lines(node.get(attr) or "" for node in shown for attr in MOBILE_TEXT_ATTRS)
 
 
 def describe_detected_error(error: Dict) -> str:
@@ -94,17 +106,22 @@ def describe_detected_error(error: Dict) -> str:
     return " | ".join(filter(None, parts))
 
 
+def _whole_numbers(text: str) -> str:
+    """``text`` with each number in one piece, so ``500`` is not a word of ``1,500`` or ``500.00``."""
+    return re.sub(r"(?<=\d)[.,:](?=\d)", "_", text)
+
+
 def detect_errors_in_text(
     searchable: str,
     error_definitions: Dict[str, Dict[str, str] | List[Dict[str, str]]],
     context_label: Optional[str] = None,
     test_case: Optional[str] = None,
 ) -> List[Dict]:
-    """OR-match each error definition's ``match_string`` OR ``error_code`` against ``searchable``.
+    """OR-match each error definition's ``match_string`` OR ``error_code`` against each line of ``searchable``.
 
-    Matching is **case-insensitive substring** matching — the ``match_string``
-    value (and the ``error_code``) are treated as plain text and tested with
-    ``in``; they are *not* interpreted as regular expressions or glob patterns.
+    A line holds a match string when its words are there whole and side by side, in any case, so ``E12`` is not in
+    ``DE12`` and ``404`` is not in ``1,404``. Neither is a regular expression or a glob pattern. A code that is only
+    a number is looked for by itself only when it has no match string: on a screen it reads like any other number.
 
     Returns a list of matched dicts of shape
     ``{error_code, matched_on, match_string, description, severity, ...}``.
@@ -114,20 +131,23 @@ def detect_errors_in_text(
     between callers; the core fields are always present.
 
     ``matched_on`` is ``"match_string"`` when the ``match_string`` column
-    triggered the match, or ``"code"`` when only the ``error_code`` substring
-    was present. A code with several definitions gives one entry per match
+    triggered the match, or ``"code"`` when only the ``error_code`` was present. A code with several definitions gives one entry per match
     string found, or one entry, with its first definition, for the code alone.
     """
-    searchable_lower = searchable.lower()
+    lines = [_whole_numbers(line) for line in searchable.splitlines()]
+
+    def shows(wanted: str) -> bool:
+        return any(holds_words(line, _whole_numbers(wanted)) for line in lines)
+
     found: List[tuple[str, str, Dict[str, str]]] = []
     for code, definitions in error_definitions.items():
         if isinstance(definitions, dict):
             definitions = [definitions]
-        by_text = [meta for meta in definitions
-                   if meta.get("match_string") and meta["match_string"].lower() in searchable_lower]
+        with_text = [meta for meta in definitions if meta.get("match_string")]
+        by_text = [meta for meta in with_text if shows(meta["match_string"])]
         if by_text:
             found.extend((code, "match_string", meta) for meta in by_text)
-        elif code and definitions and code.lower() in searchable_lower:
+        elif definitions and not (with_text and code.isdigit()) and shows(code):
             found.append((code, "code", definitions[0]))
     matched: List[Dict] = []
     for code, matched_on, meta in found:
