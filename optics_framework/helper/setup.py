@@ -85,6 +85,11 @@ TEXT_ENGINES = EngineCategory(
             name="Apple Vision", extra="apple-vision", packages=["pyobjc-framework-vision"], aliases=["apple_vision"],
             platforms=["darwin"],
         ),
+        "Windows OCR": EngineBackend(
+            name="Windows OCR", extra="windows-ocr",
+            packages=["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"],
+            aliases=["windows_ocr"], platforms=["win32"],
+        ),
         "RapidOCR": EngineBackend(name="RapidOCR", extra="rapidocr", packages=["rapidocr", "onnxruntime"]),
         "EasyOCR": EngineBackend(name="EasyOCR", extra="easyocr", packages=["easyocr"]),
         "Pytesseract": EngineBackend(name="Pytesseract", extra="pytesseract", packages=["pytesseract", "pillow"]),
@@ -487,12 +492,13 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
     """Install engine extras pinned to the running package version/git rev; returns ``(success, message)``.
 
     Explicit versions append ``packages[0]<spec>`` so pip intersects them with the extra's bound; commands come from ``plan_install``.
+    An engine skipped on this platform drops its override: the extra's platform marker does not cover a direct requirement.
     """
     if not requests:
         return False, "No engines selected."
 
     spec = optics_spec({req.engine.extra for req in requests})
-    pinned = [f"{req.engine.packages[0]}{req.version}" for req in requests if req.version]
+    pinned = [f"{req.engine.packages[0]}{req.version}" for req in requests if req.version and req.engine.runs_here()]
 
     env = detect()
     plan = plan_install(env, [spec, *pinned])

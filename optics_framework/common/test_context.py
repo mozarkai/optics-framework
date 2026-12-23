@@ -9,6 +9,9 @@ case_started: ContextVar[float | None] = ContextVar("case_started", default=None
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
+# The fallback try in progress: ``step_arguments`` fills it with each value as the step looks for it, inline ``${name}``
+# filled in. A list the ladder hands out, so a keyword run on another thread still fills the ladder's own.
+fallback_looked_for: ContextVar[list[Any] | None] = ContextVar("fallback_looked_for", default=None)
 # Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
@@ -19,6 +22,8 @@ case_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = Conte
     "case_start_guard", default=nullcontext,
 )
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
+# What a dry run's checks found on the step in progress that fails only a run that reaches it; None outside a dry-run step.
+dry_run_warnings: ContextVar[list[str] | None] = ContextVar("dry_run_warnings", default=None)
 
 
 def observe_nested_step(module: str, index: int, keyword: str):

@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import AsyncIterable, Optional, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
 from optics_framework.common.runner.event_stream import (
@@ -226,6 +227,7 @@ async def run_keyword_method(
         except Exception as e:
             if isinstance(e, OpticsError):
                 raise
+            raise_if_session_dead(e)
             raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
         if heal_info:
             return {
@@ -250,16 +252,15 @@ class RunnerFactory:
         dry_run: bool = False,
     ) -> TestRunner:
         popup_run, heals = PopupRun(), HealRecord()
-        if dry_run:
-            # no device opens; FlowControl needs none, and a keyword's dry-run check reads this session's project data
-            keyword_map = keyword_shapes() | build_keywords(session, device=False).keyword_map
-        else:
-            keyword_map = build_keywords(session, session.driver is not None, popup_run, heals).keyword_map
 
-        devices = {
-            identifier: (device, keyword_map if dry_run else build_keywords(device, device.driver is not None, popup_run, heals).keyword_map)
-            for identifier, device in session.devices.items()
-        }
+        def keywords_of(part: Session) -> dict[str, Callable[..., Any]]:
+            if dry_run:
+                # no device opens; FlowControl needs none, and a keyword's dry-run check reads this part's project data and values
+                return keyword_shapes() | build_keywords(part, device=False).keyword_map
+            return build_keywords(part, part.driver is not None, popup_run, heals).keyword_map
+
+        keyword_map = keywords_of(session)
+        devices = {identifier: (device, keywords_of(device)) for identifier, device in session.devices.items()}
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()

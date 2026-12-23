@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -29,28 +29,30 @@ from optics_framework.common.logging_config import (
     holding_logs_for_secret, internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
 )
 from optics_framework.common import session_owners
-from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.http_guard import add_http_guards, check_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import locator_routes, sound_match
+from optics_framework.common import api_schema, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
+from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
     refuse_local_capabilities,
     refuse_private_capabilities,
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
+from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from
 from optics_framework.common.runner.keyword_register import keyword_not_found
-from optics_framework.common.runner.step_params import public_params, split_store_as_params
+from optics_framework.common.runner.step_params import split_store_as_params
 from optics_framework.common import utils
 from optics_framework.common.utils import encode_numpy_to_base64, env_number, redact_url
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED
 from optics_framework.api import Verifier
-from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
+from optics_framework.api.keywords import (  # noqa: F401 - KeywordParameter is re-exported with KeywordInfo
+    KeywordInfo, KeywordParameter, build_keywords, discover_keywords,
+)
 from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper import builder
 from optics_framework.helper.execute import discover_templates
@@ -63,6 +65,7 @@ _launches: set[asyncio.Future] = set()  # app launches still running, which shut
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    check_http_guards()  # here, not at import: every optics command imports this module
     session_owners.max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     session_manager.limit = max_sessions()
     try:
@@ -92,10 +95,10 @@ _KEYWORD_RESPONSES: Dict[int | str, Dict[str, Any]] = {
     404: {"description": SESSION_NOT_FOUND},
     500: {"description": MSG_KEYWORD_FAILED},
 }
-MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
+API_DATA_HINT = "Correct the field the message names in this request's api_data, then send it again."
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
@@ -120,7 +123,6 @@ KEY_IMAGE_DETECTION = "image_detection"
 KEY_AUDIO_SOURCES = "audio_sources"
 KEY_SPEECH_TO_TEXT = "speech_to_text"
 KEY_TEXT_TO_SPEECH = "text_to_speech"
-KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
 KEY_CAPABILITIES = "capabilities"
@@ -287,36 +289,6 @@ class ExecutionEvent(BaseModel):
 class HealthCheckResponse(BaseModel):
     status: str
     version: str
-
-
-class KeywordParameter(BaseModel):
-    name: str
-    type: str
-    default: Any = None
-    required: bool = False
-    variadic: bool = False
-
-
-class KeywordInfo(BaseModel):
-    keyword: str
-    keyword_slug: str
-    description: str
-    parameters: List[KeywordParameter]
-    # Lets a client offer store_as only where there is a value to keep.
-    returns: bool = True
-    deprecated: bool = False
-
-
-def _humanize_keyword(name: str) -> str:
-    """Convert a snake_case method name into a human-friendly title.
-
-    Examples:
-      press_element -> Press Element
-      get_driver_session_id -> Get Driver Session Id
-    """
-    # Replace underscores with spaces, split on spaces and capitalize each word
-    parts = [p for p in name.replace("_", " ").split(" ") if p]
-    return " ".join(p.capitalize() for p in parts)
 
 
 def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
@@ -525,10 +497,12 @@ class SessionConfig(BaseModel):
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
+    decision_models: DecisionModelsConfig = Field(default_factory=DecisionModelsConfig)  # each feature's engine is the session's llm_provider
     project_path: Optional[str] = None
     appium_url: Optional[str] = None
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
+    strict_xpath_match: Optional[bool] = None
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
@@ -597,65 +571,32 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     callers must pass the parsed API definition to avoid path traversal from
     user-controlled input.
     """
-    if not isinstance(api_data, dict):
-        raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
+    apis = api_data_from(api_data, "api_data", hint=API_DATA_HINT)
+    if not server_reads_allowed:
+        _refuse_regex_schemas(apis)
+    return apis
+
+
+def _refuse_regex_schemas(apis: ApiData) -> None:
+    """A regex cannot be stopped once it runs, so a remote caller's json_schema may not hold one."""
+    for collection_id, collection in apis.collections.items():
+        for api_id, api in collection.apis.items():
+            schema = api.expected_result.json_schema if api.expected_result else None
+            if schema is not None and api_schema.uses_regex(schema):
+                raise OpticsError(
+                    Code.E0406,
+                    message=f"api_data: collections.{collection_id}.apis.{api_id}.expected_result.json_schema holds"
+                    f" {' or '.join(api_schema.REGEX_KEYWORDS)}, and a regex cannot be stopped once it runs",
+                    hint="Leave pattern and patternProperties out of json_schema in a remote session; a project run with optics execute keeps them.",
+                )
+
+
+def _session_api_data(api_data: Dict[str, Any]) -> ApiData:
     try:
-        return ApiData(**content)
-    except ValidationError as e:
-        raise ValueError(str(e)) from e
+        return _parse_api_data_to_model(api_data)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
-
-def _get_keyword_parameters(meth: Callable[..., Any]) -> List[KeywordParameter]:
-    """Extract parameter info from a method signature."""
-    params = []
-    for param in public_params(meth):
-        pname = param.name
-        if pname == "self":
-            continue
-        param_type = (
-            str(param.annotation)
-            if param.annotation != inspect.Parameter.empty
-            else "Any"
-        )
-        default = (
-            param.default
-            if param.default != inspect.Parameter.empty
-            else None
-        )
-        params.append(
-            KeywordParameter(
-                name=pname, type=param_type, default=default,
-                required=param.default is inspect.Parameter.empty and param.kind is not param.VAR_POSITIONAL,
-                variadic=param.kind is param.VAR_POSITIONAL,
-            )
-        )
-    return params
-
-def _extract_keywords_from_class(cls) -> List[KeywordInfo]:
-    """Extract keyword info from a class."""
-    keywords = []
-    for meth_name, meth in inspect.getmembers(cls, predicate=inspect.isfunction):
-        if meth_name.startswith(("_", "test")):
-            continue
-        sig = inspect.signature(meth)
-        params = _get_keyword_parameters(meth)
-        doc = inspect.getdoc(meth) or ""
-        keywords.append(
-            KeywordInfo(
-                keyword=_humanize_keyword(meth_name),
-                keyword_slug=meth_name,
-                description=doc,
-                parameters=params,
-                returns=sig.return_annotation not in (None, type(None), "None"),
-                deprecated=".. deprecated::" in doc,
-            )
-        )
-    return keywords
-
-def discover_keywords() -> List[KeywordInfo]:
-    """Every keyword a session runs, read from the classes ``build_keywords`` registers."""
-    return [info for cls in KEYWORD_SOURCES for info in _extract_keywords_from_class(cls)]
 
 @app.get("/", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
 @app.get("/health", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
@@ -739,10 +680,7 @@ def _warn_on_start(config: SessionConfig) -> None:
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:
     if config.api_data is None:
         return None
-    try:
-        return _parse_api_data_to_model(config.api_data)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
+    return _session_api_data(config.api_data)
 
 
 def _http_error(error: OpticsError) -> HTTPException:
@@ -922,10 +860,12 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             **({"speech_match": config.speech_match} if config.speech_match is not None else {}),
             **({"speech_audio_to_llm": config.speech_audio_to_llm} if config.speech_audio_to_llm is not None else {}),
             "ai_self_heal": ai_self_heal,
+            "decision_models": config.decision_models,
             "project_path": config.project_path,
             "log_level": LOG_LEVEL_DEBUG,
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
+            "strict_xpath_match": bool(config.strict_xpath_match),
             "ocr_while_waiting": config.ocr_while_waiting is not False,
             "fallbacks_while_waiting": config.fallbacks_while_waiting is not False,
             "popup_rules": parse_popup_rules(config.popup_rules),
@@ -935,7 +875,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
-        apis = _session_apis(config)
+        # A schema check can take seconds, so it runs beside the event loop rather than on it.
+        apis = await asyncio.to_thread(_session_apis, config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
@@ -1428,13 +1369,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     Replaces session API data (same semantics as Add API keyword).
     """
     session = _require_session(session_id)
-    try:
-        api_data = _parse_api_data_to_model(body)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{MSG_INVALID_API_DATA} {e}",
-        ) from e
+    api_data = await asyncio.to_thread(_session_api_data, body)
     for sharing in _sharing(session):
         sharing.apis = api_data
 
@@ -1675,7 +1610,9 @@ async def _gather_workspace_data(
                 src = _read_source_safe(verifier) if include_source else None
                 return shot, elems, src
 
-        screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
+        # A keyword reads the same element sources, whose tree is that of their last read, so it waits for the snapshot.
+        async with session.keyword_lock:
+            screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""
@@ -1771,20 +1708,26 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+_SESSION_END_POLL_S = 0.5
+
+
 async def event_generator(session: Session):
-    """
-    Generator for streaming execution events and heartbeats for a session.
-    Yields events as SSE data.
-    """
+    """Stream a session's execution events, and a heartbeat when it has none, until the session ends."""
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
+    loop = asyncio.get_running_loop()
+    last_sent = loop.time()
+    # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
+    while session_manager.get_session(session.session_id) is not None or not session.event_queue.empty():
         try:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                event = await asyncio.wait_for(session.event_queue.get(), timeout=_SESSION_END_POLL_S)
                 internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                 yield {KEY_DATA: json.dumps(event)}
+                last_sent = loop.time()
             except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
+                if loop.time() - last_sent < HEARTBEAT_INTERVAL:
+                    continue
+                last_sent = loop.time()
                 internal_logger.debug(f"Heartbeat for session {session.session_id}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_HEARTBEAT,

@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import queue
@@ -6,12 +7,13 @@ import re
 import atexit
 import threading
 from collections.abc import Callable, Collection
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from rich.console import Console
 from rich.logging import RichHandler
 from typing import Any
+from urllib.parse import quote, quote_plus, unquote
 from pathlib import Path
 
 SENSITIVE_PREFIX = "@:"
@@ -90,6 +92,12 @@ class LoggingManager:
         self.internal_listener = None
 
 SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
+# These plurals also count or list ordinary things (max_tokens, the keys of a map, pins on a map), so they name secrets
+# only right after a word that names a credential (api_keys, refreshTokens).
+_QUALIFIED_PLURALS = frozenset({"tokens", "keys", "pins", "auths", "bearers"})
+_CREDENTIAL_QUALIFIERS = frozenset({"api", "access", "refresh", "id", "oauth", "session", "private", "signing", "ssh", "client"})
+# Not "passes", which counts test results.
+_SECRET_PLURALS = frozenset(f"{word}s" for word in SECRET_NAME_WORDS - {"pass"}) - _QUALIFIED_PLURALS
 # Shorter values, like otp_length=6, would mask digits all over the log.
 MIN_SECRET_LENGTH = 4
 _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", default=None)
@@ -102,7 +110,8 @@ _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
 # The name excludes every delimiter a match can start at, so a failed match never rescans.
-_QUERY_PARAM = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
+_PARAM_KEY = re.compile(r"[?&;#]([^=&;?#\s'\"<>]+)=")
+_PARAM_VALUE = re.compile(r"[^&\s'\"<>#]+")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
@@ -110,13 +119,50 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _WORD_BOUNDARY = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 
+# Words after a name's last secret word that say its value describes the secret rather than holds it: otp_length,
+# token_expires_in, key_count, auth_time, token_type.
+_DESCRIBING_WORDS = frozenset({
+    "length", "len", "count", "size", "type", "expires", "expiry", "expiration", "ttl", "time", "at", "age",
+})
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_words(name: str) -> tuple[str, ...]:
+    # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
+    return tuple(filter(None, re.split(r"[^a-z0-9]+", re.sub(_WORD_BOUNDARY, "_", name).lower())))
+
+
+@functools.lru_cache(maxsize=4096)
+def _last_secret_word(name: str) -> int | None:
+    """The place of the last word of ``name`` that reads as a secret, or None."""
+    words = _name_words(name)
+    # A plural names a secret only as the last word: before another word it describes that word (credentials_path).
+    *_, before, last = ["", "", *words]
+    if last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS):
+        return len(words) - 1
+    return next((at for at in range(len(words) - 1, -1, -1) if words[at] in SECRET_NAME_WORDS), None)
+
+
 def is_secret_name(name: str | None) -> bool:
+    """Whether ``name`` holds a word that reads as a secret, whatever follows it (``token``, ``token_type``): the
+    cautious test, for a name the test chose (a ``${name}``, an extract) and for masking what a name labels in place. A
+    key of a request or a response, which the test did not choose, makes its value a secret only by
+    ``names_a_secret``."""
+    return bool(name) and _last_secret_word(name) is not None
+
+
+def names_a_secret(name: str | None) -> bool:
+    """Whether a value is a secret by its name alone: ``name`` holds a secret word, and no word after the last one says
+    the value describes the secret (its length, count, type, expiry or time), as in ``otp_length``."""
     if not name:
         return False
-    # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
-    split = re.sub(_WORD_BOUNDARY, "_", name)
-    words = re.split(r"[^a-z0-9]+", split.lower())
-    return any(word in SECRET_NAME_WORDS for word in words)
+    last = _last_secret_word(name)
+    return last is not None and _DESCRIBING_WORDS.isdisjoint(_name_words(name)[last + 1:])
+
+
+def describes_a_secret(name: str | None) -> bool:
+    """Whether ``name`` reads as a secret's but its value only describes one (``token_type``, ``otp_length``)."""
+    return is_secret_name(name) and not names_a_secret(name)
 
 
 def use_secrets(secrets: set[str]) -> None:
@@ -208,28 +254,24 @@ def is_secret_value(text: str) -> bool:
 
 
 def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> str:
-    """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
+    """``text`` with each known secret, URL password, secret-named URL parameter value and ``@:`` value written as
+    ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
-    # Report fields such as a stored response can already be JSON strings.
-    if "\\" in text:
-        escaped = {
-            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
-            for secret in ordered
-            for ascii_only in (True, False)
-        }.difference(ordered)
-        for secret in sorted(escaped, key=len, reverse=True):
-            text = text.replace(secret, mask)
-    for secret in ordered:
-        text = text.replace(secret, mask)
+    ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True)) if known else _process_order
+    # A line with no escape mark can hold only the forms without one: a form body's ``+`` for a space, and a URL's form
+    # of a secret that percent-encodes an unreserved character, which requests decodes. The forms' matches are merged
+    # before any is masked, so one cannot cut into another secret (a logged list or dict escapes a quote as Python does).
+    plain, forms = _escaped_order(ordered)
+    candidates = forms if _has_escape_mark(text) else plain
+    text = _masked_spans(text, [(at, at + len(form)) for form in candidates if form for at in _occurrences(text, form)], mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
-    text = _QUERY_PARAM.sub(lambda param: _masked_query_value(param, mask), text)
+    text = mask_secret_url_params(text, functools.partial(_log_value_end, text), lambda _value: mask)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(lambda _marked: f"{SENSITIVE_PREFIX}{mask}", text)
 
 
 def mask_log_secrets(text: str, cut: bool = False) -> str:
-    """``text``, a log line, with every known secret masked, both as typed and as JSON writes it inside a string
+    """``text``, a log line, with every known secret masked in each form ``_written_forms`` gives, such as JSON's
     (``pa\\"ss`` for ``pa"ss``), since a browser console log sends its arguments as JSON.
 
     The spans are found in ``text`` as it is and merged before any is replaced, so a secret that overlaps another is
@@ -242,18 +284,110 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
+    return mask_secrets(_masked_spans(text, spans, "****"))
+
+
+def _masked_spans(text: str, spans: list[tuple[int, int]], mask: str) -> str:
+    """``text`` with each span written as ``mask``, overlapping spans merged first, so no match cuts into another."""
     masked, at = [], 0
     for start, stop in sorted(spans):
         if start > at or not masked:
-            masked += [text[at:start], "****"]
+            masked += [text[at:start], mask]
         at = max(at, stop)
-    return mask_secrets("".join([*masked, text[at:]]))
+    return "".join([*masked, text[at:]])
 
 
-def _written_forms(secret: str) -> set[str]:
-    """``secret`` as typed, and as a JSON string holds it, with and without its non-ASCII and ``<`` escaped."""
-    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
-    return {secret, escaped, json.dumps(secret)[1:-1], escaped.replace("<", "\\u003C")}
+@functools.lru_cache(maxsize=64)
+def _escaped_order(secrets: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The written forms of ``secrets`` without an escape mark, and all of them, each longest first; once per set of
+    secrets rather than per line."""
+    forms = sorted({form for secret in secrets for form in _written_forms(secret)}, key=len, reverse=True)
+    return tuple(form for form in forms if not _has_escape_mark(form)), tuple(forms)
+
+
+# Most escaped forms hold one: a report field can already be a JSON string, a logged event prints a value as Python
+# does, a URL percent-encodes it and a page source writes an entity.
+_ESCAPE_MARKS = "\\%&"
+
+
+def _has_escape_mark(text: str) -> bool:
+    return any(mark in text for mark in _ESCAPE_MARKS)
+
+
+def _json_escaped(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False)[1:-1]
+
+
+_ESCAPES: tuple[Callable[[str], str], ...] = (
+    _json_escaped,
+    lambda text: json.dumps(text)[1:-1],
+    lambda text: _json_escaped(text).replace("<", "\\u003C"),
+    lambda text: repr(text)[1:-1],
+    # Python escapes an apostrophe only when the text around it also holds a double quote, as a logged error does.
+    lambda text: repr(text + '"')[1:-2],
+)
+
+
+def _requote_uri(text: str) -> str:
+    from requests.utils import requote_uri  # imported here: the CLI loads this module for every command, even --help
+
+    return requote_uri(text)
+
+
+# As requests writes a URL, as a form body or a query string encodes a value (a space as ``+``), and as one part of a URL.
+_URL_ESCAPES: tuple[Callable[[str], str], ...] = (_requote_uri, quote_plus, functools.partial(quote, safe=""))
+_PERCENT_TRIPLET = re.compile(r"%[0-9A-F]{2}")
+# As XML and HTML write text and an attribute, one table per writer; an attribute holds a tab, line feed or carriage
+# return only as a reference.
+_AMP_LT = {"&": "&amp;", "<": "&lt;"}
+_TEXT_ENTITIES = _AMP_LT | {">": "&gt;"}
+_QUOTE = {'"': "&quot;"}
+_ATTRIBUTE_ENTITIES = _TEXT_ENTITIES | _QUOTE
+_DECIMAL_CR = {"\r": "&#13;"}
+_HEX_CR = {"\r": "&#xD;"}
+_DECIMAL_CONTROL_REFS = {"\t": "&#9;", "\n": "&#10;"} | _DECIMAL_CR
+_HEX_CONTROL_REFS = {"\t": "&#x9;", "\n": "&#xA;"} | _HEX_CR
+_ENTITIES: tuple[dict[int, str], ...] = tuple(str.maketrans(table) for table in (
+    _TEXT_ENTITIES,  # XML and HTML text
+    _AMP_LT,  # text from a writer that escapes only what XML requires
+    _TEXT_ENTITIES | _DECIMAL_CR,  # lxml text
+    _TEXT_ENTITIES | _HEX_CR,  # canonical XML text
+    _ATTRIBUTE_ENTITIES,  # an attribute: ElementTree, lxml, UiAutomator
+    _ATTRIBUTE_ENTITIES | _DECIMAL_CONTROL_REFS,  # libxml2, lxml, UiAutomator's KXmlSerializer, minidom
+    _ATTRIBUTE_ENTITIES | {"\t": "&#09;", "\n": "&#10;"} | _DECIMAL_CR,  # ElementTree
+    _ATTRIBUTE_ENTITIES | _HEX_CONTROL_REFS,  # .NET
+    _AMP_LT | _QUOTE | _HEX_CONTROL_REFS,  # canonical XML attribute
+    {"&": "&amp;"} | _QUOTE,  # a browser's outerHTML
+    _ATTRIBUTE_ENTITIES | {"'": "&#x27;"},  # Python's html.escape
+    _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"},  # Go's html.EscapeString
+    _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"} | _HEX_CONTROL_REFS,  # Go's xml.EscapeText
+    _ATTRIBUTE_ENTITIES | {"'": "&apos;"},  # XML that escapes every quote
+))
+
+
+@functools.lru_cache(maxsize=4096)
+def _written_forms(secret: str) -> frozenset[str]:
+    """``secret`` as typed, and every way a log line can print it escaped: as a JSON string holds it, with and without
+    its non-ASCII and ``<`` escaped, as a Python string does, each of those escaped once more (a stored JSON response a
+    request log prints as Python), as a URL and a form body encode it, with upper- or lowercase hex digits, and as a page
+    source's XML or HTML writes it.
+
+    A log that keeps each line of output as a record of its own never holds a multi-line secret whole, so each of
+    its lines that is long enough to be a secret is a form too.
+    """
+    once = {escape(secret) for escape in _ESCAPES}
+    forms = {secret, *once, *(escape(form) for form in once for escape in _ESCAPES)}
+    forms.update(secret.translate(table) for table in _ENTITIES)
+    for escape in _URL_ESCAPES:
+        # A lone surrogate cannot be written as UTF-8, so no URL holds it; every other form still masks it.
+        with suppress(UnicodeEncodeError):
+            url = escape(secret)
+            forms.update((url, _PERCENT_TRIPLET.sub(lambda triplet: triplet.group().lower(), url)))
+    lines = secret.splitlines()
+    if len(lines) > 1:
+        forms |= {form for line in lines if len(line.strip()) >= MIN_SECRET_LENGTH for form in _written_forms(line)}
+    # A URL decodes what it need not escape (%61 is "a"), and a form shorter than a secret may be would mask ordinary text.
+    return frozenset(form for form in forms if len(form) >= min(len(secret), MIN_SECRET_LENGTH))
 
 
 def _occurrences(text: str, form: str):
@@ -284,8 +418,32 @@ def mask_secret_values(value: Any) -> Any:
     return value
 
 
-def _masked_query_value(param: re.Match[str], mask: str) -> str:
-    return f"{param.group(1)}{mask}" if is_secret_name(param.group(2)) else param.group(0)
+def _log_value_end(text: str, start: int) -> int:
+    value = _PARAM_VALUE.match(text, start)
+    return value.end() if value else start
+
+
+def mask_secret_url_params(text: str, value_end: Callable[[int], int], mask: Callable[[str], str]) -> str:
+    """``text`` with the value of each secret-named ``name=value`` parameter after ``?``, ``&``, ``;`` or ``#`` (a
+    fragment, where an OAuth implicit flow returns its token) replaced by ``mask(value)``. The search goes on inside the
+    value of a parameter that names no secret, so ``#tab=1?token=x`` and ``?next=${A:-?token=x}`` still find ``token``,
+    and goes on after each secret's value.
+
+    ``value_end(start)`` says where the value that starts at ``start`` in ``text`` ends (``start`` for none); it is
+    called with ascending starts, and ``mask`` gets each value right after ``value_end`` measured it. The caller decides, since its readers differ. A log line must only hold none of a
+    secret, so ``mask_secrets`` runs a value to the next ``&``, ``#``, whitespace, quote or ``<>``:
+    ``?token=alpha;omega`` and ``?token=alpha;page=1`` mask all after ``=``. Generated code must still run, so
+    ``optics generate`` also ends a value at a ``;`` that starts another ``name=``, keeping ``;page=1``, and at the
+    ``}`` that closes the ``${NAME:-...}`` default it sits in.
+    """
+    parts: list[str] = []
+    done = pos = 0
+    while key := _PARAM_KEY.search(text, pos):
+        pos = key.end()
+        if is_secret_name(unquote(key.group(1))) and (end := value_end(pos)) > pos:
+            parts += (text[done:pos], mask(text[pos:end]))
+            done = pos = end
+    return "".join(parts) + text[done:]
 
 
 _held_records: ContextVar[list | None] = ContextVar("_held_records", default=None)
@@ -508,6 +666,12 @@ def console_logs_to_stderr():
 def restore_console_logs():
     """Restore console handler level when a new live render starts."""
     logging_manager.internal_console_handler.setLevel(internal_logger.level)
+
+
+def masked_excerpt(text: str, chars: int) -> str:
+    """At most ``chars`` of ``text``, masked before the cut, so a cut never leaves part of a secret masking replaces whole."""
+    masked = mask_log_secrets(text)
+    return masked if len(masked) <= chars else masked[:chars] + "…"
 
 
 __all__ = ["internal_logger", "execution_logger",

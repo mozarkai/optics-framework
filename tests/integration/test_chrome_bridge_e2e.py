@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import getpass
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET  # nosec B405
 from urllib.parse import quote
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -26,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from optics_framework.common import utils
+from optics_framework.common.driver_interface import ScreenChange
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.utils import SpecialKey
@@ -35,6 +39,8 @@ from optics_framework.engines.drivers.chrome_bridge.client import BridgeClient, 
 from optics_framework.engines.elementsources.chrome_screen import ChromeScreen
 from optics_framework.helper.execute import run_project
 from tests.conftest import set_home, wait_until
+from tests.integration import network_checks
+from tests.integration.network_shop import COOKIE, TICKET
 from tests.units.engines.drivers.chrome_bridge.conftest import bridge_pids
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="native host is registered through HKCU on Windows")
@@ -60,24 +66,6 @@ def pass_time(seconds: float) -> None:
 def pid_alive(pid: int) -> bool:
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
     return bool(out) and not out.startswith("Z")
-
-
-@pytest.fixture(scope="session")
-def chromium_binary() -> str:
-    """A Chromium that accepts --load-extension: OPTICS_CHROME_E2E_BIN, else the one Playwright installed."""
-    override = os.environ.get("OPTICS_CHROME_E2E_BIN")
-    found = override or _playwright_chromium()
-    if found and os.path.isfile(found) and os.access(found, os.X_OK):
-        return found
-    if os.environ.get("CI"):
-        pytest.fail(f"no Chromium for the chrome bridge e2e (OPTICS_CHROME_E2E_BIN={override!r}, Playwright: {found!r})")
-    pytest.skip("no Chromium that accepts --load-extension: set OPTICS_CHROME_E2E_BIN or run `playwright install chromium`")
-
-
-def _playwright_chromium() -> str | None:
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as playwright:
-        return playwright.chromium.executable_path
 
 
 class _SiteHandler(http.server.SimpleHTTPRequestHandler):
@@ -219,10 +207,12 @@ class Bridge:
         return self.devtools.evaluate(token, expression)
 
 
-def _launch_chromium(binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str) -> subprocess.Popen:
+def _launch_chromium(
+    binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str, *, headless: bool = True,
+) -> subprocess.Popen:
     args = [
         binary,
-        "--headless=new",
+        *(["--headless=new"] if headless else []),
         # Containers and CI runners give Chromium no usable sandbox on Linux.
         *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
         "--use-mock-keychain",
@@ -272,8 +262,8 @@ def _stop_bridge_processes(bridge: Bridge) -> list[str]:
 
 
 @contextlib.contextmanager
-def running_bridge(binary: str, site_url: str, *, with_host: bool = True) -> Iterator[Bridge]:
-    """A headless Chromium wired to Optics the way a user's is: ``ensure_bootstrapped`` writes the launcher and manifest."""
+def running_bridge(binary: str, site_url: str, *, with_host: bool = True, headless: bool = True) -> Iterator[Bridge]:
+    """A Chromium wired to Optics the way a user's is: ``ensure_bootstrapped`` writes the launcher and manifest."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="ocbe", dir=tempfile.gettempdir()))
     user_data = work / "udd"
     with pytest.MonkeyPatch.context() as env:
@@ -288,7 +278,9 @@ def running_bridge(binary: str, site_url: str, *, with_host: bool = True) -> Ite
         install.ensure_bootstrapped()
         if not with_host:
             shutil.rmtree(user_data / "NativeMessagingHosts")
-        chrome = _launch_chromium(binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html")
+        chrome = _launch_chromium(
+            binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html", headless=headless,
+        )
         try:
             devtools = Devtools(user_data)
         except BaseException:
@@ -899,8 +891,9 @@ def test_drag_element_moves_card_to_drop_zone(bridge, below_the_fold):
 
 
 def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
-    driver, _ = chrome("form.html")
+    driver, token = chrome("form.html")
     driver.handle_dialogs(True)
+    driver.set_network("offline")
     late, late_url = Chrome({"capabilities": CAPS}), bridge.url("form.html")[0]
     bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
     try:
@@ -913,6 +906,7 @@ def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
         with pytest.raises(OpticsError, match="Allow Optics") as blocked:
             driver.execute_script("document.title")
         assert blocked.value.code == Code.E0106
+        assert bridge.value(token, "fetch(location.href, {cache: 'no-store'}).then(r => r.ok)") is True
         with pytest.raises(OpticsError, match="Allow Optics") as paused:
             late.launch_app(late_url)
         assert paused.value.code == Code.E0102
@@ -1045,3 +1039,361 @@ def test_run_project_with_chrome_and_chrome_screen(bridge, tmp_path):
         encoding="utf-8",
     )
     assert run_project(str(project), use_printer=False) is True
+
+
+# Wait For Response reads the shop's network page, which the Playwright and Selenium journeys read too, through the
+# extension's debugger session on the tab.
+NETWORK_CAPS = {**CAPS, "capture_responses": True}
+SHOP_SEARCH = "css=label input"
+
+
+def _network_config(caps: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "driver_sources": [{"chrome": {"enabled": True, "capabilities": caps}}],
+        "elements_sources": [{"chrome_screen": {"enabled": True}}],
+    }
+
+
+def _network_suite(folder: pathlib.Path, shop: str, steps: list[str], caps: dict[str, Any] | None = None) -> str:
+    modules = [
+        "module_name,module_step,param_1,param_2",
+        f"Open Shop,Launch App,{shop}/network.html",
+        *(f"Journey,{step}" for step in steps),
+        "Close Shop,Close And Terminate App",
+    ]
+    files = {
+        "config.yaml": json.dumps(_network_config({**NETWORK_CAPS, **(caps or {})})),
+        "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Shop\nShop,Journey\nSuite Teardown,Close Shop\n",
+        "modules/modules.csv": "\n".join(modules) + "\n",
+        "test_data/elements.csv": f"Element_Name,Element_ID\nsearch_field,{SHOP_SEARCH}\n",
+    }
+    for name, content in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(content, encoding="utf-8")
+    return str(folder)
+
+
+def _step(keyword: str, *params: str) -> str:
+    row = io.StringIO()
+    csv.writer(row).writerow([keyword, *params])
+    return row.getvalue().rstrip("\r\n")
+
+
+def _wait_failure(project: str) -> str:
+    report = ET.parse(pathlib.Path(project, "execution_output", "junit_output.xml")).getroot()  # nosec B314
+    failure = report.find("testsuite/testcase/failure")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    return failure.get("message", "")
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["any origin", "allowed_origins"])
+def test_a_journey_waits_for_the_responses_its_launch_and_presses_cause(bridge, tmp_path, shop, fenced):
+    project = _network_suite(tmp_path, shop, [
+        # The page fetches /api/orders itself on arrival (n=1): Launch App caused that request.
+        "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 1",
+        "Press Element,Load orders",
+        "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2,store_as=order",
+        """Evaluate,${kept},'"n": 2' in '${order}'""",
+        "Assert Equality,${kept},True",
+        "Press Element,Load legacy",
+        "Wait For Response,/api/legacy,path=$.name,condition=$ == 'café'",
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,status=500,timeout=5",
+    ], {"allowed_origins": [shop]} if fenced else None)
+
+    assert run_project(project, use_printer=False) is True
+    # Close And Terminate App lets go of the tab's debugger, so Chrome's debugging bar goes away.
+    assert bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"] == []
+
+
+@pytest.mark.parametrize(("steps", "missed"), [
+    ([
+        "Press Element,Load broken",
+        "Assert Presence,Loaded broken",
+        "Press Element,Load orders",
+        "Wait For Response,/api/orders,path=$.n,condition=$ == 2",
+    ], "/api/fail"),
+    # The held order answers only once the search field's input releases it, so its request is in flight at the action.
+    ([
+        _step("Execute Script", "window.heldOrder = fetch('/api/ordered/held').then(response => response.text()); return true;"),
+        "Enter Text,${search_field},tea",
+        "Assert Presence,Loaded fresh",
+        "Wait For Response,/api/ordered/,path=$.kind,condition=$ == 'fresh'",
+    ], "/api/ordered/held"),
+], ids=["answered before the action", "in flight at the action"])
+def test_a_response_to_a_request_from_before_the_last_action_is_not_claimed(bridge, tmp_path, shop, steps, missed):
+    project = _network_suite(tmp_path, shop, [*steps, f"Wait For Response,{missed},timeout=1"])
+
+    assert run_project(project, use_printer=False) is False
+    assert f"No response to '{missed}' came within 1s" in _wait_failure(project)
+
+
+def test_a_wait_names_the_method_and_status_it_wanted_and_the_response_it_saw(bridge, tmp_path, shop):
+    project = _network_suite(tmp_path, shop, [
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,POST,status=200,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    failure = _wait_failure(project)
+    assert "No POST 200 response to '/api/fail' came within 1s" in failure
+    assert f"GET 500 {shop}/api/fail" in failure
+
+
+def test_a_secret_in_a_response_never_reaches_the_report(bridge, tmp_path, shop):
+    project = _network_suite(tmp_path, shop, [
+        "Press Element,Load my orders",
+        "Wait For Response,/api/orders,path=$.n,store_as=mine",
+        "Evaluate,${leaked},'c00kie' in '${mine}'",
+        "Assert Equality,${leaked},False",
+        # The timeout lists the responses to the requests after the last action: this one's URL holds the ticket.
+        "Press Element,Load my orders",
+        "Assert Presence,Loaded my orders",
+        "Wait For Response,/never,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    assert f"GET 200 {shop}/api/orders" in _wait_failure(project)
+    report = pathlib.Path(project, "execution_output", "junit_output.xml").read_text(encoding="utf-8")
+    assert TICKET not in report
+    assert COOKIE not in report
+
+
+def test_without_capture_responses_a_wait_names_the_capability_and_is_not_offered(bridge, shop):
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        driver.press_element("text=Load orders")
+        with pytest.raises(OpticsError) as refused:
+            driver.wait_for_response("/api/orders", None, None, 1)
+        offered = driver.supports("wait_for_response")
+    finally:
+        driver.terminate()
+
+    assert (offered, refused.value.code) == (False, Code.E0105)
+    assert "capture_responses: true" in str(refused.value)
+
+
+def test_a_run_on_the_users_tab_hands_it_back_without_its_debugger(bridge, user_tab):
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "tab": "active"}})
+    driver.launch_app()
+    try:
+        driver.execute_script("fetch('/user.html?again')")
+        assert driver.wait_for_response("/user.html?again", "GET", 200, 5)["status"] == 200
+        driver.set_network("offline")
+        held = bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"]
+    finally:
+        driver.terminate()
+
+    assert len(held) == 1
+    assert bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"] == []
+    assert bridge.devtools.target(user_tab) is not None
+    assert bridge.value(user_tab, "fetch(location.href, {cache: 'no-store'}).then(r => r.ok)") is True
+
+
+def _network_pinned(bridge: Bridge) -> bool:
+    return bridge.devtools.evaluate(
+        "runtime-worker.js", "[...debuggerSessions.values()].some((session) => session.networkPinned)", kind="service_worker")
+
+
+def test_a_pause_lets_go_of_the_capture_on_the_users_tab(bridge, user_tab):
+    """A run cannot hand the tab back while the profile is paused, so the pause ends the capture itself."""
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "tab": "active"}})
+    driver.launch_app()
+    try:
+        driver.execute_script("fetch('/user.html?again')")
+        driver.wait_for_response("/user.html?again", "GET", 200, 5)
+        assert _network_pinned(bridge) is True
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
+        wait_until(lambda: _network_pinned(bridge) is False, timeout=3.0, what="the pause to end the tab's capture")
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(true)", kind="service_worker")
+        driver.terminate()
+
+
+# Chrome reads its clock for the arm, and answers 800 ms later: a request the page starts meanwhile began after the arm.
+SLOW_CLOCK = """(() => {
+  self.opticsSend = cdpSend;
+  cdpSend = async (target, method, params) => {
+    const result = await self.opticsSend(target, method, params);
+    if (method === 'Performance.getMetrics') await delay(800);
+    return result;
+  };
+})()"""
+
+
+# Chrome turns the Network domain on for the tab's first arm, and answers 800 ms later.
+SLOW_ENABLE = """(() => {
+  self.opticsSend = cdpSend;
+  cdpSend = async (target, method, params) => {
+    const result = await self.opticsSend(target, method, params);
+    if (method === 'Network.enable') {
+      self.opticsEnabling = true;
+      await delay(800);
+    }
+    return result;
+  };
+})()"""
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["stays paused", "resumed before arm finishes"])
+def test_a_pause_while_a_launch_arms_its_tab_leaves_no_capture(bridge, shop, resume):
+    driver = Chrome({"capabilities": NETWORK_CAPS})
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_ENABLE, kind="service_worker")
+    outcome: list[OpticsError] = []
+
+    def launch() -> None:
+        try:
+            driver.launch_app(f"{shop}/network.html")
+        except OpticsError as error:
+            outcome.append(error)
+
+    try:
+        launching = threading.Thread(target=launch)
+        launching.start()
+        wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", "self.opticsEnabling === true", kind="service_worker"),
+                   timeout=10.0, what="the launch to arm its tab")
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
+        if resume:
+            bridge.devtools.evaluate("runtime-worker.js", "setControl(true)", kind="service_worker")
+        launching.join(timeout=10)
+        kept = bridge.devtools.evaluate(
+            "runtime-worker.js", "[...tabStates.values()].some((state) => state.network)", kind="service_worker")
+        pinned = _network_pinned(bridge)
+        refused = None
+        if resume and not outcome:
+            with pytest.raises(OpticsError) as err:
+                driver.wait_for_response("/api/orders", None, None, 1)
+            refused = err.value.code
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "self.opticsEnabling = false; cdpSend = self.opticsSend; setControl(true)", kind="service_worker")
+        driver.terminate()
+
+    assert (kept, pinned) == (False, False)
+    if resume:
+        assert refused == Code.E0105
+    else:
+        assert len(outcome) == 1
+
+
+def test_a_request_that_starts_while_an_action_arms_the_tab_counts(bridge, shop):
+    driver = Chrome({"capabilities": NETWORK_CAPS})
+    driver.launch_app(f"{shop}/network.html")
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_CLOCK, kind="service_worker")
+    try:
+        driver.execute_script("setTimeout(() => fetch('/api/orders?during'), 300)")
+        # The next action arms the tab again; the page's fetch starts while that arm waits for Chrome's clock.
+        driver.execute_script("return 1")
+        response = driver.wait_for_response("/api/orders?during", "GET", 200, 5)
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "cdpSend = self.opticsSend", kind="service_worker")
+        driver.terminate()
+
+    assert response["url"].endswith("/api/orders?during")
+
+
+@pytest.mark.parametrize("by_action", [True, False], ids=["an action leaves the list", "the page leaves the list"])
+def test_a_tab_keeps_none_of_what_it_sends_outside_allowed_origins(bridge, shop, by_action):
+    away = shop.replace("127.0.0.1", "localhost")
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "allowed_origins": [shop]}})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        leave = f"location.href = '{away}/network.html'"
+        if by_action:
+            driver.execute_script(leave)
+        else:
+            # Only the launch armed the tab.
+            bridge.devtools.evaluate(f"{shop}/network.html", leave)
+        # Outside the list the page sends a request, then goes back; no action arms the tab again in between.
+        bridge.devtools.evaluate(f"{away}/network.html", "fetch('/api/orders?away').then((r) => r.text()).then(() => 1)")
+        bridge.devtools.evaluate(f"{away}/network.html", f"location.href = '{shop}/network.html'")
+        bridge.devtools.evaluate(f"{shop}/network.html", "fetch('/api/orders?home').then((r) => r.text()).then(() => 1)")
+        home = driver.wait_for_response("/api/orders?home", "GET", 200, 5)
+        with pytest.raises(OpticsError) as away_wait:
+            driver.wait_for_response("/api/orders?away", None, None, 2)
+    finally:
+        driver.terminate()
+
+    assert home["url"].endswith("/api/orders?home")
+    assert (away_wait.value.code, "allowed_origins" in str(away_wait.value)) == (Code.E0401, False)
+
+
+@pytest.fixture
+def orders_sdk(bridge, shop):
+    from optics_framework.optics import Optics
+
+    with Optics(_network_config(NETWORK_CAPS)) as sdk:
+        sdk.launch_app(f"{shop}/network.html")
+        yield sdk
+
+
+def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
+    network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
+
+
+def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
+    network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, SHOP_SEARCH)
+
+
+def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
+    network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, SHOP_SEARCH)
+
+
+def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
+    network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
+
+
+# The page tells what it sees itself: a second debugger on the tab would end what the run holds on it.
+REACHES_ITS_SERVER = "fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"
+DARK = "return matchMedia('(prefers-color-scheme: dark)').matches"
+PASSKEY = """const key = {challenge: new Uint8Array(16), userVerification: 'required'};
+const made = await navigator.credentials.create({publicKey: {...key, rp: {name: 'Shop'},
+  user: {id: new Uint8Array(8), name: 'ada', displayName: 'Ada'}, pubKeyCredParams: [{type: 'public-key', alg: -7}],
+  authenticatorSelection: {residentKey: 'required'}}});
+return (await navigator.credentials.get({publicKey: key})).id === made.id;"""
+
+
+def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridge, other_site, user_tab):
+    driver = Chrome({"capabilities": CAPS})
+    # Chrome gives no passkey to a page whose host is an IP address, so the run is on the localhost site.
+    driver.launch_app(f"{other_site}/scroll.html")
+    try:
+        driver.set_network("offline")
+        offline = driver.execute_script(f"return {REACHES_ITS_SERVER}"), bridge.value(user_tab, REACHES_ITS_SERVER)
+        driver.set_network("online")
+        online = driver.execute_script(f"return {REACHES_ITS_SERVER}")
+
+        size, dark = driver.get_window_size(), driver.execute_script(DARK)
+        seen = []
+        for change, look in (
+            (ScreenChange.VIEWPORT, driver.get_window_size),
+            (ScreenChange.COLOR_SCHEME, lambda: driver.execute_script(DARK)),
+            (ScreenChange.SCROLL, lambda: driver.execute_script("return scrollY > 0")),
+        ):
+            undo = driver.vary_screen(change, (500, 700))
+            seen.append(look())
+            undo()
+        # A second viewport hold before undo updates the size rather than keeping the first one.
+        undo_first = driver.vary_screen(ScreenChange.VIEWPORT, (500, 700))
+        undo_second = driver.vary_screen(ScreenChange.VIEWPORT, (640, 480))
+        resized_twice = driver.get_window_size()
+        undo_second()
+        undo_first()
+        restored = driver.get_window_size(), driver.execute_script(DARK), driver.execute_script("return scrollY")
+
+        driver.use_virtual_authenticator()
+        signed_in = driver.execute_script(f"return (async () => {{ {PASSKEY} }})()")
+    finally:
+        driver.terminate()
+
+    assert (offline, online) == ((False, True), True)
+    assert seen == [{"width": 500, "height": 700}, not dark, True]
+    assert resized_twice == {"width": 640, "height": 480}
+    assert restored == (size, dark, 0)
+    assert signed_in is True
+
+
+@network_checks.decoded_sizes
+def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
+    network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

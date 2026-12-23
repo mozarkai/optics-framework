@@ -22,7 +22,7 @@ from optics_framework.common.screen_snapshot import (
     REDACTED, _is_positional, _locator_key, _names_by_text, _names_secret, _text_rung, _unquoted, normalize,
 )
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common.strategies import ImageDetectionStrategy, StrategyManager, TextDetectionStrategy
+from optics_framework.common.strategies import ImageDetectionStrategy, StrategyManager, SystemAlertStrategy, TextDetectionStrategy
 
 Box = tuple[float, float, float, float]
 
@@ -476,7 +476,7 @@ def _applicable_sources(manager: StrategyManager, element_type: str, resolved: s
     seen: set[int] = set()
     sources: list[Any] = []
     for strategy in manager.locator_strategies:
-        if isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy)):
+        if isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy, SystemAlertStrategy)):
             continue
         src = getattr(strategy, "element_source", None)
         if src is not None and id(src) not in seen and strategy.supports(element_type, src) and strategy.can_assert(resolved):

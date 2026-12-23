@@ -14,6 +14,7 @@ from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
 from optics_framework.helper.execute import run_project
+from optics_framework.optics import Optics
 
 from .conftest import EXTENSION_ENTRY, REAL_POPEN, FakeError, FakeExtensionHost, kill_pid, seed_profiles, wait_until
 
@@ -52,9 +53,20 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
                 contender.launch_app()
             assert locked.value.code == Code.E0401
             assert "lock-" not in locked.value.message
-            with pytest.raises(BridgeError) as taken:
-                client.request("tabs.disown", {"tabId": TAB["tab"]["id"]})
-            assert taken.value.code == "locked"
+            # Another run can neither take the tab nor reset, read or mutate its capture or holds, even with a string or omitted tabId.
+            refused = []
+            for method in ("tabs.disown", "network.arm", "network.take", "network.body", "cdp.hold", "cdp.release"):
+                with pytest.raises(BridgeError) as taken:
+                    client.request(method, {"tabId": TAB["tab"]["id"]})
+                refused.append(taken.value.code)
+            assert refused == ["locked"] * 6
+            string_tab_id = str(TAB["tab"]["id"])
+            with pytest.raises(BridgeError) as string_id:
+                client.request("network.take", {"tabId": string_tab_id})
+            assert string_id.value.code == "bad_request"
+            with pytest.raises(BridgeError) as missing_id:
+                client.request("cdp.hold", {"key": "network", "commands": []})
+            assert missing_id.value.code == "locked"
         finally:
             if owner:
                 kill_pid(owner)
@@ -258,3 +270,25 @@ def test_locator_spellings_map_to_extension_queries(locator, query):
 
 def test_zero_size_element_has_no_box():
     assert ChromeElement.from_bridge({"ref": "r1", "rect": {"x": 5, "y": 5, "width": 0, "height": 20}}).bbox() is None
+
+
+def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "page.logs":
+            entries = [] if params.get("sinceSeq") is None else [{"source": "console", "level": "error", "message": "checkout failed"}]
+            return {"entries": entries, "nextSeq": 1}
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        optics = Optics()
+        optics.setup(config={
+            "driver_sources": [{"chrome": {"enabled": True, "capabilities": ATTACH}}],
+            "elements_sources": [{"chrome_screen": {"enabled": True}}],
+            "execution_output_path": str(tmp_path),
+        })
+        try:
+            optics.launch_app()
+            logs = optics.get_logs(level="all")
+        finally:
+            optics.quit()
+    assert [(r["level"], r["message"]) for r in logs] == [("error", "checkout failed")]

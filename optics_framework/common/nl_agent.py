@@ -22,6 +22,7 @@ from optics_framework.common.agent_core import (
     prepare,
     signature_line,
 )
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
@@ -36,7 +37,7 @@ from optics_framework.common.screen_snapshot import (
     prompt_rows,
 )
 from optics_framework.common.session_logs import format_log_rows
-from optics_framework.common.step_curation import curate_steps, curation_prompt
+from optics_framework.common.step_curation import curate
 
 Vision = Literal["auto", "always", "never"]
 
@@ -258,6 +259,7 @@ class NaturalLanguageAgent:
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
     sounds: bool = False
+    decider: Decider | None = None
 
     def run(
         self, instruction: str, on_step: StepCallback | None = None, should_abort: Callable[[], bool] | None = None,
@@ -489,6 +491,21 @@ class NaturalLanguageAgent:
         step.outcome, step.verdict = f"FAIL[{lost.kind}]: {clean_label(lost.message, 40)}", "fail"
         state.add(step)
 
+    def _ran(self, action: Action, step: AgentStep, state: _RunState, start: float) -> Step | None:
+        """The step of ``action``, or None when the session refused it: the screen changed while the model chose."""
+        try:
+            return asyncio.run(state.session.act(action))
+        except Fail as failed:
+            if failed.kind in ("session_lost", "unknown_session"):
+                self._lost(step, state, action, failed, start)
+                raise
+            step.observation = f"REJECTED: {failed}"
+            step.exec_result = ExecResult(ok=False, message=step.observation)
+            step.outcome, step.verdict = "REJECTED", "fail"
+            state.failures, state.hard = state.failures + 1, True
+            state.add(step)
+            return None
+
     def _act(self, p: Prepared, step: AgentStep, state: _RunState) -> AgentResult | None:
         session, last = state.session, p.calls[-1]
         step.keyword = last.keyword
@@ -499,11 +516,9 @@ class NaturalLanguageAgent:
             state.add(step)
             return self._result("failed", state, _BLIND_ADVICE)
         start = time.time()
-        try:
-            step.ran = ran = asyncio.run(session.act(p.action))
-        except Fail as lost:
-            self._lost(step, state, p.action, lost, start)
-            raise
+        step.ran = ran = self._ran(p.action, step, state, start)
+        if ran is None:
+            return None
         message = ran.error.message if ran.error is not None else None
         step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in last.params.values()]
         step.exec_result = ExecResult(ran.ok, ran.strategy, message, time.time() - start)
@@ -613,11 +628,10 @@ class NaturalLanguageAgent:
         turns = {id(t.ran): t for t in state.turns if t.ran is not None}
         steps = [(ran.ok, turns[id(ran)]) for ran in state.session.steps]
         numbers = [n for n, (ok, _) in enumerate(steps, 1) if ok]
-        prompt = curation_prompt(f"INSTRUCTION (goal that was achieved): {instruction}", (
+        kept = curate(self.llm, f"INSTRUCTION (goal that was achieved): {instruction}", (
             (ok, self._describe(turn) + (f"  | {turn.thought[:160]}" if ok else f" -> {turn.observation}"))
             for ok, turn in steps
-        ))
-        kept = curate_steps(self.llm, prompt, len(numbers))
+        ), self.decider)
         if kept is None:
             return ""
         state.session.recorder.keep({numbers[i] for i in kept})

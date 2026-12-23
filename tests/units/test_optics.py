@@ -85,7 +85,8 @@ def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):
-    optics.add_api(_load_api_yaml_pointed_at(mock_api_server))
+    # Under "apis", which discovery also accepts, so the facade reads the same spellings as the runner.
+    optics.add_api({"apis": _load_api_yaml_pointed_at(mock_api_server)["api"]})
     optics.invoke_api("mock.token")
     optics.add_element("access_token", optics.get_element_value("access_token")[0])
     optics.add_element("userId", optics.get_element_value("userId")[0])
@@ -123,8 +124,7 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
 
 
 def test_a_presence_check_still_finds_a_close_text(account_screen):
-    account_screen.is_element("Account Not Fund", "visible", "0")
-    assert account_screen.assert_presence("Account Found", "0") is True
+    assert account_screen.assert_presence("Account Not Fund", "0") is True
 
 
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):
@@ -133,3 +133,17 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+@pytest.mark.parametrize("config, message", [
+    pytest.param("elements_sources: []\nelements_sources: []\n",
+                 "the config string: 'elements_sources' is written on line 1 and again on line 2", id="YAML"),
+    pytest.param('{"driver_sources": [{"appium": {"enabled": true}}], "elements_sources": [], "driver_sources": []}',
+                 "the config string: 'driver_sources' is written twice in one object", id="JSON"),
+])
+def test_setup_refuses_a_config_string_that_writes_a_key_twice(config, message):
+    optics = Optics()
+    with pytest.raises(OpticsError) as caught:
+        optics.setup(config=config)
+    assert caught.value.code == Code.E0501
+    assert message in caught.value.message

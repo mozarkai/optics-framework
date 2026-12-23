@@ -2,6 +2,7 @@
 import pytest
 
 from optics_framework.engines.elementsources import appium_page_source
+from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 from tests.units.fake_appium import AppiumServer, appium_driver
 from tests.units.fakes import FakeTime
@@ -22,8 +23,8 @@ PAGE = "".join([
 def source(monkeypatch):
     monkeypatch.setattr(appium_page_source, "time", FakeTime())
 
-    def on_screen(strict=False, page=PAGE, capabilities=ANDROID):
-        driver = appium_driver(monkeypatch, AppiumServer(page=page), capabilities, strict_element_match=strict)
+    def on_screen(strict=False, page=PAGE, capabilities=ANDROID, **config):
+        driver = appium_driver(monkeypatch, AppiumServer(page=page), capabilities, strict_element_match=strict, **config)
         driver.start_session()
         return AppiumPageSource(driver=driver)
     return on_screen
@@ -64,3 +65,28 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     )
     src = source(strict=True, page=mixed_page)
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
+
+
+NEAR_LABEL_PAGE = (
+    '<hierarchy rotation="0">'
+    '<android.view.View class="android.view.View" text="" content-desc="Payment successfull" bounds="[0,0][400,50]"/>'
+    '<android.widget.Button class="android.widget.Button" text="Back to home page" content-desc="" bounds="[0,100][400,150]"/>'
+    "</hierarchy>"
+)
+NEAR_LABEL_XPATH = '//android.view.View[@content-desc="Payment successful"]'
+TEXT_INSIDE_A_LABEL = "Back to home"
+
+
+@pytest.mark.parametrize("config, xpath_loosens", [
+    ({}, True),
+    ({"strict_xpath_match": True}, False),
+    ({"strict": True}, False),
+])
+def test_strict_xpath_match_stops_only_xpath_loosening(source, config, xpath_loosens):
+    src = source(page=NEAR_LABEL_PAGE, **config)
+    assert src.check_elements([NEAR_LABEL_XPATH]) == [xpath_loosens]
+    if not xpath_loosens:
+        with pytest.raises(ElementNotFound):
+            src.locate(NEAR_LABEL_XPATH)
+    text_stays_loose = not config.get("strict")
+    assert src.check_elements([TEXT_INSIDE_A_LABEL]) == [text_stays_loose]

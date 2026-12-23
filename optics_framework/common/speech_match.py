@@ -106,7 +106,7 @@ def words(text: str) -> list[str]:
     # "500 Rs" before "Rs 500", so that the Rs after one amount does not go to the next amount.
     text = re.sub(r"(\d)\s*rs\b(?!\.\d)\.?", r"\1 rupee ", text)
     text = re.sub(r"((?<![^\W_])rs\.?|[$€£₹])\s*(\d[\d,.]*)", lambda found: f" {found[2]} {_CURRENCY[found[1].rstrip('.')]}", text)
-    text = re.sub(r"(?<=\d)[,](?=\d)", "", text)
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
     text = re.sub(r"(?<![^\W\d_])(?<!['\u2019.])([ap])\.\s?m(?:\.(?!\w)|(?![\w.]))", r" \1m ", text)
     text = re.sub(r"(?<=\d)([ap])m\b", r" \1m", text)
     return _decimals(_digits(_tokens(text)))

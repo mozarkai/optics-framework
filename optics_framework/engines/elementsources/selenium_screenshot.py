@@ -14,5 +14,4 @@ class SeleniumScreenshot(EncodedScreenshotSource):
 
     def capture_screenshot_bytes(self) -> bytes:
         """Return native PNG bytes via Selenium's base64 endpoint, retrying truncated responses from remote Grid nodes."""
-        webdriver = self._require_driver().require_webdriver()
-        return capture_base64_screenshot_bytes(webdriver.get_screenshot_as_base64, "Selenium")
+        return capture_base64_screenshot_bytes(self._require_driver().screenshot_base64, "Selenium")

@@ -16,7 +16,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 
 from optics_framework.common import expression
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import mask_secret_values, mask_secrets
+from optics_framework.common.logging_config import mask_secret_values, mask_secrets, masked_excerpt
 
 BODY_LIMIT = 1_000_000
 # The method a wait names to claim a server-sent event instead of a fetch or XHR response.
@@ -253,6 +253,10 @@ class NetworkCapture:
             self._sequence += 1
             return RequestStart(scope, self._sequence)
 
+    def request_started_before_action(self, scope: Hashable) -> RequestStart:
+        """The start of a request made before the latest action, which a timeout reports but no wait claims."""
+        return RequestStart(scope, 0)
+
     async def request_finished(
         self,
         start: RequestStart,
@@ -302,7 +306,7 @@ class NetworkCapture:
             result["reason"] = reason
         self._responses.keep(_CapturedResponse(start, result, size))
 
-    async def event_received(
+    def event_received(
         self, scope: Hashable, url: str, event: str, data: str, event_id: str
     ) -> None:
         """Queue one server-sent event for a wait with method EVENT; it counts from when it arrives, not when its stream opened."""
@@ -393,9 +397,10 @@ class NetworkCapture:
         timeout_s: float,
     ) -> OpticsError:
         events = method == EVENT
-        wanted = "event" if events else " ".join(
-            filter(None, (method, str(status) if status else None, "response"))
-        )
+        if events:
+            wanted = "event"
+        else:
+            wanted = " ".join(filter(None, (method, str(status) if status else None, "response")))
         same_page = [r for r in (self._events if events else self._responses).entries if r.start.scope == scope]
         seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
         with self._sequence_lock:
@@ -480,13 +485,10 @@ def check_response_body(
 ) -> None:
     value = _response_value(response, path, parsed)
     if condition and not _condition_matches(condition, value):
-        shown = mask_secrets(
-            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False)
+        shown = masked_excerpt(
+            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False), _SHOWN_CHARS
         )
         message = mask_secrets(
             f"The response failed '{condition}' at JSONPath '{path}': the value is "
         )
-        raise OpticsError(
-            Code.E0401,
-            message=f"{message}{shown[:_SHOWN_CHARS]}{'…' if len(shown) > _SHOWN_CHARS else ''}",
-        )
+        raise OpticsError(Code.E0401, message=f"{message}{shown}")

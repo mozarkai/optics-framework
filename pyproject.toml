@@ -31,9 +31,8 @@ typing_extensions = ">=4.13.0"
 pandas = ">=2.2.3,<4.0.0"
 pyyaml = "^6.0.2"
 lxml = ">=5.3.1,<7.0.0"
-fuzzywuzzy = "^0.18.0"
+rapidfuzz = "^3.14.5"
 opencv-python-headless = ">=4.11.0.86,<6.0.0.0"
-python-levenshtein = "^0.27.1"
 prompt-toolkit = "^3.0.50"
 rich = ">=13.9.4,<16.0.0"
 python-json-logger = ">=3.3,<5.0"
@@ -49,6 +48,11 @@ pydantic = "^2.11.2"
 scikit-image = ">=0.25.2,<0.27.0"
 uvicorn = ">=0.35,<0.43"
 jsonpath-ng = "^1.7.0"
+jsonschema = ">=4.20.0,<5.0.0"
+# Imported directly to check a schema's $refs without downloading, and to keep the bounded check's class: all come with jsonschema.
+attrs = ">=22.2.0"
+jsonschema-specifications = ">=2023.3.6"
+referencing = ">=0.28.4"
 beautifulsoup4 = "^4.12"
 packaging = ">=24"
 appium-python-client = { version = ">=6.1.2,<7.0", optional = true }
@@ -63,6 +67,9 @@ pytesseract = { version = ">=0.3.10,<0.4.0", optional = true }
 rapidocr = { version = ">=3.4,<4.0", optional = true }
 onnxruntime = { version = ">=1.20,<2.0", optional = true }
 pyobjc-framework-vision = { version = ">=10.0,<14.0", optional = true, markers = "sys_platform == 'darwin'" }
+"winrt-Windows.Media.Ocr" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Graphics.Imaging" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Globalization" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
 pillow = { version = ">=12.3,<14.0", optional = true }
 google-cloud-vision = { version = ">=3.4,<4.0", optional = true }
 google-auth = { version = ">=2.15,<3.0", optional = true }
@@ -92,6 +99,7 @@ easyocr = ["easyocr"]
 pytesseract = ["pytesseract", "pillow"]
 rapidocr = ["rapidocr", "onnxruntime"]
 apple-vision = ["pyobjc-framework-vision"]
+windows-ocr = ["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"]
 google-vision = ["google-cloud-vision", "google-auth"]
 gemini = ["google-genai"]
 openai = ["openai"]
@@ -107,6 +115,7 @@ web = ["selenium", "playwright", "websockets"]
 vision = [
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 llm = ["google-genai", "openai", "anthropic"]
 audio = ["faster-whisper", "sounddevice", "kokoro-onnx"]
@@ -114,6 +123,7 @@ all = [
 	"appium-python-client", "selenium", "playwright", "websockets", "airhand", "tnz", "ebcdic",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth", "google-genai", "openai", "anthropic",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 
 [tool.poetry.group.dev.dependencies]

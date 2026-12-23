@@ -63,8 +63,22 @@ def _tn3270():
     (_selenium("chrome"), True), (_selenium("firefox"), False),
     (_playwright("chromium"), True), (_playwright("firefox"), True), (_playwright("webkit"), True),
     (_appium("Android"), True), (_appium("iOS"), False), (_appium("Mac", **{"appium:app": "com.apple.TextEdit"}), False),
-    (_chrome(), False), (_tn3270(), False),
+    (_chrome(), True), (_tn3270(), False),
 ], ids=["selenium chrome", "selenium firefox", "playwright chromium", "playwright firefox", "playwright webkit",
         "appium android", "appium ios", "appium mac", "chrome bridge", "tn3270"])
 def test_mcp_offers_set_network_only_where_the_driver_can_cut_the_network(monkeypatch, build, offered):
     assert runs_on(ActionKeyword.set_network, build(monkeypatch).supports) is offered
+
+
+@pytest.mark.parametrize(("build", "mocking", "passkey"), [
+    (_selenium("chrome"), False, False),
+    (_playwright("chromium"), True, False),
+    (_appium("Android"), False, False),
+    (_chrome(), True, True),
+    (_tn3270(), False, False),
+], ids=["selenium chrome", "playwright chromium", "appium android", "chrome bridge", "tn3270"])
+def test_mcp_offers_mock_response_and_virtual_authenticator_only_where_supported(monkeypatch, build, mocking, passkey):
+    driver = build(monkeypatch)
+    assert runs_on(ActionKeyword.mock_response, driver.supports) is mocking
+    assert runs_on(ActionKeyword.clear_mocks, driver.supports) is mocking
+    assert runs_on(ActionKeyword.use_virtual_authenticator, driver.supports) is passkey

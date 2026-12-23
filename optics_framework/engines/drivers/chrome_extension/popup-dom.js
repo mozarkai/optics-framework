@@ -3,47 +3,24 @@
 // Keep the DOM structure for XPath, but mark what actually rendered before the snapshot leaves the browser.
 // Using a separate document keeps the snapshot inert, including any custom elements on the page.
 
-function opticsTopLayer() {
-  return CSS.supports('selector(:popover-open)') ? ':modal, :popover-open' : ':modal';
+// Clipped as visible-rects.js clips, which the extension and READ_POPUP_DOM load beside this file.
+function opticsPopupShows(node, rect, position, page) {
+  const part = opticsClipByAncestors(node, position, [rect.top, rect.left, rect.bottom, rect.right], page);
+  return !!part && opticsShows(part);
 }
 
-// The top layer escapes ancestor overflow, and fixed content uses its containing block.
-function opticsPopupClipParent(element, styles) {
-  if (element.matches(opticsTopLayer())) return null;
-  return styles.get(element).position === 'fixed' ? element.offsetParent : element.parentElement;
-}
-
-function opticsPopupShows(rect, parent, styles) {
-  let { left, right, top, bottom } = rect;
-  for (; parent && left < right && top < bottom; parent = opticsPopupClipParent(parent, styles)) {
-    const { display, overflowX, overflowY } = styles.get(parent);
-    if (display !== 'contents' && display !== 'inline' && (overflowX !== 'visible' || overflowY !== 'visible')) {
-      const clip = parent.getBoundingClientRect();
-      if (overflowX !== 'visible') {
-        left = Math.max(left, clip.left);
-        right = Math.min(right, clip.right);
-      }
-      if (overflowY !== 'visible') {
-        top = Math.max(top, clip.top);
-        bottom = Math.min(bottom, clip.bottom);
-      }
-    }
-  }
-  return left < right && top < bottom;
-}
-
-function opticsPopupMarkRendered(elements, styles, observed, marker) {
+function opticsPopupMarkRendered(elements, styles, observed, marker, page) {
   const transparent = new Set();
   const root = document.documentElement;
   if (styles.get(root).opacity === '0') transparent.add(root);
   const rendered = new Set();
   for (const element of elements) {
     const style = styles.get(element);
-    if (style.opacity === '0' || (!element.matches(opticsTopLayer()) && transparent.has(element.parentElement))) {
+    if (style.opacity === '0' || (opticsAround(element, page) && transparent.has(element.parentElement))) {
       transparent.add(element);
     }
     const visible = !transparent.has(element) && style.visibility === 'visible'
-      && opticsPopupShows(element.getBoundingClientRect(), opticsPopupClipParent(element, styles), styles);
+      && opticsPopupShows(element, element.getBoundingClientRect(), style.position, page);
     observed.get(element).setAttribute(marker, visible ? '1' : '0');
     if (visible) rendered.add(element);
   }
@@ -58,7 +35,7 @@ function opticsPopupTextBlock(element, styles) {
   return null;
 }
 
-function opticsPopupReadText(body, snapshotBody, snapshot, styles, transparent, rendered) {
+function opticsPopupReadText(body, snapshotBody, snapshot, styles, transparent, rendered, page) {
   // Range measures text even when its parent has no box, and lets both rule types use the same rendered text.
   const range = document.createRange();
   const nodes = NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT;
@@ -77,7 +54,7 @@ function opticsPopupReadText(body, snapshotBody, snapshot, styles, transparent, 
     const parent = node.parentElement;
     range.selectNodeContents(node);
     const visible = !transparent.has(parent) && styles.get(parent).visibility === 'visible'
-      && Array.from(range.getClientRects()).some((rect) => opticsPopupShows(rect, parent, styles));
+      && Array.from(range.getClientRects()).some((rect) => opticsPopupShows(node, rect, 'static', page));
     if (!visible) {
       copy.data = '';
       continue;
@@ -130,8 +107,9 @@ function opticsReadPopupDom(marker) {
   const copies = [snapshotBody, ...snapshotBody.querySelectorAll('*')];
   const observed = new Map(elements.map((element, index) => [element, copies[index]]));
   const styles = new Map([root, ...elements].map((element) => [element, getComputedStyle(element)]));
-  const { rendered, transparent } = opticsPopupMarkRendered(elements, styles, observed, marker);
-  const text = opticsPopupReadText(body, snapshotBody, snapshot, styles, transparent, rendered);
+  const page = opticsPage();
+  const { rendered, transparent } = opticsPopupMarkRendered(elements, styles, observed, marker, page);
+  const text = opticsPopupReadText(body, snapshotBody, snapshot, styles, transparent, rendered, page);
   for (const template of snapshot.querySelectorAll('template')) template.content.replaceChildren();
   const dialog = opticsPopupFindDialog(elements, rendered, transparent, observed, marker);
   return [snapshot.outerHTML, text, dialog ? opticsPopupTextOf(observed, dialog) : null, opticsPopupTitle(dialog, observed)];

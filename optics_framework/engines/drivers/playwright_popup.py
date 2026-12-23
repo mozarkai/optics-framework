@@ -6,11 +6,12 @@ from lxml import etree, html  # type: ignore[import-untyped]
 
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.popup_screen import BlankScreen
+from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
 
 _VISIBLE = "data-optics-popup-visible"
 _POPUP_DOM_JS = (Path(__file__).resolve().with_name("chrome_extension") / "popup-dom.js").read_text(encoding="utf-8")
-READ_POPUP_DOM = f"marker => {{\n{_POPUP_DOM_JS}\nreturn opticsReadPopupDom(marker);\n}}"
+READ_POPUP_DOM = f"marker => {{\n{_POPUP_DOM_JS}\n{VISIBILITY_RULE_JS}\nreturn opticsReadPopupDom(marker);\n}}"
 
 
 def _visible(node) -> bool:

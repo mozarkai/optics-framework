@@ -76,7 +76,12 @@ def test_a_remote_client_finds_and_plays_an_uploaded_recording_and_reads_the_las
         uploaded = client.post(f"/v1/sessions/{session_id}/recordings", json={"name": "chime.wav", "audio_base64": _wav(chime())})
         _step(client, session_id, "Press By Percentage", percent_x="50", percent_y="50")
         found = _step(client, session_id, "Assert Sound", sound="chime.wav", threshold="0.6", timeout="5")
-        whole = _until(lambda: client.get(f"/v1/sessions/{session_id}/audio?last=3").headers["x-audio-cut"] == "false")
+        def whole_window() -> bool:
+            # The board's link comes up after the recorder starts, so the first full window can open on that gap.
+            headers = client.get(f"/v1/sessions/{session_id}/audio?last=3").headers
+            return (headers.get("x-audio-cut"), headers.get("x-audio-gaps")) == ("false", "")
+
+        whole = _until(whole_window)
         recent = client.get(f"/v1/sessions/{session_id}/audio?last=3")
         before = len(fake.tx_audio)
         spoken = _step(client, session_id, "Speak", speech="chime.wav")

@@ -1,8 +1,8 @@
 import json
 import os
 import re
-from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from collections.abc import Collection, Iterator, Mapping
+from typing import Annotated, Any, Dict, List, Literal, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -14,9 +14,10 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, parse_json, promote_appium_options, server_address
 
-_ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
+# A reference's start: ``$$``, ``${NAME}``, ``${NAME:-`` (its default runs to the next ``}``) or ``$NAME``.
+_ENV_HEAD = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?:(\})|:-)|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -40,39 +41,95 @@ DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
 
+class EnvReference(NamedTuple):
+    written: str
+    start: int
+    end: int
+    name: str | None  # None for ``$$``, a literal ``$``
+    default: str | None
+
+
+class EnvReferences:
+    """The environment references in one text. A ``${NAME:-`` is one only when a ``}`` comes after it, before any
+    character that ``stops`` (a regex character class body) names; each search for that ``}`` starts where the last
+    one ended, so a text with thousands of ``${NAME:-`` and no ``}`` is still read once, where a regex reads the rest
+    of the text again at each one."""
+
+    def __init__(self, text: str, stops: str = "") -> None:
+        self.text = text
+        self._close = re.compile(f"[}}{stops}]")
+        self._searched = (0, -1)
+
+    def __iter__(self) -> Iterator[EnvReference]:
+        pos = 0
+        while (start := self.text.find("$", pos)) >= 0:
+            if reference := self.at(start):
+                yield reference
+                pos = reference.end
+            else:
+                pos = start + 1
+
+    def at(self, start: int) -> EnvReference | None:
+        """The reference that starts at ``start``, if one does."""
+        head = _ENV_HEAD.match(self.text, start)
+        if not head:
+            return None
+        braced, closed, bare = head.groups()
+        end, default = head.end(), None
+        if braced and not closed:
+            close = self._close_from(end)
+            if close is None:
+                return None
+            end, default = close + 1, self.text[end:close]
+        return EnvReference(self.text[start:end], start, end, braced or bare, default)
+
+    def _close_from(self, pos: int) -> int | None:
+        since, found = self._searched
+        if not since <= pos <= found:
+            close = self._close.search(self.text, pos)
+            found = close.start() if close else len(self.text)
+            self._searched = (pos, found)
+        return found if self.text.startswith("}", found) else None
+
+
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+    parts: list[str] = []
+    pos = 0
+    for reference in EnvReferences(value):
+        parts += (value[pos:reference.start], _env_value(reference))
+        pos = reference.end
+    return "".join(parts) + value[pos:]
 
 
 def env_names(value: str) -> list[str]:
     """The NAMEs of the environment references in ``value``."""
-    return [braced or bare for braced, _default, bare in _ENV_REFERENCE.findall(value) if braced or bare]
+    return [reference.name for reference in EnvReferences(value) if reference.name]
 
 
 class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str) -> Any:
+def load_project_yaml(path: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
     """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path)
+        return parse_yaml(stream, path, keep_text)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
-    loader = yaml.SafeLoader(source)
+def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``, refusing a repeated key; ``name`` labels errors, and what sits at a key path of ``keep_text`` keeps the text written (``_text_kept``)."""
+    loader = _ProjectLoader(source, name)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(node)
+        return None if node is None else loader.construct_document(_text_kept(loader, node, set(keep_text), {}))
     finally:
         loader.dispose()
 
 
 def compose_yaml(source: Any, name: str) -> yaml.Node | None:
-    """The node tree of YAML text, each node marked with where it starts and ends, under the alias limit of ``parse_yaml``."""
-    loader = yaml.SafeLoader(source)
+    """The node tree of YAML text, each node marked with where it starts and ends, under the checks of ``parse_yaml``."""
+    loader = _ProjectLoader(source, name)
     try:
         return _checked_node(loader, name)
     finally:
@@ -222,7 +279,7 @@ class _Resolver:
 def _base_map(reference: Any) -> dict:
     """The JSON object a ``$from`` value names; the keys beside ``$from`` override it."""
     try:
-        base = json.loads(expand_env(reference))
+        base = parse_json(expand_env(reference), f"$from: {_named(reference)}", show_key=False)
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
@@ -231,8 +288,9 @@ def _base_map(reference: Any) -> dict:
 
 
 def _named(reference: Any) -> str:
-    """A ``$from`` value as an error shows it: the reference as written, and never a value written in its place."""
-    return reference if isinstance(reference, str) and env_names(reference) else "a value"
+    """A ``$from`` value as an error shows it: the names of the variables it refers to, never text written in it."""
+    names = env_names(reference) if isinstance(reference, str) else []
+    return ", ".join(f"${name}" for name in dict.fromkeys(names)) or "a value"
 
 
 def _checked(value: Any) -> Any:
@@ -250,16 +308,15 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
-    if reference.group(0) == "$$":
+def _env_value(reference: EnvReference) -> str:
+    name = reference.name
+    if name is None:
         return "$"
-    braced, default, bare = reference.groups()
-    name = braced or bare
-    value = os.environ.get(name) or default
+    value = os.environ.get(name) or reference.default
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"The config uses {reference.written}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value
@@ -301,6 +358,28 @@ class NLAgentConfig(BaseModel):
 Sources = List[Dict[str, DependencyConfig]]
 
 
+class DecisionFeatureConfig(BaseModel):
+    """The model one feature asks for its decisions: an enabled ``llm_models`` engine, and a model other than its own."""
+    engine: str
+    model: str = ""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DecisionModelsConfig(BaseModel):
+    """Decision models, chosen per feature; a feature with no entry decides as it does without one."""
+    timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    max_decisions: int = Field(default=50, ge=1)
+    max_context_chars: int = Field(default=20000, ge=1)
+    features: Dict[str, DecisionFeatureConfig] = Field(default_factory=dict)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _enabled_engine(sources: Sources, engine: str) -> bool:
+    return any(name == engine and details.enabled for source in sources for name, details in source.items())
+
+
 def _quoted_text(value: Any) -> str:
     if not isinstance(value, str):
         # YAML reads 0123 as 83 and 12:30 as 750, so a value that is not text may not be what the file shows.
@@ -311,6 +390,8 @@ def _quoted_text(value: Any) -> str:
 LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
 # A pool device leased from an entry is the entry's identifier with this and its number: galaxy-1, galaxy-2.
 LEASED_SEPARATOR = "-"
+# The drivers whose session a provider's WebDriver hub can grant; each provider names those it serves.
+WEBDRIVER_DRIVERS = ("appium", "selenium")
 
 
 def _validate_http_url(url: str, label: str) -> str:
@@ -378,15 +459,16 @@ class DeviceEntry(BaseModel):
         if self.lease is not None:
             enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
             driver = self.leased_driver()
-            if enabled != ["appium"] or driver is None or driver.url is None:
-                raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
-            _validate_http_url(driver.url, "appium.url")
+            if len(enabled) != 1 or driver is None or driver.url is None:
+                raise ValueError(
+                    f"leases its devices, so it needs one enabled {' or '.join(WEBDRIVER_DRIVERS)} driver with the provider's hub URL")
+            _validate_http_url(driver.url, f"{enabled[0]}.url")
         return self
 
-    def leased_driver(self) -> Optional[DependencyConfig]:
-        """The driver a leased device connects with: the provider grants a session on its WebDriver hub."""
+    def leased_driver(self, drivers: tuple[str, ...] = WEBDRIVER_DRIVERS) -> Optional[DependencyConfig]:
+        """The driver a leased device connects with, one of ``drivers``: the provider grants a session on its WebDriver hub."""
         return next((details for source in self.driver_sources for name, details in source.items()
-                     if name == "appium" and details.enabled and details.url), None)
+                     if name in drivers and details.enabled and details.url), None)
 
 
 def _comparable(identifier: str) -> str:
@@ -462,10 +544,12 @@ class Config(BaseModel):
     event_attributes_json: Optional[str] = None
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    strict_xpath_match: bool = False  # exact XPath only; text and OCR keep their loose matching
     case_isolation: bool = Field(default=False, strict=True)
     ocr_while_waiting: bool = True
     fallbacks_while_waiting: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
+    decision_models: DecisionModelsConfig = Field(default_factory=DecisionModelsConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)
     devices: Dict[str, DeviceEntry] = Field(default_factory=dict)
@@ -523,6 +607,21 @@ class Config(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _decision_engines_are_enabled(self) -> "Config":
+        # A device with its own llm_models decides with those.
+        stacks = {identifier: entry.llm_models if entry.llm_models is not None else self.llm_models
+                  for identifier, entry in self.devices.items()} or {"": self.llm_models}
+        for feature, entry in self.decision_models.features.items():
+            for identifier, sources in stacks.items():
+                if not _enabled_engine(sources, entry.engine):
+                    device = f" of device {identifier}" if identifier else ""
+                    raise ValueError(
+                        f"decision_models.features.{feature}.engine: '{entry.engine}' is not an enabled entry"
+                        f" in the llm_models{device}"
+                    )
+        return self
+
+    @model_validator(mode="after")
     def _each_device_has_its_own_hardware(self) -> "Config":
         for kind, keys in _PHYSICAL_THING.items():
             users = {identifier: found for identifier in self.devices if (found := self._hardware(identifier, kind))}
@@ -565,6 +664,7 @@ class Config(BaseModel):
         if not self.text_detection:
             self.text_detection = [
                 {"apple_vision": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"windows_ocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"rapidocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"easyocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"pytesseract": DependencyConfig(enabled=False, url=None, capabilities={})},
@@ -723,17 +823,107 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     rest = value[len(prefix):]
     parts: list[str] = []
     pos = 0
-    for match in _ENV_REFERENCE.finditer(rest):
-        if match.start() > pos:
+    for reference in EnvReferences(rest):
+        if reference.start > pos:
             parts.append(mask)
-        braced, default, bare = match.groups()
-        if braced and default and default != mask:
-            parts.append(f"${{{braced}:-{mask}}}")
-        elif braced or bare:
-            parts.append(match.group(0))
+        if reference.default and reference.default != mask:
+            parts.append(f"${{{reference.name}:-{mask}}}")
+        elif reference.name:
+            parts.append(reference.written)
         else:
             parts.append(mask)
-        pos = match.end()
+        pos = reference.end
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+class _ProjectLoader(yaml.SafeLoader):
+    """A ``SafeLoader`` that refuses a key written twice in one mapping, naming the file and both lines."""
+
+    def __init__(self, source: Any, name: str) -> None:
+        super().__init__(source)
+        self.project_name = name
+        self._key_marks: dict[int, list[yaml.Mark]] = {}
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        # Where each key is written: an alias key composes to the node it names, whose mark is the anchor's.
+        mark = self.peek_event().start_mark
+        node = super().compose_node(parent, index)
+        if index is None and isinstance(parent, yaml.MappingNode):
+            self._key_marks.setdefault(id(parent), []).append(mark)
+        return node
+
+    def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
+        # Checked as each mapping is composed: once per mapping the file writes, merge sources included, and
+        # before flatten_mapping adds merged keys to a node, so a mapping may still override a key it merges in.
+        node = super().compose_mapping_node(anchor)
+        marks = self._key_marks.pop(id(node), [])
+        first: dict[Any, tuple[yaml.Mark, str]] = {}
+        for (key_node, _), mark in zip(node.value, marks):
+            if key_node.tag == "tag:yaml.org,2002:merge" or not isinstance(key_node, yaml.ScalarNode):
+                continue
+            key = self._scalar_key(key_node)
+            if key in first:
+                raise ProjectYamlError(Code.E0501, message=(
+                    f"{self.project_name}: {_written_twice(*first[key], mark, key_node.value)}; "
+                    "only the last would be read. Rename one, or merge them into one entry."
+                ))
+            first[key] = (mark, key_node.value)
+        return node
+
+    def _scalar_key(self, node: yaml.ScalarNode) -> Any:
+        # flatten_mapping reads a plain "=" (the value tag, which has no constructor) as the text "=".
+        if node.tag == "tag:yaml.org,2002:value":
+            return node.value
+        construct = self.yaml_constructors.get(node.tag)
+        return construct(self, node) if construct else (node.tag, node.value)
+
+
+def _written_twice(first: yaml.Mark, first_text: str, again: yaml.Mark, text: str) -> str:
+    """Where a key is written twice, with each spelling when two spellings make one key (``on`` and ``true``)."""
+    def place(mark: yaml.Mark) -> str:
+        where = f"line {mark.line + 1}"
+        return f"{where}, column {mark.column + 1}" if first.line == again.line else where
+    if first_text == text:
+        return f"'{text}' is written on {place(first)} and again on {place(again)}"
+    return f"'{first_text}' on {place(first)} and '{text}' on {place(again)} are the same key"
+
+
+ANY_KEY = "*"
+_TYPE_GUESS_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
+
+
+def _text_kept(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], copies: dict[int, yaml.Node]) -> yaml.Node:
+    """``node`` with what sits at a key path of ``paths`` (``ANY_KEY`` for any key) keeping the text written where YAML
+    would guess a number, a boolean or a date, an explicit tag such as ``!!int`` included, since a node does not say
+    whether its tag was written; null, ``~`` and an empty value are still no value.
+
+    Merge keys on the way are expanded in place first, as construction would, so what they bring in is reached too.
+    The rest is rebuilt from copies, since an alias elsewhere, such as in a request body, may share a node; ``copies``
+    keeps a node that several paths share one copy."""
+    if () in paths:
+        return _copy_as_text(node, copies)
+    if not paths or not isinstance(node, yaml.MappingNode):
+        return node
+    loader.flatten_mapping(node)
+    pairs = []
+    for key, value in node.value:
+        below = {path[1:] for path in paths if path[0] in (ANY_KEY, key.value)} if isinstance(key, yaml.ScalarNode) else set()
+        pairs.append((key, _text_kept(loader, value, below, copies)))
+    return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+
+
+def _copy_as_text(node: yaml.Node, copies: dict[int, yaml.Node]) -> yaml.Node:
+    """A copy of ``node`` whose scalars YAML would guess a type for are text; ``copies`` keeps a shared node shared."""
+    if id(node) not in copies:
+        if isinstance(node, yaml.ScalarNode):
+            tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
+            copies[id(node)] = yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
+        elif isinstance(node, yaml.SequenceNode):
+            items = [_copy_as_text(item, copies) for item in node.value]
+            copies[id(node)] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
+        else:
+            pairs = [(_copy_as_text(key, copies), _copy_as_text(value, copies)) for key, value in node.value]
+            copies[id(node)] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+    return copies[id(node)]

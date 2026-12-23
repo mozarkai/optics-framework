@@ -1,5 +1,6 @@
 import asyncio
 import xml.etree.ElementTree as ET  # nosec B405
+from contextlib import nullcontext
 
 import pytest
 
@@ -7,8 +8,10 @@ from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
 
 CONFIG = """\
@@ -23,7 +26,7 @@ file_log: true
 log_level: DEBUG
 """
 ELEMENTS = {"price_label": "#price", "title_label": "#title"}
-SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "(//row)[1]": "first", "(//row)[2]": "second"}
+SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "#login": "corp\\bob", "#apos": "o'brien-key9", "(//row)[1]": "first", "(//row)[2]": "second"}
 
 
 class Device:
@@ -122,6 +125,25 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     assert device.calls[-1] == ("press_element", "second")
 
 
+@pytest.mark.parametrize(("users", "where", "entered"), [
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "", [("alice", "pin-4821"), ("bob", "pin-7395")]),
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "name == 'bob';", [("bob", "pin-7395")]),
+    ("name,pin\n\"a, b\",pin-4821\nx|y,pin-7395\nAsha ह,pin-6150\n", "",
+     [("a, b", "pin-4821"), ("x|y", "pin-7395"), ("Asha ह", "pin-6150")]),
+], ids=["several rows", "one row", "a value holding |"])
+def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, users, where, entered):
+    (tmp_path / "users.csv").write_text(users, encoding="utf-8")
+    results = run({"Body": [("Enter Text", "${name}", "${pin}")],
+                   "M": [("Read Data", "${names}", "users.csv", f"{where}select=name"),
+                         ("Read Data", "${pin_codes}", "users.csv", f"{where}select=pin"),
+                         ("Run Loop", "Body", "${name}", "${names}", "${pin}", "${pin_codes}")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [c[1:] for c in device.calls if c[0] == "enter_text"] == entered
+    assert not any(pin in _logs(tmp_path) for _, pin in entered)
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),
@@ -154,13 +176,23 @@ def test_a_stored_number_inside_a_condition_keeps_the_evaluators_size_limit(run,
     assert ("press_element", "#pay") not in device.calls
 
 
-def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
-    run({"M": [("Get Text", "#user", "store_as=user_api_key"),
-               ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
+# The failed step's error repeats the value, and a logged event prints that error as Python does: a backslash doubles,
+# and since the error also holds a double quote, an apostrophe is escaped.
+@pytest.mark.parametrize("element, forms", [
+    ("#user", ["bob@example.com"]),
+    ("#login", ["corp\\bob", "corp\\\\bob"]),
+    ("#apos", ["o'brien-key9", "o\\'brien-key9"]),
+], ids=["plain", "escaped in a logged event", "apostrophe escaped in a logged event"])
+def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path, element, forms):
+    value = SCREEN[element]
+    run({"M": [("Get Text", element, "store_as=user_api_key"),
+               ("Press Element", '//field[@text="${user_api_key}"]'),
+               ("Evaluate", "${size}", 'int("${user_api_key}")')]}, {"TC": ["M"]})
 
-    assert ("press_element", '//field[@text="bob@example.com"]') in device.calls
-    assert "bob@example.com" not in _logs(tmp_path)
-    assert "Text of element: ****" in _logs(tmp_path)
+    assert ("press_element", f'//field[@text="{value}"]') in device.calls
+    logs = _logs(tmp_path)
+    assert [form for form in forms if form in logs] == []
+    assert "Text of element: ****" in logs
 
 
 @pytest.mark.parametrize("source", ["users.csv", "ENV:USERS_JSON"])
@@ -175,8 +207,8 @@ def test_a_secret_read_data_reads_is_masked_in_every_log_line(run, tmp_path, mon
     assert "Other9Secret!" not in logs
 
 
-@pytest.mark.parametrize("name", ["password1", "OTPCode"])
-def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
+@pytest.mark.parametrize("name", ["password1", "OTPCode", "passwords", "api_keys", "refreshTokens"])
+def test_a_secret_name_with_digits_an_acronym_or_a_plural_is_masked(run, tmp_path, name):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
     assert "bob@example.com" not in _logs(tmp_path)
@@ -202,6 +234,83 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
+def test_a_dry_run_counts_a_name_evaluate_defines_by_a_named_param(run):
+    results = run({"M": [("Evaluate", "param1=${total}", "param2=1 + 1"), ("Press Element", "//row[@n='${total}']")]},
+                  {"TC": ["M"]}, dry=True)
+
+    assert results["TC"].status == "PASS"
+
+
+@pytest.mark.parametrize("steps, stored", [
+    ([("Sleep", "0", "store_as=waited")], "waited"),
+    ([("Execute Module", "Wait")], "waited"),
+    ([("Validate Element", "Backpack", "store_as=seen")], "seen"),
+    ([("Press Element", "${title_label}", "store_as=${pressed}")], "pressed"),
+    ([("Get Text", "${price_label}", "store_as=price")], None),
+    ([("Evaluate", "${total}", "1 + 1", "store_as=sum")], None),
+    ([("Sleep", "0"), ("Press Element", "${title_label}")], None),
+], ids=["sleep", "sleep inside a module", "validate element", "press element", "get text", "evaluate", "no store_as"])
+def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_does(run, steps, stored):
+    modules = {"Wait": [("Sleep", "0", "store_as=waited")], "M": steps}
+    dry = run(modules, {"TC": ["M"]}, dry=True)
+    real = run(modules, {"TC": ["M"]})
+
+    expected = "FAIL" if stored else "PASS"
+    assert (dry["TC"].status, real["TC"].status) == (expected, expected)
+    if stored:
+        assert f"Cannot store '{stored}': the keyword returned no value." in _reasons(dry, "TC")[0]
+        # The same reason, a nested step's path included ("Wait › Sleep: ...").
+        assert _reasons(dry, "TC")[0] == _reasons(real, "TC")[0]
+
+
+SHOP = ELEMENTS | {"price": "10", "qty": "3", "stock": "5", "buyer_name": "Asha", "greeting_source": "ENV:OPTICS_DRY_RUN_GREETING"}
+SHOP_MODULES = {"In Stock": [("Evaluate", "${ok}", "1")], "Set X": [("Evaluate", "${x}", "5")], "Is Ready": [("Evaluate", "${r}", "1")]}
+FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
+
+
+@pytest.mark.parametrize("steps, statuses, undefined", [
+    ([("Evaluate", "${total}", "${price} * ${qyt}")], FAILS_BOTH, "qyt"),
+    ([("Evaluate", "${total}", "param2=${price} * ${qyt}")], FAILS_BOTH, "qyt"),
+    ([("Evaluate", "${total}", "${total} + 1")], FAILS_BOTH, "total"),
+    ([("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Read Data", "${buyer}", "source=buyers.csv", "query=name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Read Data", "${buyer}", "file_path=buyers.csv", "query=name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Condition", "${stok} > 0", "In Stock")], FAILS_BOTH, "stok"),
+    ([("Evaluate", "${total}", "${price} * ${qty}"), ("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_name}"),
+      ("Condition", "${stock} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Evaluate", "${total}", "${price}")], PASSES_BOTH, None),
+    ([("Evaluate", "${t}", "2"), ("Evaluate", "${u}", "${t} * 2")], PASSES_BOTH, None),
+    ([("Evaluate", "param1=${n}", "param2=5"), ("Evaluate", "${m}", "${n} + 1")], PASSES_BOTH, None),
+    ([("Read Data", "input_element=${row}", "file_path=buyers.csv", "query=name == ${buyer_name}"),
+      ("Evaluate", "${same}", "'${row}' == '${row}'")], PASSES_BOTH, None),
+    ([("Condition", "True", "Set X"), ("Evaluate", "${y}", "${x} + 1")], PASSES_BOTH, None),
+    ([("Condition", "${stock} > 0", "In Stock", "${stok} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Condition", "!${stok} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Condition", "Is Ready", "In Stock")], PASSES_BOTH, None),
+    ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
+    ([("Read Data", "${greeting}", "${greeting_source}", "name == ${nope}")], PASSES_BOTH, None),
+    # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
+    ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
+], ids=["evaluate", "named expression", "its own name", "read data query", "named source", "source by its old name", "first condition", "correct names", "whole param",
+        "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
+        "only a condition branch defines it", "a later condition a run skips", "negated condition",
+        "module condition", "env source keeps its value", "a source only the run reads", "escaped name"])
+def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, tmp_path, monkeypatch, steps, statuses, undefined):
+    (tmp_path / "buyers.csv").write_text("name,age\nAsha,30\n", encoding="utf-8")
+    monkeypatch.setenv("OPTICS_DRY_RUN_GREETING", "hello")
+    modules = SHOP_MODULES | {"M": steps}
+
+    dry = run(modules, {"TC": ["M"]}, elements=SHOP, dry=True)
+    real = run(modules, {"TC": ["M"]}, elements=SHOP)
+
+    assert dry["TC"].status == statuses[0]
+    assert statuses[1] is None or real["TC"].status == statuses[1]
+    if undefined is not None:
+        # The dry run fails with the run's own code and message.
+        assert f"Variable '{undefined}' not found" in _reasons(dry, "TC")[0]
+        assert _reasons(dry, "TC")[0] == _reasons(real, "TC")[0]
+
+
 READ = [("Get Text", "${price_label}", "store_as=price")]
 
 
@@ -214,7 +323,10 @@ READ = [("Get Text", "${price_label}", "store_as=price")]
     ({"Self": [("Run Loop", "Self", "1")], "M": [("Execute Module", "Self")]}, "FAIL", "'Self' runs itself"),
     ({"Read": [("Get Txt", "#price")], "M": [("Execute Module", "Read")]}, "FAIL", "Get Txt"),
     ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
-], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module"])
+    ({"M": [("Execute Module", "${target}")]}, "FAIL", "${target} is not defined"),
+    ({"M": [("Execute Module", "${target}", "store_as=target")]}, "FAIL", "${target} is not defined"),
+], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module",
+        "name no step defines", "name only the step itself stores"])
 def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
     results = run(modules, {"TC": ["M"]}, dry=True)
 
@@ -223,14 +335,94 @@ def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device
     assert device.calls == []
 
 
+CHOOSE = {"Choose": [("Evaluate", "${target}", "'Read'")]}
+BRANCH = [("Condition", "True", "Choose"), ("Execute Module", "${target}")]
+
+
 @pytest.mark.parametrize("target, modules", [
-    ("Missing", {"Choose": [("Evaluate", "${target}", "'Read'")], "M": [("Condition", "True", "Choose"), ("Execute Module", "${target}")]}),
+    ("Missing", {**CHOOSE, "M": BRANCH}),
+    (None, {**CHOOSE, "M": BRANCH}),
+    (None, {**CHOOSE, "Outer": BRANCH, "M": [("Execute Module", "Outer")]}),
     ("Read", {"M": [("Execute Module", "${target}", "store_as=target"), ("Press Element", "${price}")]}),
-], ids=["a step dry run skips may change it", "the step stores over it"])
+], ids=["a step dry run skips may change it", "only a step dry run skips defines it", "the same inside a module dry run walks",
+        "the step stores over it"])
 def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_value_holds(run, device, target, modules):
-    results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=ELEMENTS | {"target": target}, dry=True)
+    elements = ELEMENTS if target is None else ELEMENTS | {"target": target}
+    results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=elements, dry=True)
 
     assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
+FIELD = '//field[@text="${price}"]'
+
+
+@pytest.mark.parametrize("modules, elements, reason", [
+    ({"Set": READ, "M": [("Condition", "True", "Set"), ("Press Element", "${field}")]}, {"field": FIELD}, None),
+    ({"Choose": [("Evaluate", "${row}", "'(//row)[1]'")], "M": [("Condition", "True", "Choose"), ("Press Element", "${row}")]},
+     {"row": "(//row)[${idxx}]"}, None),
+    ({"M": [("Press Element", "${row}")]}, {"row": "(//row)[${idxx}]"}, "Variable '${idxx}' in '(//row)[${idxx}]' is not defined."),
+], ids=["a name inside a value that only a step dry run skips defines", "a value a step dry run skips may replace as a whole",
+        "a name inside a value that no step defines"])
+def test_a_dry_run_reads_the_names_inside_an_elements_value_as_a_run_expands_them(run, modules, elements, reason):
+    dry = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements, dry=True)
+    executed = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements)
+
+    expected = "PASS" if reason is None else "FAIL"
+    assert (dry["TC"].status, executed["TC"].status) == (expected, expected)
+    assert reason is None or (reason in _reasons(dry, "TC")[0] and reason in _reasons(executed, "TC")[0])
+
+
+BRANCHES = {
+    "Small": [("Evaluate", "${size}", "'small'")],
+    "Is Signed In": [("Evaluate", "${signed}", "True")],
+    "Choose": [("Evaluate", "${target}", "'Small'")],
+}
+MISSING = "Module 'Missing' not found in modules."
+
+
+@pytest.mark.parametrize("steps, failure, warning", [
+    ([("Condition",)], "No condition-target pairs provided.", None),
+    ([("Condition", "Is Signed Inn", "Small")], "Cannot evaluate the condition 'Is Signed Inn': Invalid expression", None),
+    ([("Condition", "${x}.real", "Small")], "Expression '_var_0.real' refused: Attribute is not allowed", None),
+    ([("Condition", "Missing")], MISSING, None),
+    ([("Condition", "1 == 0", "Missing", "Small")], None, MISSING),
+    ([("Condition", "1 == 1", "Small", "Is Typo Inn", "Small")], None, None),
+    ([("Condition", "Is Signed In", "Small")], None, None),
+    ([("Condition", "!Is Signed In", "Missing", "Small")], None, MISSING),
+    ([("Condition", "!Is Signed Inn", "Small")], None, None),
+    ([("Condition", "1 == 1", "${basket}")], None, None),
+    ([("Condition", "${basket}")], None, None),
+    ([("Condition", "True", "Choose"), ("Condition", "1 == 1", "${target}")], None, None),
+    ([("Condition", "True", "Choose"), ("Condition", "${target}")], None, None),
+    ([("Condition", "${outer}")], None, None),
+    ([("Condition", "!${missing}.real", "Small")], None, None),
+    ([("Condition", "!${x}.real", "Small")], "Expression '_var_0.real' refused: Attribute is not allowed", None),
+    ([("Condition", "${pick}", "store_as=pick")], MISSING, None),
+    ([("Evaluate", "${count}", "2"), ("Condition", "${count} >", "Small")], "Cannot evaluate the condition '${count} >'", None),
+], ids=["no params", "a first condition that names no module and does not parse", "a first condition the evaluator refuses",
+        "a lone target that names no module", "a missing target in a branch a run does not take", "a later condition a run never reaches",
+        "a module condition",
+        "a negated module condition", "a negated condition a run cannot evaluate", "an element target that names a module",
+        "a lone element target that names a module", "a target only another branch defines",
+        "a lone target only another branch defines", "a lone target an element names through another",
+        "a negated refused condition whose name a run lacks", "a negated refused condition whose names resolve",
+        "a lone target the step stores over", "a first condition with a name an earlier step defines that does not parse"])
+def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, capsys, tmp_path, steps, failure, warning):
+    project = ({**BRANCHES, "M": steps}, {"TC": ["M"]})
+    elements = ELEMENTS | {"basket": "Small", "x": "1", "outer": "${inner}", "inner": "Small", "pick": "Missing"}
+    checked = run(*project, elements=elements, dry=True, output=OutputMode.PLAIN)
+    lines = capsys.readouterr().out.splitlines()
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    ran = run(*project, elements=elements)
+
+    status = "PASS" if failure is None else "FAIL"
+    assert (checked["TC"].status, ran["TC"].status) == (status, status)
+    assert failure is None or (failure in _reasons(checked, "TC")[0] and _reasons(checked, "TC") == _reasons(ran, "TC"))
+    warned = [f"{warning} A run that takes this branch fails with E0601."] if warning else []
+    assert [line.split(": warning: ", 1)[1] for line in lines if ": warning: " in line] == warned
+    assert [kw.text for kw in report.iter("warning")] == warned
+    assert [k.warning for m in checked["TC"].modules for k in m.keywords if k.warning] == warned
+    assert device.calls == []
 
 
 @pytest.mark.parametrize(("runner", "prefix"), [
@@ -302,3 +494,69 @@ def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_p
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     step = report.find(".//kw[@name='Run Loop']")
     assert step.get("code") == Code.E0403.value
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+@pytest.mark.parametrize("steps, code", [
+    ([("Run Loop", "Body")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "user", "c|d")], Code.E0403.value),
+    ([("Run Loop", "Body", "${}", "a|b")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "${role}")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "${role}", "c|d")], None),
+    ([("Evaluate", "${count}", "2"), ("Run Loop", "Body", "${count}")], None),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}")], None),
+    ([("Run Loop", "Body", "${user}", "${vals}")], None),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}", "user", "${users}")],
+     Code.E0403.value),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}", "${role}")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "${vals}", "${role}")], Code.E0403.value),
+    ([("Execute Module", "Other"), ("Run Loop", "Body", "${user}", "a|b", "user", "c|d")], Code.E0403.value),
+    ([("Run Loop", "Body", *(text for i in range(1, 9) for text in (f"${{v{i}}}", "a")), "${v1}", "a")], None),
+], ids=["no count or variables", "a variable twice", "an empty variable", "a variable without values",
+        "variable pairs", "a count only the run knows", "values only the run knows", "values from elements",
+        "a variable twice over values only the run knows", "a variable without values after values only the run knows",
+        "a variable without values after values from elements", "a variable twice that another loop also sets",
+        "a ninth variable the run reads from the elements"])
+def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, steps, code):
+    fails_the_pytest_session = runner == "pytest" and code is not None
+    modules = {"Body": [("Press Element", "#body")], "Loop": steps}
+    if ("Execute Module", "Other") in steps:  # a module whose own loop sets ${user} too
+        modules["Other"] = [("Run Loop", "Body", "${user}", "x|y")]
+    with pytest.raises(OpticsError, match="Pytest execution failed") if fails_the_pytest_session else nullcontext():
+        run(modules, {"TC": ["Loop"]}, elements=ELEMENTS | {"vals": "a|b", "v1": "zz"}, dry=True, runner=runner)
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.findall(".//kw[@name='Run Loop']")[-1]  # the loop's own, after one the module it runs holds
+    assert (step.get("status"), step.get("code")) == ("FAIL" if code else "PASS", code)
+
+
+_ERRORS = "error_code,match_string,description,severity\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n"
+                                                     "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="two rows of one file"),
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n",
+                  "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="one row in each of two files"),
+])
+@pytest.mark.parametrize("shown, found", [
+    pytest.param("Payment failed, try again", ["high | payment failed | Payment failed"], id="first definition"),
+    pytest.param("Card declined", ["medium | card declined | Card was declined"], id="later definition"),
+    pytest.param("Payment failed: card declined",
+                 ["high | payment failed | Payment failed", "medium | card declined | Card was declined"], id="both definitions"),
+])
+def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
+        run, device, monkeypatch, tmp_path, files, shown, found):
+    monkeypatch.setitem(SCREEN, "#toast", shown)
+    monkeypatch.setattr(OpticsBuilder, "get_element_source", lambda self: InstanceFallback([device]))
+    monkeypatch.setattr(OpticsBuilder, "get_driver", lambda self: InstanceFallback([device]))
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    run({"Ok": [("Press Element", "${title_label}")]}, {"TC": ["Ok"]})
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
+    assert sorted(failures) == sorted(f"PAY_FAIL | {match}" for match in found)

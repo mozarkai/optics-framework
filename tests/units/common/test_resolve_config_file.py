@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -20,6 +21,14 @@ def test_unset_or_empty_variable_stops_with_its_name(env, tmp_path, value):
         resolve_config_file({"key": value}, folder)
 
 
+def test_a_line_of_unclosed_references_resolves_in_one_read(tmp_path):
+    value = "https://h/?token=" + "${a:-" * 16000
+    started = time.perf_counter()
+    resolved = resolve_config_file({"key": value}, str(tmp_path))
+    assert time.perf_counter() - started < 2
+    assert resolved == {"key": value}
+
+
 def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
     entry = {"enabled": True, "url": "wss://$HUB?token=$${X}",
              "capabilities": {"headers": {"Authorization": "Bearer ${HUB}"}, "browser": "$HUB"}}
@@ -30,12 +39,18 @@ def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
     }
 
 
-@pytest.mark.parametrize("value", ['["secret"]', "secret"])
-def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypatch, tmp_path, value):
+@pytest.mark.parametrize("reference, value", [
+    ("$CAPS", '["secret"]'),
+    ("$CAPS", "secret"),
+    ("$CAPS", '{"udid": "secret", "udid": "secret2"}'),
+    ('{"password": "secret", "owner": "$CAPS", "timeout": 1, "timeout": 2}', "qa"),
+    ('{"$CAPS": 1, "$CAPS": 2}', "secret"),
+], ids=["list", "text", "key written twice", "key written twice beside a reference", "key written from a reference twice"])
+def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypatch, tmp_path, reference, value):
     monkeypatch.setenv("CAPS", value)
     folder = str(tmp_path)
     with pytest.raises(OpticsError, match=r"\$from: \$CAPS") as error:
-        resolve_config_file({"capabilities": {"$from": "$CAPS"}}, folder)
+        resolve_config_file({"capabilities": {"$from": reference}}, folder)
     assert "secret" not in error.value.message
 
 

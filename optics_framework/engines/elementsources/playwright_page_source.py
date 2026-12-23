@@ -12,6 +12,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
+from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
 # Compact web inspector (get_interactive_elements(compact=True)). HTML carries no
 # clickable/editable attributes, so actionable nodes are inferred from tag/role/type.
@@ -86,21 +87,19 @@ NODE_AT_JS = r"""
 
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
-(xpaths) => {""" + NODE_AT_JS + r"""
+(xpaths) => {""" + NODE_AT_JS + VISIBILITY_RULE_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
-    const shownPart = (el, rect) => {
-        let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        // A slotted node is laid out inside its slot, so the clip walk starts there.
-        for (let node = el.assignedSlot || up(el); node; node = node.assignedSlot || up(node)) {
-            if (window.getComputedStyle(node).overflow === 'visible') continue;
-            const clip = node.getBoundingClientRect();
-            [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
-            [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
-        }
+    const page = opticsPage();
+    // [left, top, right, bottom] of the part that the boxes around it and the viewport leave, or null. The boxes and
+    // the ancestors that hide it are those of the one visibility rule, which Assert Visibility clips by too.
+    const shownPart = (el, rect, position) => {
+        const box = [rect.top, rect.left, rect.bottom, rect.right];
+        const clipped = opticsClipByAncestors(el, position, box, page);
+        if (!clipped) return null;
+        let [top, left, bottom, right] = clipped;
         [top, left] = [Math.max(top, view[0]), Math.max(left, view[1])];
         [bottom, right] = [Math.min(bottom, view[2]), Math.min(right, view[3])];
         return bottom > top && right > left ? [left, top, right, bottom] : null;
@@ -128,7 +127,8 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
-            const part = shownPart(el, rect);
+            // A transparent element shows nothing, as in the visibility rule; it stays listed, off-screen.
+            const part = style.opacity === '0' ? null : shownPart(el, rect, style.position);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                 offscreen: !part,

@@ -9,6 +9,7 @@ import time
 from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
 import cv2
 import numpy as np
+from optics_framework.common.driver_interface import AlertButton
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import keyword_outcome, poll_wait, utils
@@ -19,7 +20,7 @@ from optics_framework.engines.vision_models.base_methods import match_and_annota
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.error_detection import extract_visible_text
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextMatch, find_text, same_label
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -40,6 +41,7 @@ _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", defa
 # Held under this key, never a source's id: a token each drop replaces, so ``read_again`` sees a move with no frame held.
 _MOVED = -1
 _view_held: ContextVar[bool] = ContextVar("view_held", default=False)
+_alerts_in_locate: ContextVar[bool] = ContextVar("alerts_in_locate", default=False)
 
 
 @contextmanager
@@ -75,6 +77,16 @@ def holding_view() -> Iterator[None]:
 def view_held() -> bool:
     """Whether a lookup must leave the screen where it is (``holding_view``)."""
     return _view_held.get()
+
+
+@contextmanager
+def including_alerts(enabled: bool = True) -> Iterator[None]:
+    """Inside, ``StrategyManager.locate`` includes (or excludes when ``enabled`` is False) system alert buttons."""
+    token = _alerts_in_locate.set(enabled)
+    try:
+        yield
+    finally:
+        _alerts_in_locate.reset(token)
 
 
 def held_frames() -> dict[int, Any]:
@@ -187,7 +199,10 @@ class LocatorStrategy(ABC):
         try:
             frame = strategy_manager.capture_screenshot()
         except Exception as e:
-            internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
+            if _gives_no_screen(e):
+                internal_logger.debug("No screenshot for an assertion: %s", e)
+            else:
+                internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
             frame = None
         if frame is None:
             return None
@@ -235,6 +250,106 @@ class TextElementStrategy(_DirectLocatorStrategy):
     """Strategy for locating text, CSS and class elements directly via the element source."""
 
     _element_types = ("Text", "CSS", "Class")
+
+
+def _supports_alerts(driver: Any) -> bool:
+    """Whether ``driver`` exposes out-of-band system alerts (``read_alert`` and ``answer_alert``)."""
+    supports = getattr(driver, "supports", None)
+    return callable(supports) and supports("read_alert") is True and supports("answer_alert") is True
+
+
+def _matching_alert_buttons(buttons: Sequence[str], target: str) -> list[str]:
+    """Buttons on the open alert matching ``target`` (exact first, then normalized via ``same_label``)."""
+    wanted = utils.without_prefix(target, "text=")
+    if not wanted.strip():
+        return []
+    return [b for b in buttons if b == wanted] or [b for b in buttons if same_label(b, wanted)]
+
+
+class _DriverAlertSource(ElementSourceInterface):
+    """Minimal source anchor binding a ``SystemAlertStrategy`` to its concrete driver."""
+
+
+class SystemAlertStrategy(LocatorStrategy):
+    """Strategy for locating buttons on a system alert outside the app's page source through the driver."""
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def _read_alert(self) -> Optional[tuple[str, list[str]]]:
+        driver = self._element_source.driver
+        if not _supports_alerts(driver):
+            return None
+        try:
+            alert = driver.read_alert()
+        except Exception as e:  # noqa: BLE001 - most screens have no alert open
+            raise_if_session_dead(e)
+            internal_logger.debug(f"No system alert on screen: {e}")
+            return None
+        if not alert or len(alert) < 2:
+            return None
+        return str(alert[0] or ""), [str(b) for b in (alert[1] or []) if str(b).strip()]
+
+    def _read_alert_buttons(self) -> list[str]:
+        alert = self._read_alert()
+        return alert[1] if alert else []
+
+    def screen_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
+        """The open system alert's message and tappable buttons as screen elements."""
+        alert = self._read_alert()
+        if not alert:
+            return []
+        title, buttons = alert
+        wanted = {f.lower() for f in (filter_config or [])}
+        all_kinds = compact or not wanted or "all" in wanted
+        rows: List[dict] = []
+        if title.strip() and (all_kinds or "text" in wanted):
+            rows.append({"text": title.strip(), "bounds": None, "act": [], "extra": {"class": "XCUIElementTypeAlert"}})
+        if all_kinds or "buttons" in wanted or "interactive" in wanted:
+            for button in buttons:
+                rows.append({
+                    "text": button,
+                    "bounds": None,
+                    "act": ["tap"],
+                    "loc": f"text={button}",
+                    "extra": {"class": "XCUIElementTypeButton"},
+                })
+        return rows
+
+    def screen_text(self) -> str:
+        """The open system alert's message and button labels joined as visible text."""
+        alert = self._read_alert()
+        if not alert:
+            return ""
+        parts = [alert[0].strip(), *alert[1]]
+        return " ".join(part for part in parts if part)
+
+    def locate(self, element: str, index: int = 0) -> Optional[AlertButton]:
+        buttons = self._read_alert_buttons()
+        if not buttons:
+            return None
+        matches = _matching_alert_buttons(buttons, element)
+        return AlertButton(matches[index]) if 0 <= index < len(matches) else None
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        buttons = self._read_alert_buttons()
+        if not buttons:
+            return [False] * len(elements), None
+        return [bool(_matching_alert_buttons(buttons, el)) for el in elements], None
+
+    def can_assert(self, element: str) -> bool:
+        return utils.determine_element_type(element) == "Text"
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == "Text" and _supports_alerts(getattr(element_source, "driver", None))
 
 
 def _valid_point(point: Any) -> bool:
@@ -422,6 +537,11 @@ def _is_blind(error: Exception) -> bool:
     return isinstance(error, OpticsError) and error.code == Code.E0305
 
 
+def _gives_no_screen(error: Exception) -> bool:
+    """A screen that no retry shows: a blind camera, or a session whose screenshots are off. The error says why, so it is raised as it is."""
+    return _is_blind(error) or (isinstance(error, OpticsError) and error.code == Code.E0301)
+
+
 class NoLocatorSource(OpticsError):
     """No configured strategy can look for the elements: a setup problem that waiting or scrolling cannot fix."""
 
@@ -556,7 +676,7 @@ def _is_vision(strategy: LocatorStrategy) -> bool:
 
 def _run_locate(strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None) -> Any:
     # A source lookup may scroll an element into view, so a vision read after it needs a new frame.
-    with nullcontext() if _is_vision(strategy) else changing_screen():
+    with nullcontext() if _is_vision(strategy) or isinstance(strategy, SystemAlertStrategy) else changing_screen():
         if aoi is not None:
             return strategy.locate_with_aoi(element, *aoi, index=index)
         return strategy.locate(element, index=index)
@@ -720,7 +840,7 @@ class ScreenshotStrategy:
         try:
             screenshot = screen_of(self.element_source)
         except Exception as e:
-            if _is_blind(e):
+            if _gives_no_screen(e):
                 raise
             internal_logger.debug(f"Error capturing screenshot: {e}")
             raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=e)
@@ -780,11 +900,13 @@ class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
         annotate_assertions: bool = True,
+        driver: Optional[InstanceFallback[Any]] = None,
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
             element_source = InstanceFallback([element_source])
         self.element_source = element_source
+        self._driver = driver
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
@@ -795,13 +917,39 @@ class StrategyManager:
         self.element_source.when_ended(self._release)
 
     def _release(self) -> None:
+        self._driver = None
         self.locator_strategies, self.screen_element_supplements = [], []
         self.screenshot_strategies, self.pagesource_strategies = [], []
+
+    def _alert_strategies(self) -> List[LocatorStrategy]:
+        seen: set[int] = set()
+        candidates: list[Any] = []
+        for source in self.element_source.instances:
+            drv = getattr(source, "driver", None)
+            if drv is not None and id(drv) not in seen:
+                seen.add(id(drv))
+                candidates.append(drv)
+        if self._driver is not None:
+            drivers = self._driver.instances if isinstance(self._driver, InstanceFallback) else [self._driver]
+            for drv in drivers:
+                if drv is not None and id(drv) not in seen:
+                    seen.add(id(drv))
+                    candidates.append(drv)
+        return [
+            SystemAlertStrategy(_DriverAlertSource(drv), strategy_manager=self)
+            for drv in candidates
+            if _supports_alerts(drv)
+        ]
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
         for instance in self.element_source.instances:
             strategies.extend(self.locator_factory.create_strategies(instance))
+        alert_strategies = self._alert_strategies()
+        if alert_strategies:
+            # Check system alerts only after all direct page lookups, and before slower/billable vision lookups.
+            insert_at = max((i + 1 for i, s in enumerate(strategies) if not _is_vision(s)), default=0)
+            strategies[insert_at:insert_at] = alert_strategies
         return strategies
 
     def _build_screenshot_strategies(self) -> List[ScreenshotStrategy]:
@@ -1003,16 +1151,21 @@ class StrategyManager:
         able = [
             s
             for s in self._locate_strategies(text_only, effective)
-            if s.supports(element_type, s.element_source) and s.can_assert(checked)
+            if not isinstance(s, SystemAlertStrategy)
+            and s.supports(element_type, s.element_source)
+            and s.can_assert(checked)
         ]
         return bool(able) and all(_is_vision(s) for s in able)
 
     def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
-        if not text_only:
-            if self.has_terminal_source and utils.is_terminal_locator(effective_element):
-                return [s for s in self.locator_strategies if type(s).__name__ != "TextDetectionStrategy"]
-            return self.locator_strategies
-        return [s for s in self.locator_strategies if type(s).__name__ != "TextElementStrategy"]
+        strategies = self.locator_strategies
+        if text_only or not _alerts_in_locate.get():
+            strategies = [s for s in strategies if not isinstance(s, SystemAlertStrategy)]
+        if text_only:
+            return [s for s in strategies if type(s).__name__ != "TextElementStrategy"]
+        if self.has_terminal_source and utils.is_terminal_locator(effective_element):
+            return [s for s in strategies if type(s).__name__ != "TextDetectionStrategy"]
+        return strategies
 
     def _ocr_not_tried_hint(self, element_type: str, text_only: bool) -> str | None:
         skipped = not text_only and any(
@@ -1080,7 +1233,7 @@ class StrategyManager:
         usable = [
             s for s in self.locator_strategies
             if self._can_strategy_assert_elements(s, element_type, method_name)
-            and not (text_only and isinstance(s, TextElementStrategy))
+            and not (text_only and isinstance(s, (TextElementStrategy, SystemAlertStrategy)))
         ]
         vision: dict[type, LocatorStrategy] = {}
         for strategy in usable:
@@ -1200,7 +1353,7 @@ class StrategyManager:
                 execution_tracer.log_attempt(strategy, "screenshot", "fail", error=str(e))
                 raise_if_session_dead(e)
                 last_error = e
-                blind = e if _is_blind(e) else blind
+                blind = e if _gives_no_screen(e) else blind
         if blind is not None:
             raise blind
         internal_logger.debug("No screenshot captured.")
@@ -1258,14 +1411,27 @@ class StrategyManager:
             on_frame(frame)
         return ScreenText(self.read_screenshot_text(frame), utils.capture_time_stamp(), frame=frame)
 
+    def _alert_text(self) -> str:
+        parts = [s.screen_text() for s in self.locator_strategies if isinstance(s, SystemAlertStrategy)]
+        return " ".join(part for part in parts if part)
+
+    def _with_alert_text(self, screen: ScreenText) -> ScreenText:
+        alert_text = self._alert_text()
+        if not alert_text:
+            return screen
+        joined = f"{screen.text} {alert_text}".strip() if screen.text else alert_text
+        return ScreenText(joined, screen.timestamp, page_source=screen.page_source, frame=screen.frame)
+
     def read_screen_text(self, *, on_frame: Callable[[np.ndarray], None] | None = None) -> ScreenText:
         """Read visible screen text from page source, falling back to screenshot OCR when no usable page source exists."""
         self.require_screen()
         page_text, page_error = self._try_pagesource_text()
         if page_text is not None:
-            return page_text
+            return self._with_alert_text(page_text)
         if self.screenshot_strategies and (self.has_ocr or not self.pagesource_strategies):
-            return self._read_ocr_screen_text(on_frame)
+            return self._with_alert_text(self._read_ocr_screen_text(on_frame))
+        if alert_text := self._alert_text():
+            return ScreenText(text=alert_text)
         if page_error is not None:
             raise page_error
         return ScreenText(text="")
@@ -1280,6 +1446,7 @@ class StrategyManager:
         """
         self.require_screen()
         last_error: Exception | None = None
+        blind: Exception | None = None
         for strategy in self.screenshot_strategies:
             source = strategy.element_source
             try:
@@ -1293,8 +1460,9 @@ class StrategyManager:
                     "Screenshot bytes via %s failed: %s", source.__class__.__name__, e)
                 raise_if_session_dead(e)
                 last_error = e
-        if last_error is not None and _is_blind(last_error):
-            raise last_error
+                blind = e if _gives_no_screen(e) else blind
+        if blind is not None:
+            raise blind
         raise OpticsError(
             Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error
         )
@@ -1364,6 +1532,13 @@ class StrategyManager:
                 raise
             return None, e
 
+    def _alert_screen_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
+        rows: List[dict] = []
+        for strategy in self.locator_strategies:
+            if isinstance(strategy, SystemAlertStrategy):
+                rows.extend(strategy.screen_elements(filter_config, compact=compact))
+        return rows
+
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
         """Interactive elements of the screen: the first source that lists them, plus what every supplementing source adds."""
         self.require_screen()
@@ -1394,6 +1569,9 @@ class StrategyManager:
                 elements = merge_screen_elements(elements or [], added)
         if elements is None and not applicable_strategies and not self.screen_element_supplements:
             elements, last_error = self._text_rows_or_error()
+        alert_elements = self._alert_screen_elements(filter_config, compact=compact)
+        if alert_elements:
+            elements = [*(elements or []), *alert_elements]
         if elements is not None:
             return elements
         internal_logger.debug("No interactive elements retrieved.")
