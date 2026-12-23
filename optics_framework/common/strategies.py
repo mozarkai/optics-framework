@@ -585,12 +585,12 @@ def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Ex
 
 
 def _assert_miss(
-    elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
+    elements: list, looked: list[tuple[str, bool]], state: "_AssertState", rule: str, ocr_skipped: bool
 ) -> OpticsError:
     if refused := _refused_locator(state.last_exception):
         return refused
-    missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
-    invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
+    missing = [i for i, (effective, _) in enumerate(looked) if not state.found.get(effective)] or list(range(len(elements)))
+    invalid = ((i, _invalid_xpath(elements[i], *looked[i])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
     if first is not None:
         return ElementNotFound(elements[first[0]], cause=first[1])
@@ -1088,9 +1088,7 @@ class StrategyManager:
         """The results of each strategy for ``element``, in ladder order. A web lookup that waits for it stops waiting
         once one of ``later``, the values the step tries after this one, is on the screen."""
         self.require_screen()
-        effective_element, text_only = utils.parse_text_only_prefix(element)
-        if not text_only:
-            effective_element = utils.resolve_locator(effective_element)
+        effective_element, text_only = _looked_up(element)
         element_type = utils.determine_element_type(element)
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
@@ -1145,12 +1143,12 @@ class StrategyManager:
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
-        effective, text_only = utils.parse_text_only_prefix(element)
+        looked, text_only = _looked_up(element)
         element_type = utils.determine_element_type(element)
-        checked = effective if text_only else element
+        checked = looked if text_only else element
         able = [
             s
-            for s in self._locate_strategies(text_only, effective)
+            for s in self._locate_strategies(text_only, element)
             if not isinstance(s, SystemAlertStrategy)
             and s.supports(element_type, s.element_source)
             and s.can_assert(checked)
@@ -1188,9 +1186,9 @@ class StrategyManager:
         execution_logger.info(
             f"Asserting ({method_name}) elements: {elements} with rule: {rule} and timeout: {timeout}s")
 
-        parsed = [utils.parse_text_only_prefix(el) for el in elements]
-        effective_elements = [element if text_only else utils.resolve_locator(element) for element, text_only in parsed]
-        text_only = any(flag for _, flag in parsed)
+        looked = [_looked_up(element) for element in elements]
+        effective_elements = [effective for effective, _ in looked]
+        text_only = any(flag for _, flag in looked)
         strategies = [
             s for s in self._assertion_strategies(element_type, method_name, text_only)
             if any(s.can_assert(e) for e in effective_elements)
@@ -1226,7 +1224,7 @@ class StrategyManager:
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
-        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+        raise _assert_miss(elements, looked, state, rule, ocr_skipped)
 
     def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""
@@ -1611,6 +1609,15 @@ def _ending_on(strategy: "LocatorStrategy", later: Sequence[str]) -> AbstractCon
     if not later or getattr(source, "polls_for_element", False) is not True or not _session_setting(source, "fallbacks_while_waiting"):
         return nullcontext()
     return poll_wait.ending_when(lambda: _any_shown(source, later))
+
+
+def _looked_up(element: str) -> tuple[str, bool]:
+    """``element`` as the strategies look it up, and whether only a screen read may find it: a ``text_only:`` value is
+    text whatever it reads like, so it is marked ``text=`` and OCR does not take it for a selector."""
+    effective, text_only = utils.parse_text_only_prefix(element)
+    if text_only:
+        return f"text={utils.without_prefix(effective, 'text=')}", True
+    return utils.resolve_locator(effective), False
 
 
 def _as_looked_up(values: Sequence[Any]) -> tuple[str, ...]:
