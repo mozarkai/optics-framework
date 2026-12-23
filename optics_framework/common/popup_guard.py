@@ -175,7 +175,7 @@ class PopupGuard:
         self._sleep, self._clock, self._now = sleep, clock, now
         self._step: dict = {}
         self._step_counts: Counter = Counter()
-        self._no_popup = False  # the model saw no popup in this step, so the step's later looks do not ask again
+        self._no_popup: List[PopupScreen] = []  # the screens of this step on which the model saw no popup
         self._screen: Optional[PopupScreen] = None
         self._running: set[str] = set()
 
@@ -186,7 +186,7 @@ class PopupGuard:
     def begin_step(self, keyword: str, element: Any) -> None:
         self._step = {"keyword": keyword, "element": str(element)}
         self._step_counts = Counter()
-        self._no_popup = False
+        self._no_popup = []
         self._screen = None
 
     def before_step(self) -> Outcome:
@@ -248,9 +248,10 @@ class PopupGuard:
 
     def _without_rule(self, rules: List[PopupRule], screen: PopupScreen, check: str) -> Outcome:
         """The decision model's choice about a screen no rule matches; without one, a declared dialog stops the step."""
-        if self._no_popup:
+        # The model is not asked again in this step, except about a dialog that it has not seen.
+        if self._no_popup and (not screen.has_dialog() or any(self._same_dialog(screen, seen) for seen in self._no_popup)):
             return NO_POPUP
-        decision, chosen = None, None
+        decision, chosen, now = None, None, screen
         if self._decider is not None:
             decision, chosen = way_out(self._decider, screen, self._step)
             # The model took its time: whatever it said, a rule may match by now, and the control's place may hold something else.
@@ -261,14 +262,16 @@ class PopupGuard:
                 return self._handle(rule, now, check, matched)
             if decision is not None and chosen is not None:
                 return self._chosen(decision, chosen, screen, now, check)
-            if decision is None:
-                screen = now
-        stops = screen.has_dialog() if decision is None else decision.choice != NONE
-        if stops:
+        if decision is None:
+            if now.has_dialog():
+                return self._unknown(now, check)
+            self._event(check, Verdict.NONE.value, screen=now)
+            return NO_POPUP
+        if decision.choice != NONE:
             return self._unknown(screen, check, decision)
-        self._no_popup = decision is not None
         self._event(check, Verdict.NONE.value, screen=screen, decision=decision)
-        return NO_POPUP
+        self._no_popup.append(screen)
+        return self._without_rule(rules, now, check)
 
     def _chosen(self, decision: Decision, chosen: WayOut, screen: PopupScreen, now: PopupScreen, check: str) -> Outcome:
         """Use what the model chose on ``screen``, as it is on the screen ``now``."""
