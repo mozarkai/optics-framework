@@ -263,6 +263,9 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        # How many actions had started when each new tab sent its first request, and when Switch Window last chose one.
+        self._tabs_opening: WeakKeyDictionary[Request, int] = WeakKeyDictionary()
+        self._window_chosen_at = -1
         self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
@@ -574,6 +577,7 @@ class Playwright(DriverInterface):
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
+        self._context.on("request", self._on_tab_opening)
         self._context.on("page", self._on_page_opened)
         # On the context, not each page: a popup logs while it loads, before _on_page_opened runs.
         self._context.on("console", self._on_console)
@@ -585,9 +589,26 @@ class Playwright(DriverInterface):
             self._context.on("requestfinished", self._repeat_request_ended)
             self._context.on("requestfailed", self._repeat_request_ended)
 
+    def _on_tab_opening(self, request: Request):
+        """Note when a new tab opens: Playwright reports its first request at once, but the tab only once that is answered."""
+        if request.is_navigation_request() and self._page_of(request) is None:
+            self._tabs_opening[request] = self._network.actions
+
+    @staticmethod
+    def _page_of(request: Request) -> Page | None:
+        """The page that made the request, or None while Playwright has yet to report that page."""
+        try:
+            return request.frame.page
+        except PlaywrightError:
+            return None
+
     def _on_page_opened(self, page: Page):
         self._watch(page)
-        self.page = page
+        # A redirect is a request of its own, so the tab opened with the first of them.
+        opened_at = min((at for request, at in self._tabs_opening.items() if self._page_of(request) is page), default=self._network.actions)
+        # A tab slow to answer arrives late, when Switch Window may have chosen another since it opened.
+        if opened_at > self._window_chosen_at or self.page is None or self.page.is_closed():
+            self.page = page
         if self._behind:
             self._behind.watch(WINDOW_WATCH_S)
 
@@ -1014,6 +1035,7 @@ class Playwright(DriverInterface):
 
     async def _switch_window_async(self, title: str) -> None:
         self.page = await self._page_titled(title)
+        self._window_chosen_at = self._network.actions
         await self._bring_to_front()
 
     async def _close_window_async(self, title: Optional[str]) -> None:
