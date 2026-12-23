@@ -2403,6 +2403,10 @@ def _existing_tab_config(endpoint):
     )
 
 
+# A page's message handler that says its stream has delivered an event, so none of its first is left to arrive later.
+_SAYS_READY = "() => document.body.append('Stream ready')"
+
+
 def _load_before_attach(endpoint, url, ready, script=None, frame_ready=None):
     """Load url in the remote browser's own tab, run script in it and wait for its text, all before Optics attaches."""
     async def load():
@@ -2440,8 +2444,8 @@ def test_a_stream_a_tab_opened_before_optics_attached_is_claimed(tmp_path, shop,
 def test_an_event_a_page_listens_for_after_optics_attached_is_claimed_from_an_earlier_stream(
         tmp_path, shop, remote_headless_chromium):
     # The stream opened before Optics attached with a message handler only; the page listens for order events later.
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
-                        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {}; }")
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Stream ready",
+                        f"() => {{ window.orders = new EventSource('/api/events'); orders.onmessage = {_SAYS_READY}; }}")
     project = _project(tmp_path, [
         _step("Execute Script", "() => orders.addEventListener('order', () => {})"),
         "Execute Script,() => fetch('/api/press')",
@@ -2453,10 +2457,10 @@ def test_an_event_a_page_listens_for_after_optics_attached_is_claimed_from_an_ea
 def test_streams_in_a_page_and_its_frame_open_before_optics_attached_are_claimed(tmp_path, shop, remote_headless_chromium):
     # The page and its frame each opened a stream before Optics attached; the frame opens another after it.
     before = (
-        "() => { window.main = new EventSource('/api/events?main'); main.onmessage = () => {};"
+        f"() => {{ window.main = new EventSource('/api/events?main'); main.onmessage = {_SAYS_READY};"
         " document.body.append(Object.assign(document.createElement('iframe'), {src: '/events.html'})); }"
     )
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before, "Stream ready")
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Stream ready", before, "Stream ready")
     later = "/api/named?" + urlencode({"name": "update", "data": '{"n": 7}'})
     project = _project(tmp_path, [
         "Execute Script,() => fetch('/api/press')",
@@ -2528,8 +2532,8 @@ def _watch_cdp(monkeypatch, before=None, after=None):
 def test_a_listener_the_page_adds_while_its_stream_is_adopted_is_recorded(
         tmp_path, monkeypatch, shop, remote_headless_chromium):
     # The page listens for order events between the read of its listeners and the rest of the adoption.
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
-                        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {};"
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Stream ready",
+                        f"() => {{ window.orders = new EventSource('/api/events'); orders.onmessage = {_SAYS_READY};"
                         " window.listenLate = () => orders.addEventListener('order', () => {}); }")
     late = []
 
@@ -2712,11 +2716,11 @@ def test_a_page_class_that_extends_event_source_does_not_claim_every_stream(tmp_
 def test_adoption_keeps_the_pages_own_add_event_listener_on_an_earlier_stream(tmp_path, shop, remote_headless_chromium):
     # Before Optics attached, the page wrapped addEventListener on its stream to note each type it listens for.
     before = (
-        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {}; window.noted = [];"
+        f"() => {{ window.orders = new EventSource('/api/events'); orders.onmessage = {_SAYS_READY}; window.noted = [];"
         " const own = orders.addEventListener;"
         " orders.addEventListener = function (type, ...rest) { noted.push(type); return own.call(this, type, ...rest); }; }"
     )
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before)
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Stream ready", before)
     project = _project(tmp_path, [
         _step("Execute Script", "() => orders.addEventListener('order', () => {})"),
         "Execute Script,() => fetch('/api/press')",
@@ -2744,8 +2748,8 @@ def test_adoption_keeps_the_pages_own_add_event_listener_on_an_earlier_stream(tm
 def test_a_stream_opened_before_optics_attached_records_each_type_the_page_listens_for(
         tmp_path, shop, remote_headless_chromium, stream):
     # Before Optics attached, the page opened the stream as in each row; it listens for order events only after.
-    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
-                        f"() => {{ {stream} orders.onmessage = () => {{}}; window.heard = []; }}")
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Stream ready",
+                        f"() => {{ {stream} orders.onmessage = {_SAYS_READY}; window.heard = []; }}")
     project = _project(tmp_path, [
         _step("Execute Script", "() => listen('order', event => heard.push(JSON.parse(event.data).n))"),
         "Execute Script,() => fetch('/api/press')",
