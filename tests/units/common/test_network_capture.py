@@ -36,6 +36,7 @@ async def test_an_event_does_not_wait_behind_a_slow_body_read():
 URL = "https://x/api/profile"
 PROFILE = b'{"name": "ravi"}'
 REVALIDATED = {"etag": '"v1"', "cache-control": "no-cache", "content-length": "0"}
+UNSIZED = {"etag": '"v1"', "cache-control": "no-cache"}
 
 
 @pytest.mark.parametrize(("status", "headers", "body", "expected"), [
@@ -44,9 +45,13 @@ REVALIDATED = {"etag": '"v1"', "cache-control": "no-cache", "content-length": "0
     (304, {**REVALIDATED, "etag": '"v2"'}, b"", (304, None)),
     (204, REVALIDATED, b"", (204, None)),
     (200, {**REVALIDATED, "content-length": "10"}, b"plain text", (200, "plain text")),
+    (200, UNSIZED, PROFILE, (200, {"name": "ravi"})),
+    (200, UNSIZED, b"plain text", (200, "plain text")),
 ], ids=["Chromium: a 200 with the 304's headers", "Selenium: the 304, with the kept body",
         "a 304 for a response that was not kept", "a 204 with the kept ETag, which is not a revalidation",
-        "a 200 with a body and no type, which is not a revalidation"])
+        "a 200 with a body and no type, which is not a revalidation",
+        "Chromium: a 200 with the headers of a 304 that has no length, and the kept body",
+        "a chunked 200 with no type and a body of its own, which is not a revalidation"])
 async def test_a_revalidated_response_is_what_the_page_got(status, headers, body, expected):
     # Firefox's form, a 304 with no body, is checked against a real browser in the Playwright journey.
     capture = NetworkCapture()

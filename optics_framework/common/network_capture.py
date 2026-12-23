@@ -69,32 +69,39 @@ class _KeptResponse:
     headers: dict[str, str]
     body: bytes
 
+    def as_the_page_got(self, raw: RawResponse, body: bytes | None) -> RawResponse:
+        """``raw``, a response that revalidates this one, as the page got it; ``body`` is what ``raw`` itself carried."""
+        # Chromium's 200 carries the 304's headers and no body or the kept one; other bytes are the response's own.
+        if raw.status == 200 and body and body != self.body:
+            return replace(raw, read_body=lambda: body)
+        updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
+        return replace(raw, status=self.status, headers={**self.headers, **updates}, read_body=lambda: self.body,
+                       body_size=len(self.body))
+
+
+def _may_carry_body(raw: RawResponse) -> bool:
+    return raw.status == 200 and raw.headers.get("content-length") != "0"
+
 
 class _Revalidations:
     """The last 200 of each GET with an ETag, so a revalidated response reports what the page got.
 
     A browser that kept a response asks the server whether it changed; on a 304 the page gets the kept response, with
     the 304's headers merged in. Drivers report that differently: the 304 itself (Firefox, Selenium), or a 200 that
-    carries the 304's headers, so no Content-Type and a Content-Length of 0 (Chromium).
+    carries the 304's headers, so no Content-Type, and no body or the kept one (Chromium).
     """
 
     def __init__(self, size: int) -> None:
         self._kept: dict[str, _KeptResponse] = {}
         self._size, self._used = size, 0
 
-    def kept_for(self, raw: RawResponse) -> RawResponse | None:
-        """``raw`` as the page got it when it revalidates a kept response, else None."""
+    def kept_for(self, raw: RawResponse) -> _KeptResponse | None:
+        """The kept response that ``raw`` may revalidate, else None."""
         kept = self._kept.get(raw.url) if raw.method == "GET" and not raw.page_asked_if_changed else None
         if kept is None or raw.headers.get("etag") != kept.etag:
             return None
-        # Only a 304, or Chromium's 200 with no type and no body, is a revalidation; any other response is its own answer.
-        chromium_form = (raw.status == 200 and not raw.headers.get("content-type")
-                         and raw.headers.get("content-length", "0") == "0")
-        if raw.status != 304 and not chromium_form:
-            return None
-        updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
-        return replace(raw, status=kept.status, headers={**kept.headers, **updates}, read_body=lambda: kept.body,
-                       body_size=len(kept.body))
+        # Only a 304, or Chromium's 200 that names no type, may be a revalidation; a 204 or an error is its own answer.
+        return kept if raw.status == 304 or (raw.status == 200 and not raw.headers.get("content-type")) else None
 
     def keep(self, raw: RawResponse, payload: bytes | None) -> None:
         etag = raw.headers.get("etag")
@@ -330,14 +337,19 @@ class NetworkCapture:
         """Store a completed response from a synchronous source using the shared policy."""
         if start.scope not in self._scopes:
             return
-        raw = self._revalidations.kept_for(raw) or raw
+        if (kept := self._revalidations.kept_for(raw)) is not None:
+            raw = kept.as_the_page_got(raw, raw.read_body() if _may_carry_body(raw) else None)  # type: ignore[arg-type]
         skip = _body_skip_reason(raw)
         payload = None if skip else raw.read_body()
         self._revalidations.keep(raw, payload)  # type: ignore[arg-type]
         self._finish_capture(start, raw, payload, skip)  # type: ignore[arg-type]
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
-        raw = self._revalidations.kept_for(raw) or raw
+        if (kept := self._revalidations.kept_for(raw)) is not None:
+            body = raw.read_body() if _may_carry_body(raw) else None
+            if inspect.isawaitable(body):
+                body = await body
+            raw = kept.as_the_page_got(raw, body)
         skip = _body_skip_reason(raw)
         payload = None if skip else raw.read_body()
         if inspect.isawaitable(payload):
