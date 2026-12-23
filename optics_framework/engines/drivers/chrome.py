@@ -207,6 +207,7 @@ def _network_action(method):
         self._network_action_active = True
         try:
             if network is not None:
+                network.action_started()
                 self._arm_network()
             result = method(self, *args, **kwargs)
             if network is not None and self._tab_id != network.tab:
