@@ -541,22 +541,43 @@ def test_back_on_the_opener_after_an_action_on_a_popup_chrome_would_not_debug_th
     assert response["body"] == {"signed_in": True}
 
 
-def test_a_wait_back_on_an_opener_chrome_would_not_debug_says_why_it_cannot_read_it(broker):
+@pytest.mark.parametrize("refused", [{7}, {7, 8}], ids=["the opener", "the opener and the popup"])
+def test_a_wait_back_on_an_opener_chrome_would_not_debug_says_why_it_cannot_read_it(broker, refused):
     network = FakeNetwork()
 
     def handler(method: str, params: dict[str, Any]) -> Any:
-        if method == "network.arm" and params["tabId"] == 7:
-            raise FakeError("not_scriptable", "Chrome lets no extension debug this page.")
+        if method == "network.arm" and params["tabId"] in refused:
+            raise FakeError("not_scriptable", f"Chrome lets no extension debug tab {params['tabId']}.")
         return network.handler(method, params)
 
     with FakeExtensionHost(label="Work", handler=handler):
         driver = _in_sign_in_popup(network)
         network.closed[8] = 7
-        with pytest.raises(OpticsError) as refused:
+        with pytest.raises(OpticsError) as why:
             driver.wait_for_response("/api/session", None, None, 0.5)
         driver.terminate()
 
-    assert refused.value.code == Code.E0105
+    assert why.value.code == Code.E0105
+    assert "Chrome lets no extension debug tab 7." in why.value.message
+
+
+def test_a_wait_on_a_tab_chrome_would_not_debug_says_when_the_browser_is_gone(broker):
+    network = FakeNetwork()
+    network.arm_error = FakeError("not_scriptable", "Cannot access a chrome:// URL")
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            raise FakeError("not_connected", "The browser is not connected.")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        with pytest.raises(OpticsError) as gone:
+            driver.wait_for_response("/api/orders", None, None, 0.5)
+        driver.terminate()
+
+    assert gone.value.code == Code.E0106
 
 
 @pytest.mark.parametrize("caps", [ATTACH, CAPTURE], ids=["without capture", "with capture"])

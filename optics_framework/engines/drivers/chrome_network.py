@@ -113,7 +113,7 @@ class ChromeNetwork:
         if tab_id != self.tab:
             return
         self.tab = back_to
-        if back_to is None or back_to in self._readers:
+        if back_to is None or back_to in self._readers or back_to in self._refusals:
             return
         if self._action_began is None:
             self._refusals[back_to] = (
@@ -145,7 +145,7 @@ class ChromeNetwork:
         # Even a zero-second wait reads the tab's events once, in the time one read may take.
         deadline = began + (timeout_s or _READ_TIMEOUT_MS / 1000)
         if tab_id in self._refusals:
-            self._raise_if_closed(tab_id, deadline)
+            self._raise_if_gone(tab_id, deadline)
             raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusals[tab_id]}")
         reader = self._readers.get(tab_id)
         if reader is None:
@@ -160,12 +160,12 @@ class ChromeNetwork:
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
         return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
 
-    def _raise_if_closed(self, tab_id: int, deadline: float) -> None:
-        """Raise the bridge's ``no_tab`` when ``tab_id`` has closed: the run may have a tab to go on in."""
+    def _raise_if_gone(self, tab_id: int, deadline: float) -> None:
+        """Raise E0106 when ``tab_id`` has closed, since the run may have a tab to go on in, or when the browser is lost."""
         try:
             self._take_events(tab_id, 0, deadline)
         except OpticsError as error:
-            if isinstance(error.__cause__, BridgeError) and wire_code(error.__cause__) == "no_tab":
+            if error.code == Code.E0106:
                 raise
 
     def _take_events(self, tab_id: int, since_seq: int, deadline: float) -> Any:
