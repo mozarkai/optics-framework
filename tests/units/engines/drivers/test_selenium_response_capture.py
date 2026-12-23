@@ -169,12 +169,18 @@ def test_a_request_the_action_made_counts_on_a_clock_that_ticks_every_15_ms(monk
         source.detach()
 
 
-def test_one_slow_reading_of_the_browsers_clock_does_not_let_an_earlier_request_count(monkeypatch):
-    now_ms, round_trips = [1_000_000.0], [80]
+@pytest.mark.parametrize("round_trips", [
+    pytest.param([80, 2, 2, 2, 2], id="one is slow"),
+    pytest.param([2, RuntimeError("the page is loading")], id="one fails"),
+])
+def test_one_bad_reading_of_the_browsers_clock_does_not_let_an_earlier_request_count(monkeypatch, round_trips):
+    now_ms, took_ms = [1_000_000.0], iter(round_trips)
 
     def browser_clock(script):
-        read = now_ms[0]
-        now_ms[0] += round_trips.pop() if round_trips else 2
+        read, took = now_ms[0], next(took_ms)
+        if isinstance(took, Exception):
+            raise took
+        now_ms[0] += took
         return read
 
     monkeypatch.setattr(selenium_network, "_wall_ms", lambda: now_ms[0])
