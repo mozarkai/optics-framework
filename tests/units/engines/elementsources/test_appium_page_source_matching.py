@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.engines.elementsources import appium_page_source
-from optics_framework.common.error import ElementNotFound
+from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 from tests.units.fake_appium import AppiumServer, appium_driver
 from tests.units.fakes import FakeTime
@@ -90,3 +90,30 @@ def test_strict_xpath_match_stops_only_xpath_loosening(source, config, xpath_loo
             src.locate(NEAR_LABEL_XPATH)
     text_stays_loose = not config.get("strict")
     assert src.check_elements([TEXT_INSIDE_A_LABEL]) == [text_stays_loose]
+
+
+ADD = '//android.widget.Button[@text="Add"]'
+
+
+@pytest.mark.parametrize(("index", "y"), [
+    pytest.param(None, 100, id="no index is the first match"),
+    pytest.param(0, 100, id="index 0"),
+    pytest.param(1, 200, id="index 1"),
+])
+def test_an_index_picks_that_match_of_an_xpath(source, index, y):
+    assert source().locate(ADD, index=index).rect["y"] == y
+
+
+@pytest.mark.parametrize(("xpath", "index"), [
+    pytest.param(ADD, 2, id="past the last match"),
+    pytest.param('//android.widget.Button[@text="add"]', 1, id="a healed match, which may match others"),
+])
+def test_an_xpath_without_that_match_is_not_found(source, xpath, index):
+    on_screen = source()
+    with pytest.raises(OpticsError) as caught:
+        on_screen.locate(xpath, index=index)
+    assert caught.value.code == Code.E0201
+
+
+def test_a_healed_xpath_still_finds_its_first_match(source):
+    assert source().locate('//android.widget.Button[@text="add"]').rect["y"] == 100
