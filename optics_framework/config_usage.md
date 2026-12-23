@@ -395,7 +395,7 @@ ocr_while_waiting: true  # on by default; set to false to turn off
 ```
 
 ### strict_xpath_match
-- What it does: An XPath locator must be on the screen as written; Optics no longer swaps in a nearby label when it is missing. For example, `//View[@content-desc="Payment"]` does not match "Payment to", and `@content-desc="Resend OTP"` does not match "Resend OTP after 00:67s". Text and OCR locators keep their loose matching. `strict_element_match: true` makes every locator exact, XPath included. Off by default.
+- What it does: On Appium, an XPath locator never matches another label: `@content-desc="Payment"` does not find "Payment to", and an id shared by two rows does not stand in for the text of one. By default it still finds the same label written with other capitals, spacing, quotes or closing punctuation (`@text="Sign In"` finds "Sign in"), and the same `resource-id` in another build of the app. With this on, it must match as written. Text and OCR locators keep their loose matching. `strict_element_match: true` makes every locator exact, XPath included. Off by default. To recover from a label that changed, use `ai_self_heal`, which reports the locator it used instead.
 ```bash
 strict_xpath_match: true
 ```

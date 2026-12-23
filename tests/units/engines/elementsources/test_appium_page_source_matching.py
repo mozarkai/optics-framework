@@ -67,26 +67,44 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
 
 
-NEAR_LABEL_PAGE = (
-    '<hierarchy rotation="0">'
-    '<android.view.View class="android.view.View" text="" content-desc="Payment successfull" bounds="[0,0][400,50]"/>'
-    '<android.widget.Button class="android.widget.Button" text="Back to home page" content-desc="" bounds="[0,100][400,150]"/>'
-    "</hierarchy>"
-)
-NEAR_LABEL_XPATH = '//android.view.View[@content-desc="Payment successful"]'
-TEXT_INSIDE_A_LABEL = "Back to home"
+def button(label, resource_id=""):
+    return (f'<hierarchy rotation="0"><android.widget.Button class="android.widget.Button" text="{label}" content-desc="" '
+            f'resource-id="{resource_id}" bounds="[0,0][400,50]"/></hierarchy>')
 
 
-@pytest.mark.parametrize("config, xpath_loosens", [
-    ({}, True),
-    ({"strict_xpath_match": True}, False),
-    ({"strict": True}, False),
+@pytest.mark.parametrize("config", [{}, {"strict_xpath_match": True}, {"strict": True}], ids=["default", "strict-xpath", "strict"])
+@pytest.mark.parametrize(("shown", "xpath"), [
+    pytest.param(button("Failed", "in.app:id/status"), '//*[@resource-id="in.app:id/status"][@text="Success"]', id="shared-id"),
+    pytest.param(button("Delete", "in.app:id/row"), '//*[@resource-id="in.app:id/row" and @text="Keep"]', id="shared-id-and"),
+    pytest.param(button("Help", "in.app:id/login_help"), '//*[@resource-id="in.app:id/login"]', id="longer-id"),
+    pytest.param(button("Resend OTP after 00:67s"), '//*[@text="Resend OTP"]', id="longer-label"),
+    pytest.param(button("Paused"), '//*[@text="Passed"]', id="close-spelling"),
+    pytest.param(button("Paused"), 'xpath=count(//*[@text="Passed"])', id="a-number"),
 ])
-def test_strict_xpath_match_stops_only_xpath_loosening(source, config, xpath_loosens):
-    src = source(page=NEAR_LABEL_PAGE, **config)
-    assert src.check_elements([NEAR_LABEL_XPATH]) == [xpath_loosens]
-    if not xpath_loosens:
-        with pytest.raises(ElementNotFound):
-            src.locate(NEAR_LABEL_XPATH)
-    text_stays_loose = not config.get("strict")
-    assert src.check_elements([TEXT_INSIDE_A_LABEL]) == [text_stays_loose]
+def test_an_xpath_never_finds_another_element(source, config, shown, xpath):
+    src = source(page=shown, **config)
+    assert src.check_elements([xpath]) == [False]
+    with pytest.raises(ElementNotFound):
+        src.locate(xpath)
+
+
+@pytest.mark.parametrize(("config", "found"), [({}, True), ({"strict_xpath_match": True}, False), ({"strict": True}, False)])
+@pytest.mark.parametrize(("shown", "xpath"), [
+    pytest.param(button("Sign in."), '//android.widget.Button[@text="Sign In"]', id="label"),
+    pytest.param(button("Pay", "in.app.debug:id/pay"), '//*[@resource-id="in.app:id/pay"]', id="id-in-another-build"),
+])
+def test_an_xpath_finds_the_same_element_written_differently_unless_strict(source, config, found, shown, xpath):
+    assert source(page=shown, **config).check_elements([xpath]) == [found]
+
+
+@pytest.mark.parametrize(("config", "found"), [({}, True), ({"strict_xpath_match": True}, True), ({"strict": True}, False)])
+def test_a_text_locator_finds_its_words_in_a_longer_label_unless_strict(source, config, found):
+    assert source(page=button("Back to home page"), **config).check_elements(["Back to home"]) == [found]
+
+
+@pytest.mark.parametrize(("shown", "text"), [("Light mode", "Night mode"), ("Save", "Saved"), ("Order skipped", "Order shipped")])
+def test_a_text_locator_never_finds_a_label_spelled_close_to_it(source, shown, text):
+    src = source(page=button(shown))
+    assert src.check_elements([text]) == [False]
+    with pytest.raises((ElementNotFound, RuntimeError)):
+        src.locate(text)
