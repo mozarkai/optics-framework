@@ -9,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.engines.elementsources.appium_find_element import find_nth
 from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
@@ -78,19 +79,23 @@ class AppiumPageSource(ElementSourceInterface):
             internal_logger.exception("Error finding element by text: %s: %s", xpath, e)
             raise RuntimeError("Error finding element by text.") from e
 
-    def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str) -> Any:
+    def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str, index: Optional[int] = None) -> Any:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             xpath, _ = self.driver.ui_helper.find_xpath(element, strict=utils.strict_xpath_match(self.driver))
-            if not xpath:
+            position = 0 if index is None else index
+            # Only an exact match comes back as the locator itself; a healed XPath stands for its first match.
+            if not xpath or (position and xpath != element):
                 raise ElementNotFound(element)
             try:
-                element_obj = driver.find_element(AppiumBy.XPATH, xpath)
-                return element_obj
+                element_obj = find_nth(driver, AppiumBy.XPATH, xpath, position)
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
             except Exception as e:
                 internal_logger.exception("Error finding element by xpath: %s: %s", xpath, e)
                 raise RuntimeError("Error finding element by xpath.") from e
+            if element_obj is None:
+                raise ElementNotFound(element)
+            return element_obj
         else:
             internal_logger.error(APPIUM_NOT_INITIALISED_MSG)
             raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
@@ -102,7 +107,7 @@ class AppiumPageSource(ElementSourceInterface):
         return element_type in ("Text",)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
-        """Return the located WebElement handle, or ``None`` for images; ``index`` selects among multiple matches and applies only to text locators."""
+        """Return the located WebElement handle, or ``None`` for images; ``index`` selects among multiple matches of a text or an exact XPath."""
         driver = self._require_webdriver()
         element_type = utils.determine_element_type(element)
 
@@ -113,7 +118,7 @@ class AppiumPageSource(ElementSourceInterface):
             if element_type == 'Text':
                 return self._locate_by_text(driver, element, element_type, index)
             if element_type == 'XPath':
-                return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type)
+                return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type, index)
         raise RuntimeError("Unknown element type.")
 
     def count(self, element: str) -> Optional[int]:
