@@ -22,7 +22,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
+from optics_framework.common import api_schema, expression, fallback, http_secrets, keyword_outcome, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
@@ -788,7 +788,8 @@ class FlowControl:
 
     def _module_passes(self, module: str) -> bool:
         try:
-            self.execute_module(module)
+            with keyword_outcome.answering():
+                self.execute_module(module)
         except Exception as e:
             internal_logger.warning(f"[_EVALUATE_CONDITIONS] Module '{module}' raised error: {e}.")
             return False
