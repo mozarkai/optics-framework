@@ -541,6 +541,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -554,6 +555,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        ``heal=False`` is for a keyword that no self-heal keyword can redo, so a heal never reports it done.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -574,7 +576,8 @@ class ActionKeyword:
                     later=() if is_aoi_used else fallback.later_values(element),
                 )
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
+                    value=value, heal=heal,
                 )
 
         return self._popup_step(func_name, element, attempt)
@@ -693,8 +696,7 @@ class ActionKeyword:
         value: str | None = None,
         heal: bool = True,
     ) -> Any:
-        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure. ``heal=False`` is for a
-        keyword that self-heal cannot redo, so a heal never reports it done."""
+        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -964,7 +966,7 @@ class ActionKeyword:
             if event_name:
                 self._event_sdk.capture_event(event_name)
 
-        self._locate_and_act(element, "upload_file", act, (paths,), index=index)
+        self._locate_and_act(element, "upload_file", act, (paths,), index=index, heal=False)
 
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """
@@ -1781,7 +1783,7 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "clear_element_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), heal=False,
         )
 
     def get_text(self, element: str, index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -1810,7 +1812,7 @@ class ActionKeyword:
 
         return self._locate_and_act(
             element, "get_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=False,
         )
 
     def sleep(self, duration: str) -> None:
