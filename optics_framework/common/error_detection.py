@@ -48,10 +48,9 @@ _BLOCK_END = "\x1e"
 _INLINE_TAGS = frozenset(
     "a abbr b bdi bdo br cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup time tt u var wbr".split()
 )
-_HIDDEN_HTML = 'head, noscript, option, [hidden], [style*="display"]'
-_NO_DISPLAY = re.compile(r"(?:^|;)\s*display\s*:\s*none", re.IGNORECASE)
-_VISIBILITY = re.compile(r"(?:^|;)\s*visibility\s*:", re.IGNORECASE)
-_INVISIBLE = re.compile(r"(?:^|;)\s*visibility\s*:\s*hidden", re.IGNORECASE)
+# A list box shows its options; what is chosen in a closed <select> is not in its markup.
+_NOT_SHOWN = "head, noscript, datalist, [hidden], select:not([multiple], [size]) option, select[size='1']:not([multiple]) option"
+_DECLARED = re.compile(r"(?:^|;)\s*(display|visibility)\s*:\s*([\w-]+)\s*(!\s*important)?", re.IGNORECASE)
 
 
 def _lines(texts: Iterable[str]) -> str:
@@ -82,13 +81,24 @@ def _html_text(page_source: str) -> str:
     return _lines(soup.get_text().split(_BLOCK_END))
 
 
+def _own_style(element: Any) -> Dict[str, str]:
+    """The ``display`` and ``visibility`` that the element's own style ends up with: the last of each, an important one first."""
+    declared = sorted(_DECLARED.findall(element.get("style", "")), key=lambda declaration: bool(declaration[2]))
+    return {name.lower(): value.lower() for name, value, _ in declared}
+
+
 def _drop_hidden(soup: Any) -> None:
-    for node in soup.select(_HIDDEN_HTML):
-        if not node.decomposed and (node.name in ("head", "noscript", "option") or node.has_attr("hidden") or _NO_DISPLAY.search(node["style"])):
-            node.decompose()
-    for node in soup.find_all(style=_INVISIBLE):
+    for node in soup.select(_NOT_SHOWN):
+        node.extract()
+    for node in soup.find_all(style=True):
+        if _own_style(node).get("display") == "none":
+            node.extract()
+    for node in soup.find_all(style=True):
+        if _own_style(node).get("visibility") not in ("hidden", "collapse"):
+            continue
         for text in node.find_all(string=True):
-            if text.find_parent(style=_VISIBILITY) is node:  # an element inside can set its own visibility
+            # An element inside can set its own visibility.
+            if text.find_parent(lambda parent: "visibility" in _own_style(parent)) is node:
                 text.extract()
 
 
