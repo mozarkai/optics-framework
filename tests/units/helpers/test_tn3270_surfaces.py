@@ -217,6 +217,7 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
 
 def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     fastmcp = pytest.importorskip("fastmcp")
+    pytest.importorskip("tnz", reason="the tn3270 extra drives the session this opens")
     monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1")
     monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
 
@@ -256,6 +257,7 @@ def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_live_controller_and_generate_for_tn3270(tmp_path: Path) -> None:
+    pytest.importorskip("tnz", reason="the tn3270 extra drives the session this opens")
     proj = _write_tn3270_project(tmp_path / "live_proj", "tn3270://127.0.0.1:3270")
     generate.generate_test_file(str(proj), framework="pytest", output_filename="generated_test.py")
     reqs = (proj / "generated" / "requirements.txt").read_text(encoding="utf-8")
