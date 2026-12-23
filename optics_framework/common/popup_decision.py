@@ -23,7 +23,10 @@ def way_out(decider: Decider, screen: PopupScreen, step: Mapping[str, str]) -> t
     texts = screen.texts()
     if not texts:
         return None, None
-    ways = {str(n): way for n, way in enumerate(screen.ways_out()[:MAX_CHOICES], 1)}
+    ways_out = screen.ways_out()
+    keys = [way for way in ways_out if way.action.type != "tap"]  # they come last, and a long page must not push them out
+    taps = [way for way in ways_out if way.action.type == "tap"]
+    ways = {str(n): way for n, way in enumerate([*taps[:MAX_CHOICES - len(keys)], *keys], 1)}
     options = [Option(key, way.label) for key, way in ways.items()]
     element = step.get("element", "")
     context = "\n".join([

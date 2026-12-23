@@ -222,6 +222,17 @@ class PopupGuard:
 
     def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False, quiet: bool = False) -> Outcome:
         screen = self._read()
+        rule, matched, being_dismissed = self._matching(rules, screen)
+        if rule is not None:
+            return self._handle(rule, screen, check, matched)
+        if may_be_unknown and not being_dismissed:
+            return self._without_rule(rules, screen, check)
+        if not quiet:
+            self._event(check, Verdict.NONE.value, screen=screen)
+        return NO_POPUP
+
+    def _matching(self, rules: List[PopupRule], screen: PopupScreen) -> Tuple[Optional[PopupRule], List[str], bool]:
+        """The first rule that matches and is not at work, what matched, and whether one that is at work matches."""
         being_dismissed = False
         for rule in rules:
             matched = screen.matches(rule.detect)
@@ -230,22 +241,21 @@ class PopupGuard:
             elif rule.name in self._running:
                 being_dismissed = True
             else:
-                return self._handle(rule, screen, check, matched)
-        if may_be_unknown and not being_dismissed:
-            return self._without_rule(screen, check)
-        if not quiet:
-            self._event(check, Verdict.NONE.value, screen=screen)
-        return NO_POPUP
+                return rule, matched, being_dismissed
+        return None, [], being_dismissed
 
-    def _without_rule(self, screen: PopupScreen, check: str) -> Outcome:
+    def _without_rule(self, rules: List[PopupRule], screen: PopupScreen, check: str) -> Outcome:
         """The decision model's choice about a screen no rule matches; without one, a declared dialog stops the step."""
         if self._no_popup:
             return NO_POPUP
         decision, chosen = way_out(self._decider, screen, self._step) if self._decider is not None else (None, None)
         if decision is not None and chosen is not None:
-            # The model took its time, so the control is looked for again: by now its place may hold something else.
+            # The model took its time: by now a rule may match, and the control's place may hold something else.
             self._screen = None
             now = self._read()
+            rule, matched, _ = self._matching(rules, now)
+            if rule is not None:
+                return self._handle(rule, now, check, matched)
             # Once the dialog is gone, the same label is a control of the page behind it.
             ways = now.ways_out() if now.has_dialog() == screen.has_dialog() else []
             choice = Choice(decision, chosen.label, next((way for way in ways if way.label == chosen.label), None))
