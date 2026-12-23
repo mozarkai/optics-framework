@@ -265,6 +265,21 @@ class PopupModel(ScriptedDecisionModel):
         return Decision((chosen,), self.reason, "fake")
 
 
+class ClosesDialogs(PopupModel):
+    """Closes a popup that has a Close button, and sees none on any other screen."""
+
+    def __init__(self):
+        super().__init__("")
+
+    def decide(self, situation, options):
+        self.label = "tap Close" if any(option.text == "tap Close" for option in options) else "none"
+        return super().decide(situation, options)
+
+
+def rate_us_dialog():
+    return Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER, closes=True)], dialog=True)
+
+
 class TestAPopupNoRuleCovers:
     """The session's ``popup_handling`` model decides, with no rule and no self-heal."""
 
@@ -351,12 +366,18 @@ class TestAPopupNoRuleCovers:
             action.press_element("Balance card")
         assert (caught.value.code, phone.taps) == (Code.E0407, spots[:2])
 
-    def test_a_wait_for_an_element_to_go_asks_once(self, tmp_path, fake_time):
-        phone, model = Phone([Node("Loading", CARD), Node("0%", SAVINGS)]), PopupModel("none")
+    @pytest.mark.parametrize(("dialogs", "questions", "taps"), [
+        pytest.param([], 1, [], id="once"),
+        pytest.param([rate_us_dialog()], 2, [MAYBE_LATER], id="again about a dialog that comes up"),
+    ])
+    def test_a_wait_for_an_element_to_go_asks(self, tmp_path, fake_time, dialogs, questions, taps):
+        phone, model = Phone([Node("Loading", CARD), Node("0%", SAVINGS)]), ClosesDialogs()
         original = phone.find
 
         def progresses(text, index=0):
             phone.app[1] = Node(f"{len(phone.lookups)}%", SAVINGS)
+            if model.shown and dialogs:
+                phone.layers.append(dialogs.pop())
             return original(text, index)
 
         phone.find = progresses
@@ -367,7 +388,7 @@ class TestAPopupNoRuleCovers:
         with pytest.raises(OpticsError) as caught:
             keywords.flow_control.execute_module("check")
         assert "visible but expected invisible" in caught.value.message
-        assert len(model.shown) == 1
+        assert (len(model.shown), phone.taps) == (questions, taps)
 
     def test_the_tap_goes_to_the_dialogs_own_control(self, decided):
         close = Node("Close", MAYBE_LATER, closes=True)
@@ -425,6 +446,17 @@ class TestAPopupNoRuleCovers:
 
         decided(phone, Slow("")).action_keyword.press_element("Balance card")
         assert phone.taps == taps
+
+    def test_a_dialog_that_comes_up_while_the_model_sees_no_popup_is_another_question(self, decided):
+        phone = Phone(app(), Layer([Node("Loading", SAVINGS)]))
+
+        class Slow(ClosesDialogs):
+            def decide(self, situation, options):
+                phone.layers[:] = [rate_us_dialog()]
+                return super().decide(situation, options)
+
+        decided(phone, Slow()).action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
 
     def test_a_dialog_that_comes_up_while_the_model_fails_to_answer_stops_the_step(self, decided):
         phone, llm = Phone(app(), promotion()), ScriptedModel({"action": "give_up", "reason": "it is not here"})

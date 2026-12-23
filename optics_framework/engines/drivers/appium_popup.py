@@ -132,14 +132,20 @@ class AppiumScreen:
         system = dialog is not None and (dialog.tag == "XCUIElementTypeAlert" or dialog.get("package") in ANDROID_SYSTEM_PACKAGES)
         return "system_alert" if system else "in_app"
 
-    def popup_text(self) -> str:
+    def _shown(self) -> List[Any]:
+        """The nodes that show in the dialog, or on the whole screen when it has none."""
+        if self.root is None:
+            return []
         dialog = self.dialog()
-        return " ".join(self._texts(dialog.iter() if dialog is not None else self.nodes))[:TEXT_LIMIT]
+        inside = set(dialog.iter() if dialog is not None else self.nodes)
+        return [node for node in shown_nodes(self.root) if node in inside]
+
+    def popup_text(self) -> str:
+        return " ".join(self._texts(self._shown()))[:TEXT_LIMIT]
 
     def popup_title(self) -> str:
         """The first text of the dialog, which is what names it; a rule written from it keeps to that."""
-        dialog = self.dialog()
-        return next(iter(self._texts(dialog.iter() if dialog is not None else self.nodes)), "")[:TEXT_LIMIT]
+        return next(iter(self._texts(self._shown())), "")[:TEXT_LIMIT]
 
     def chained_page_id(self) -> Optional[str]:
         """Open native/web dialogs must stop matching the rule rather than advancing on inline text edits."""
@@ -153,8 +159,8 @@ class AppiumScreen:
             return [way("alert", button) for button in self._alert_buttons]
         if self.root is None:
             return []
-        dialog, path = self.dialog(), self.root.getroottree().getpath
-        reachable = [node for node in (dialog.iter() if dialog is not None else self.nodes) if _centre(node)]
+        path = self.root.getroottree().getpath
+        reachable = [node for node in self._shown() if _centre(node)]
         controls = taps((text, path(node)) for text, node in self._by_text(reachable).items())
         return controls + ([way("back")] if self.platform == "android" else [])
 

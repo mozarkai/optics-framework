@@ -84,9 +84,16 @@ class TestPointOf:
         assert AppiumScreen(source).point_of(target) == point
 
 
-def test_texts_are_those_that_show():
-    screen = AppiumScreen(android(node(BUTTON, text="Account 1234", displayed="false"), node(BUTTON, text="Later")))
-    assert screen.texts() == ["Later"]
+def test_a_model_is_told_only_what_shows():
+    at = {"bounds": "[100,200][300,260]"}
+    hidden = f'<n displayed="false">{node(BUTTON, text="Later", **at)}</n>' + node(text="Account 1234", displayed="false")
+    screen = AppiumScreen(android(
+        '<n resource-id="in.app:id/parentPanel">' + hidden + node(text="Rate Us") + node(BUTTON, text="Later", **at) + "</n>",
+        node(text="Balance 99", displayed="false"),
+    ))
+    assert screen.texts() == ["Rate Us", "Later"]
+    assert (screen.popup_title(), screen.popup_text()) == ("Rate Us", "Rate Us Later")
+    assert [(way.label, way.action.target) for way in screen.ways_out()[:-1]] == [("tap Later", "/hierarchy/n/android.widget.Button")]
 
 
 class TestMatches:
