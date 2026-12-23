@@ -23,7 +23,7 @@ from optics_framework.common.logging_config import is_secret_entry, mask_secret_
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_section_kinds
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
-from optics_framework.common.utils import parse_json, split_store_as, walk_project
+from optics_framework.common.utils import cached_signature, parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
@@ -48,10 +48,8 @@ def _sdk_parameters(method_name: str) -> Optional[frozenset]:
     method = _sdk_method(method_name)
     if method is None:
         return None
-    try:
-        return frozenset(inspect.signature(method).parameters) - {"self"}
-    except (TypeError, ValueError):
-        return None
+    signature = cached_signature(method)
+    return None if signature is None else frozenset(signature.parameters) - {"self"}
 
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
@@ -76,11 +74,10 @@ def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...
         return (), ()
 
     def names(method: Any) -> Tuple[str, ...]:
-        try:
-            parameters = inspect.signature(method).parameters.values()
-        except (TypeError, ValueError):
+        signature = cached_signature(method)
+        if signature is None:
             return ()
-        return tuple(p.name for p in parameters if p.name != "self" and p.kind in _POSITIONAL)
+        return tuple(p.name for p in signature.parameters.values() if p.name != "self" and p.kind in _POSITIONAL)
 
     runner = _runner_keyword(method_name)
     sdk = getattr(Optics, method_name, None)
@@ -372,7 +369,7 @@ def _fallback_parameters(method_name: str) -> tuple[tuple[str, ...], frozenset[s
     method = getattr(Optics, method_name, None)
     if method is None:
         return (), frozenset()
-    positional = tuple(name for name in inspect.signature(method).parameters if name != "self")
+    positional = tuple(name for name in cached_signature(method).parameters if name != "self")
     return positional, frozenset(_extract_fallback_keys(method))
 
 

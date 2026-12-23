@@ -13,7 +13,6 @@ from typing import (
     ParamSpec,
 )
 from functools import wraps
-import inspect
 import json
 import os
 from pathlib import Path
@@ -99,7 +98,7 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         if target is None:
             return func(self, *args, **kwargs)
         use_secrets(target.session.elements.secrets)
-        bound = inspect.signature(func).bind(self, *args, **kwargs)
+        bound = utils.cached_signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
         fallback_lists = {
@@ -121,7 +120,7 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
 def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
     """The decorated keyword is only its signature: each call goes to the same-named method of the API object ``owner``."""
     def decorate(stub: T) -> T:
-        signature = inspect.signature(stub)
+        signature = utils.cached_signature(stub)
 
         @wraps(stub)
         def call(self, *args: Any, **kwargs: Any) -> Any:

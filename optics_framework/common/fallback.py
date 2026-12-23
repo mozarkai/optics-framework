@@ -1,5 +1,4 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
-import inspect
 import math
 import time
 from collections import deque
@@ -104,7 +103,9 @@ def normalize_values(name: str, val: Any) -> list[str]:
 
 def check_arity(method: Callable[..., Any], count: int, keyword: str) -> None:
     """Refuse ``count`` positional values ``method`` cannot take, before any of them is tried."""
-    signature = inspect.signature(method)
+    signature = utils.cached_signature(method)
+    if signature is None:
+        return
     params = [p for p in signature.parameters.values() if p.name != "self"]
     try:
         signature.replace(parameters=params).bind(*range(count))
