@@ -1665,11 +1665,15 @@ def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_where_the_
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("first_page", [
+    "src='first.html'",
+    "srcdoc=\"<p>First frame page</p><a href='second.html'>Next frame page</a>\"",
+], ids=["src", "srcdoc"])
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-def test_go_back_in_a_tab_returns_a_frame_to_its_earlier_page_then_closes_the_tab(tmp_path, engine):
+def test_go_back_in_a_tab_returns_a_frame_to_its_earlier_page_then_closes_the_tab(tmp_path, engine, first_page):
     pages = {
         "outer.html": "<title>Outer</title><a href='framed.html' target='_blank'>Open tab</a>",
-        "framed.html": "<title>Framed</title><iframe src='first.html' style='width: 400px; height: 150px'></iframe>",
+        "framed.html": f"<title>Framed</title><iframe {first_page} style='width: 400px; height: 150px'></iframe>",
         "first.html": "<p>First frame page</p><a href='second.html'>Next frame page</a>",
         "second.html": "<p>Second frame page</p>",
     }

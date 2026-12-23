@@ -1552,6 +1552,7 @@ class Playwright(DriverInterface):
         timeout_ms = self._navigation_timeout_ms()
         wait_until = self._setting("navigation_wait_until", "domcontentloaded")
         frames: asyncio.Queue[Frame] = asyncio.Queue()
+        urls = {frame: frame.url for frame in page.frames}
         # Playwright reports every navigation of the main frame, one within the document included (a pushState
         # entry at the same URL), whatever the page's origin or its own scripts.
         moved = False
@@ -1566,6 +1567,8 @@ class Playwright(DriverInterface):
         page.on("framenavigated", on_navigated)
         started = time.monotonic()
         back = asyncio.create_task(page.go_back(timeout=timeout_ms, wait_until=wait_until))
+        # A back that times out after a frame went back is not this step's failure, and asyncio must not log it.
+        back.add_done_callback(lambda task: task.cancelled() or task.exception())
         navigated: asyncio.Task[Frame] | None = None
         frame_back = False
         try:
@@ -1574,7 +1577,8 @@ class Playwright(DriverInterface):
                 navigated = asyncio.create_task(frames.get())
                 await asyncio.wait((back, navigated), return_when=asyncio.FIRST_COMPLETED)
                 if navigated.done() and not moved:
-                    frame_back = await self._went_back_in(navigated.result(), started, wait_until, timeout_ms)
+                    frame = navigated.result()
+                    frame_back = await self._went_back_in(frame, urls.get(frame), started, wait_until, timeout_ms)
             if not frame_back:
                 await back
         finally:
@@ -1587,19 +1591,28 @@ class Playwright(DriverInterface):
             await page.close()
 
     @staticmethod
-    async def _went_back_in(frame: Frame, started: float, wait_until: str, timeout_ms: int) -> bool:
-        """Whether ``frame`` now shows a document it loaded from history since ``started`` (a ``time.monotonic()``),
-        not one it loaded on its own (an ad that reloads) or a change within an older document (replaceState, a hash).
-        When it does, waits for the frame's ``wait_until`` load state first; ``commit`` is not one."""
+    async def _went_back_in(
+        frame: Frame, earlier_url: str | None, started: float, wait_until: str, timeout_ms: int
+    ) -> bool:
+        """Whether ``frame``, at ``earlier_url`` before the back, now shows a document it loaded from history since
+        ``started`` (a ``time.monotonic()``), not one it loaded on its own (an ad that reloads) or a change within an
+        older document (replaceState, a hash). When it does, waits for the frame's ``wait_until`` load state first;
+        ``commit`` is not one."""
         try:
             kind, age_ms = await frame.evaluate("[performance.getEntriesByType('navigation')[0]?.type, performance.now()]")
         except PlaywrightError:
             return False
         # The document's age, not a clock time: the browser may run on another machine, and a page may mock Date.
-        if kind != "back_forward" or age_ms > (time.monotonic() - started) * 1000:
+        # WebKit gives a srcdoc document no navigation entry, so a frame back from another page to its srcdoc counts.
+        from_history = kind == "back_forward" or (
+            kind is None and frame.url == "about:srcdoc" and earlier_url not in (None, "about:srcdoc")
+        )
+        elapsed_ms = (time.monotonic() - started) * 1000
+        if not from_history or age_ms > elapsed_ms:
             return False
         if wait_until != "commit":
-            await frame.wait_for_load_state(wait_until, timeout=timeout_ms)
+            # Playwright reads a timeout of 0 as no timeout.
+            await frame.wait_for_load_state(wait_until, timeout=max(1, timeout_ms - elapsed_ms))
         return True
 
     def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
