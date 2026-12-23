@@ -118,7 +118,7 @@ class PlaywrightPopupScreen(BlankScreen):
         # A text beside others in its element is offered as the whole of it, which is what a tap on the element hits; not
         # with a control inside, which could get that tap.
         holders = dict.fromkeys(node.getparent() if node.is_text else node.getparent().getparent() for node, _ in self._text_nodes(scope))
-        plain = (holder for holder in holders if holder in self._places and not holder.xpath(f".//*[{_CONTROL}]"))
+        plain = (holder for holder in holders if holder in self._places and not holder.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"))
         texts = [(text, self._places[holder]) for holder in plain if (text := self._shown_in(holder)) not in labels]
         return [
             *taps(controls),

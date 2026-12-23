@@ -84,6 +84,11 @@ class TestPointOf:
         assert AppiumScreen(source).point_of(target) == point
 
 
+def test_texts_are_those_that_show():
+    screen = AppiumScreen(android(node(BUTTON, text="Account 1234", displayed="false"), node(BUTTON, text="Later")))
+    assert screen.texts() == ["Later"]
+
+
 class TestMatches:
     @pytest.mark.parametrize(("detect", "matched", "missed"), [
         pytest.param({"text_contains": ["nothing", "rate"]}, ["text_contains"], "", id="one of several texts"),
