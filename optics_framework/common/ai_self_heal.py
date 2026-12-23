@@ -76,6 +76,9 @@ _SETTLE_SECONDS = 1.5
 # What the model sees in place of the failed keyword's typed value; it never sees the value itself.
 VALUE_PLACEHOLDER = "<value>"
 
+# The heal keywords that only bring something else into view.
+SCREEN_MOVES = ("scroll", "swipe_by_percentage")
+
 
 @dataclass
 class HealContext:
@@ -107,9 +110,12 @@ class HealContext:
         return action.keyword in TYPED_VALUE_PARAMS and self.value is not None and action.params[1:2] in ([], [""], [VALUE_PLACEHOLDER])
 
     def accepts_done(self, steps: List[Tuple[str, List[str]]]) -> bool:
-        """Whether a "done" may end the heal: always after an act ran; otherwise once a keyword in the heal passed, and never
-        for a keyword that types a value, which only typing that value completes."""
-        return self.act_ran or (self.value is None and bool(steps))
+        """Whether a "done" may end the heal: always after an act ran; otherwise once a keyword in the heal that could have
+        done the step passed. Moving the screen does only a step that moves it, and only typing the value does one that types."""
+        if self.act_ran:
+            return True
+        moves = self.intent_keyword.startswith(("scroll", "swipe"))
+        return self.value is None and any(moves or keyword not in SCREEN_MOVES for keyword, _ in steps)
 
 
 @dataclass

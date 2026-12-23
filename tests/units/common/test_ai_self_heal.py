@@ -65,9 +65,13 @@ class TestPressElement:
         ("keyword", "params", "replies"),
         [
             pytest.param("press_element", ("Sign in",), (DONE,), id="press-done-at-once"),
+            pytest.param("press_element", ("Sign in",), (SCROLL_DOWN, DONE, DONE), id="press-scroll-then-done"),
             pytest.param("enter_text", ("Sign in", "s3cret"), (DONE,), id="type-done-at-once"),
             pytest.param("enter_text", ("Sign in", "s3cret"), (PRESS_WELCOME, DONE), id="type-press-field-then-done"),
             pytest.param("enter_text", ("Sign in", "s3cret"), ({**PRESS_WELCOME, "completed": True},), id="type-press-field-completed"),
+            pytest.param("get_text", ("Balance",), (PRESS_WELCOME, DONE), id="read-press-then-done"),
+            pytest.param("clear_element_text", ("Search",), (PRESS_WELCOME, DONE), id="clear-press-then-done"),
+            pytest.param("upload_file", ("Attach", __file__), (PRESS_WELCOME, DONE), id="upload-press-then-done"),
         ],
     )
     def test_a_heal_that_never_did_the_step_leaves_it_failed(self, tmp_path, keyword, params, replies):
@@ -90,6 +94,11 @@ class TestPressElement:
         model = ScriptedModel(SCROLL_DOWN, {**PRESS_LOGIN, "completed": False}, DONE)
         phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
         assert phone.taps == [LOGIN]
+
+    def test_a_swipe_heals_a_step_that_swipes(self, tmp_path):
+        phone, model = below_the_fold(), ScriptedModel(SCROLL_DOWN, DONE)
+        phone_keywords(phone, tmp_path, llm=model).action_keyword.scroll_from_element("Carousel", "down", "50")
+        assert phone.swipes == ["down"]
 
     def test_a_second_refused_done_ends_the_heal(self, tmp_path):
         phone, model = below_the_fold(), ScriptedModel(DONE, DONE, SCROLL_DOWN, PRESS_LOGIN)
