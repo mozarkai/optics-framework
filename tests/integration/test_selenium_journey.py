@@ -127,12 +127,16 @@ def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, 
     assert run_project(project, use_printer=False) is True
 
 
-def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
+def test_visible_text_is_found_however_it_is_written(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",
         "Assert Presence,items in cart,2",
         "Press Element,Save draft",
         "Assert Presence,hit draft",
+        "Press Element,Cart [3]",
+        "Assert Presence,hit cart,2",
+        "Press Element,#Trending",
+        "Assert Presence,hit tag,2",
     ])
     assert run_project(project, use_printer=False) is True
 
