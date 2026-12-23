@@ -115,9 +115,11 @@ class PlaywrightPopupScreen(BlankScreen):
             elif name := control.get("aria-label"):
                 icons.setdefault(f"{name} (icon)", self._places[control])
         labels = {shown for shown, _ in controls}
-        # A text beside others in its element is offered as the whole of it, which is what a tap on the element hits.
+        # A text beside others in its element is offered as the whole of it, which is what a tap on the element hits; not
+        # with a control inside, which could get that tap.
         holders = dict.fromkeys(node.getparent() if node.is_text else node.getparent().getparent() for node, _ in self._text_nodes(scope))
-        texts = [(text, self._places[holder]) for holder in holders if holder in self._places and (text := self._shown_in(holder)) not in labels]
+        plain = (holder for holder in holders if holder in self._places and not holder.xpath(f".//*[{_CONTROL}]"))
+        texts = [(text, self._places[holder]) for holder in plain if (text := self._shown_in(holder)) not in labels]
         return [
             *taps(controls),
             *(WayOut(f"tap {label}", PopupAction(type="tap", target=place)) for label, place in icons.items() if label not in labels),
