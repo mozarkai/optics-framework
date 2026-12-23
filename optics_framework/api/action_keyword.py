@@ -323,16 +323,15 @@ class ActionKeyword:
         self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
-        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
+        self._decider: Decider = builder.get_decider()
+        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run, decider=self._decider)
         # AI self-heal (last-resort fallback). Inert unless explicitly toggled on AND an
         # llm_models entry is enabled. Fetching the LLM is guarded: a misconfiguration
         # (e.g. the engine's optional extra missing) must disable the feature, not
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
-        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
-            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -864,7 +863,7 @@ class ActionKeyword:
         return check
 
     def _popup_before_self_heal(self, retry: bool = True) -> bool:
-        """A popup may be why nothing was found: retry the step once a rule has dismissed it, or fail the step here
+        """A popup may be why nothing was found: retry the step once a rule or the model has dismissed it, or fail the step here
         rather than let self-heal guess at a screen nobody planned for. With ``retry`` off, because an act ran and
         failed and a retry could repeat it, True says a popup was dismissed."""
         if not self._popup.active:

@@ -1,6 +1,17 @@
-from typing import List, Optional, Protocol, Sequence, Tuple
+from typing import Iterable, List, Optional, Protocol, Sequence, Tuple
 
-from optics_framework.common.models import PopupDetect
+from optics_framework.common import utils
+from optics_framework.common.models import PopupAction, PopupDetect
+
+_MAX_LABEL = 40
+
+
+def taps(texts: Iterable[str]) -> List[PopupAction]:
+    """A tap on each text that can be a control's label: a longer one is a sentence."""
+    return [
+        PopupAction(type="tap", target=text) for text in dict.fromkeys(texts)
+        if len(text) <= _MAX_LABEL and utils.determine_element_type(text) == "Text"
+    ]
 
 
 class PopupScreen(Protocol):
@@ -43,6 +54,14 @@ class PopupScreen(Protocol):
     def chained_page_id(self) -> Optional[str]:
         """Full screen signature for paged/full-screen terminals where chained prompts overwrite the screen; None otherwise."""
 
+    def texts(self) -> List[str]:
+        """Each text shown, in reading order."""
+        ...
+
+    def ways_out(self) -> List[PopupAction]:
+        """What could close a popup here: a tap on each short text, only the dialog's when the platform declares one, then the platform's keys."""
+        ...
+
 
 class BlankScreen:
     """The screen of a driver that cannot read popups: nothing matches and no dialog is seen."""
@@ -77,3 +96,9 @@ class BlankScreen:
 
     def chained_page_id(self) -> Optional[str]:  # NOSONAR a blank screen cannot identify chained pages
         return None
+
+    def texts(self) -> List[str]:
+        return []
+
+    def ways_out(self) -> List[PopupAction]:
+        return []

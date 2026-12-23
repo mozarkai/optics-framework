@@ -203,9 +203,9 @@ BLE sessions with OCR can also dismiss known popups through `popup_rules`. Match
 `detect.text_contains` and tap the text in
 `action.target`. Each dismissal check captures a new screen; failed OCR reads cannot
 confirm dismissal. Low-confidence OCR noise is filtered out as an empty screen.
-Resource-ID and XPath rules do not match on BLE. Unknown-popup detection recognizes only separated top
-banners with an isolated Dismiss, Close, Not now or Maybe later control; use a named rule for
-sheets and other overlays.
+Resource-ID and XPath rules do not match on BLE. Text alone does not show what is a popup, so on
+BLE only a named rule or the `popup_handling` model (`decision_models` in the
+[configuration reference](https://optics-framework.org/docs/reference/config?ref=readme)) handles one.
 
 `config.yaml` sets the driver and how to find elements. Each section is a list in order of priority, and each entry has an `enabled` flag. Enable a second driver and it becomes a fallback.
 
