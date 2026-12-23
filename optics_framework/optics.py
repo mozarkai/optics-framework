@@ -599,8 +599,8 @@ class Optics:
         :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
         overwrite same-code earlier entries).
 
-        ``match_string`` is matched against on-screen text as a case-insensitive
-        substring (not a regex).
+        ``match_string`` is found, in any case, only as whole words of one
+        on-screen text, so ``ABEND`` is not in ``abendoned``. It is not a regex.
 
         CSV loading is the responsibility of the runner/CLI layer; use the
         auto-discovered ``error_definitions.csv`` file in the project folder

@@ -6,7 +6,7 @@ one place.
 """
 import re
 import xml.etree.ElementTree as ET  # nosec B405
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.text_match import holds_words
@@ -48,8 +48,10 @@ _BLOCK_END = "\x1e"
 _INLINE_TAGS = frozenset(
     "a abbr b bdi bdo br cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup time tt u var wbr".split()
 )
-_HIDDEN_HTML = 'head, noscript, option, [hidden], [style*="display"], [style*="visibility"]'
-_HIDING_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+_HIDDEN_HTML = 'head, noscript, option, [hidden], [style*="display"]'
+_NO_DISPLAY = re.compile(r"(?:^|;)\s*display\s*:\s*none", re.IGNORECASE)
+_VISIBILITY = re.compile(r"(?:^|;)\s*visibility\s*:", re.IGNORECASE)
+_INVISIBLE = re.compile(r"(?:^|;)\s*visibility\s*:\s*hidden", re.IGNORECASE)
 
 
 def _lines(texts: Iterable[str]) -> str:
@@ -71,13 +73,23 @@ def _html_text(page_source: str) -> str:
     except (ValueError, TypeError) as exc:
         internal_logger.warning("Failed to parse HTML page source: %s", exc)
         return ""
-    for node in soup.select(_HIDDEN_HTML):
-        if not node.decomposed and (node.name in ("head", "noscript", "option") or node.has_attr("hidden") or _HIDING_STYLE.search(node["style"])):
-            node.decompose()
+    _drop_hidden(soup)
     for node in soup.find_all(lambda tag: tag.name not in _INLINE_TAGS):
         node.insert_before(_BLOCK_END)
         node.insert_after(_BLOCK_END)
-    return _lines(soup.get_text(separator=" ").split(_BLOCK_END))
+    for node in soup.find_all("br"):
+        node.insert_after(" ")
+    return _lines(soup.get_text().split(_BLOCK_END))
+
+
+def _drop_hidden(soup: Any) -> None:
+    for node in soup.select(_HIDDEN_HTML):
+        if not node.decomposed and (node.name in ("head", "noscript", "option") or node.has_attr("hidden") or _NO_DISPLAY.search(node["style"])):
+            node.decompose()
+    for node in soup.find_all(style=_INVISIBLE):
+        for text in node.find_all(string=True):
+            if text.find_parent(style=_VISIBILITY) is node:  # an element inside can set its own visibility
+                text.extract()
 
 
 def extract_visible_text(page_source: str) -> str:
@@ -131,8 +143,9 @@ def detect_errors_in_text(
     between callers; the core fields are always present.
 
     ``matched_on`` is ``"match_string"`` when the ``match_string`` column
-    triggered the match, or ``"code"`` when only the ``error_code`` was present. A code with several definitions gives one entry per match
-    string found, or one entry, with its first definition, for the code alone.
+    triggered the match, or ``"code"`` when only the ``error_code`` was present.
+    A code with several definitions gives one entry per match string found, or
+    one entry, with its first definition, for the code alone.
     """
     lines = [_whole_numbers(line) for line in searchable.splitlines()]
 

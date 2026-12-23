@@ -326,8 +326,7 @@ class SystemAlertStrategy(LocatorStrategy):
         alert = self._read_alert()
         if not alert:
             return ""
-        parts = [alert[0].strip(), *alert[1]]
-        return "\n".join(part for part in parts if part)
+        return "\n".join(filter(None, (" ".join(part.split()) for part in (alert[0], *alert[1]))))
 
     def locate(self, element: str, index: int = 0) -> Optional[AlertButton]:
         buttons = self._read_alert_buttons()
