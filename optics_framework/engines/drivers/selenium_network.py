@@ -202,14 +202,15 @@ class BidiNetworkSource:
     def _read_clock(self, driver: Any) -> None:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
         self._clock_offset_ms, self._action_ms = None, float("-inf")
-        readings = []
+        readings: list[tuple[float, float, float]] = []
         try:
             for _ in range(_CLOCK_READINGS):
                 before = _wall_ms()
                 browser_ms = float(driver.execute_script("return Date.now()"))
                 readings.append((_wall_ms() - before, before, browser_ms))
-        except Exception as e:  # without the clock, only the order events arrive in decides
-            internal_logger.debug("[Selenium] The browser's clock was not read: %s", e)
+        except Exception as e:
+            internal_logger.debug("[Selenium] The browser's clock was read %d times, then: %s", len(readings), e)
+        if not readings:  # only the order events arrive in decides
             return
         # A reading can be off by half its round trip, and on a busy machine one of them can be slow.
         took, before, browser_ms = min(readings)
