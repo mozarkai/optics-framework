@@ -13,7 +13,7 @@ from typing import Any, NamedTuple, NoReturn, Optional
 from optics_framework.common.error import Code, OpticsError, PartlyActed, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
-from optics_framework.common.session_logs import LogRecord
+from optics_framework.common.session_logs import LogReader, LogRecord
 
 
 @dataclass(frozen=True)
@@ -304,6 +304,10 @@ class DriverInterface(ABC):
 
     def supports(self, capability: str) -> bool:
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
+        if capability == "read_logs":
+            if getattr(self, "_attached_log_reader", None) is not None:
+                return True
+            return type(self).read_logs is not DriverInterface.read_logs and not _only_refuses(type(self).read_logs)
         return not _only_refuses(getattr(type(self), capability))
 
     def session_notes(self) -> list[str]:
@@ -357,10 +361,22 @@ class DriverInterface(ABC):
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
 
+    def attach_log_reader(self, reader: Optional[LogReader]) -> None:
+        """Hands the driver a side-channel log reader (such as USB logs), or None to detach."""
+        self._attached_log_reader = reader
+
+    def _close_log_reader(self) -> None:
+        reader = getattr(self, "_attached_log_reader", None)
+        if reader is not None:
+            reader.close()
+
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read.
 
         With ``own_only``, a source that cannot yet tell the session's lines from others keeps only those it can."""
+        reader = getattr(self, "_attached_log_reader", None)
+        if reader is not None:
+            return reader.read(since_last_call)
         self._unsupported("read_logs")
 
     def unscoped_logs(self) -> Optional[str]:
