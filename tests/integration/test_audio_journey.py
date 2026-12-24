@@ -19,7 +19,7 @@ from optics_framework.common.error import OpticsError  # noqa: E402
 from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
 from optics_framework.common.optics_builder import OpticsBuilder  # noqa: E402
 from optics_framework.common.speech_match import holds  # noqa: E402
-from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.execute import RunnerArgs, dry_run_project, run_project  # noqa: E402
 from tests.units.fakes import ScriptedModel  # noqa: E402
 
 RATE = 16000
@@ -67,6 +67,14 @@ def project(folder, port, steps) -> str:
 def failed_steps(folder) -> dict:
     report = ET.parse(folder / "execution_output" / "junit_output.xml")
     return {kw.get("name"): kw.get("code") for kw in report.iter("kw") if kw.get("code") and kw.get("name") != "Listen"}
+
+
+def dry_run(folder, use_printer) -> bool:
+    return dry_run_project(RunnerArgs(folder_path=folder, use_printer=use_printer))
+
+
+def failure_text(folder) -> str:
+    return " ".join(ET.parse(folder / "execution_output" / "junit_output.xml").getroot().itertext())
 
 
 SOUNDS = "Listen,Press By Percentage,50,50,\nListen,Assert Sound,chime.wav,0.6,3\nListen,Assert Silence,0.5,3,\n"
@@ -141,6 +149,52 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
         fake.unplug()
 
     assert (passed, failed_steps(tmp_path), sent) == (not failed, failed, calls)
+
+
+@pytest.mark.parametrize("step, code, reason", [
+    ("Assert Sound,chimee.wav", "E0501", "The sound file 'chimee.wav' is not in the project"),
+    ("Assert Sound,chime.wav,60", "E0403", "threshold must be a number from 0.01 to 1, and it is '60'"),
+    ("Assert Sound,${chimes},60", "E0403", "threshold must be a number from 0.01 to 1, and it is '60'"),
+    ("Assert Sound,chime.wav,last=500", "E0403", "last=500 is more than the 120 seconds that audio_buffer_s keeps"),
+    ("Assert Silence,20", "E0403", "duration=20 is longer than timeout=15"),
+    ("Assert Speech,hello,evry", "E0205", "Invalid rule. Use 'any' or 'all'."),
+    ("Assert Speech,chime.wav", "E0403", "Assert Speech takes the words to hear"),
+    ("Get Speech,timeout=${wait}", "E0403", "timeout must be a number from 0 to 3600, and it is '30s'"),
+    ("Speak,missing.wav", "E0501", "The sound file 'missing.wav' is not in the project"),
+    ("Dial,call me", "E0403", "A number to dial has digits, +, * and #, and it is 'call me'"),
+    ("Send Tones,12x", "E0403", "Tones are the keys 0 to 9, * and #, and they are '12x'"),
+])
+def test_a_dry_run_refuses_an_audio_step_as_the_run_does(monkeypatch, tmp_path, step, code, reason):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    fake = FakeDongle(hfp_state="audio")
+    folder = project(tmp_path, fake.port, f"Listen,{step}\n")
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nwait,30s,\n")
+    try:
+        for judge in (dry_run, run_project):
+            assert not judge(folder, use_printer=False)
+            assert failed_steps(tmp_path) == {step.split(",")[0]: code}
+            assert reason in failure_text(tmp_path)
+    finally:
+        fake.unplug()
+
+
+def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
+    folder = project(tmp_path, "/dev/no-board", (
+        "Listen,Assert Sound,chime.wav,0.6,3\n"
+        "Listen,Assert Sound,${chimes},last=5\n"
+        "Listen,Assert Silence\n"
+        "Listen,Assert Speech,hello,${rules}\n"
+        "Listen,Get Speech,20,store_as=reply\n"
+        "Listen,Speak,${reply}\n"
+        "Listen,Dial,${reply}\n"
+        "Listen,Assert Speech,You said ${reply},timeout=${reply}\n"
+        "Listen,Assert Sound,${reply},60\n"
+        "Listen,Send Tones,1#\n"
+    ))
+    # A run goes on to the next rule after one that is misspelled.
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\n")
+
+    assert (dry_run(folder, use_printer=False), failed_steps(tmp_path)) == (True, {})
 
 
 PHRASE = "Listen,Assert Speech,balance is five hundred rupees,timeout=1,{or_means}\n"

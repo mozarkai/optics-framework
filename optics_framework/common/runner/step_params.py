@@ -357,9 +357,10 @@ def checked_in_dry_run(
     return decorator
 
 
-def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``check(instance, args)`` with each written param as a run reads it, or ``None`` where only the run knows it.
+def checked_args_in_dry_run(check: Callable[..., None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``check(instance, **arguments)`` with each param as a run reads it, or ``None`` where only the run knows it.
 
+    A param the step leaves out has its default; a ``*args`` param holds a tuple of its values.
     What it raises fails the step, since every run of it fails; what fails only the runs that reach it goes to ``dry_run_warning``.
     Not ``checked_in_dry_run`` on ``args``: that check gets one value for the param, ``None`` when only the run knows any of
     it, and ``Condition`` must check each arg it knows while the run alone knows another.
@@ -621,27 +622,51 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
-def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None] | None:
-    """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
+def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> dict[str, Any] | None:
+    """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
-    A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
-    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check.
+    A param is ``None`` when only the run knows its value: another step may define a name in it, a name in it holds a
+    placeholder, or it has several values to try. In a ``*args`` param that is so only for a whole ``${name}``; its other text is as written, since the keyword
+    reads it itself. ``None`` when the step has no such check, or when what its params are is known only to the run.
     """
-    if getattr(method, "_dry_run_args_check", None) is None:
+    signature = readable_signature(method) if getattr(method, "_dry_run_args_check", None) is not None else None  # type: ignore[arg-type]
+    if signature is None:
         return None
     written, _ = utils.split_store_as(params)
     others = project_names - Counter(names_a_step_may_define(method, params))
-    first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
-    passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
-    return [
-        None if utils.whole_var_name(raw) is not None
-        and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
-        for raw, candidate, value in zip(written, first, passed)
-    ]
+    candidates = step_candidates(method, written, elements)  # type: ignore[arg-type]
+    first = [values[0] for values in candidates]
+    passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
+    variadic = next((param.name for param in signature.parameters.values() if param.kind is param.VAR_POSITIONAL), None)
+    if variadic is not None:
+        return {variadic: tuple(
+            None if utils.whole_var_name(raw) is not None
+            and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
+            for raw, candidate, value in zip(written, first, passed)
+        )}
+
+    def only_run_knows(slot: int) -> bool:
+        names = _referenced_names(written[slot], first[slot])
+        return any(name in others or elements.get_element(name) == [dry_run_placeholder(name)] for name in names)
+
+    _, _, positional_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, first, elements))  # type: ignore[arg-type]
+    if any(utils.whole_var_name(written[slot]) is not None and only_run_knows(slot) for slot in range(len(written))):
+        # Its value may be a key=value, which binds by name and moves the params after it.
+        return None
+    try:
+        bound = signature.bind(*passed, **named)
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check.
+        return None
+    bound.apply_defaults()
+    slots = {**dict(zip(signature.parameters, positional_slots)), **named_slots}
+    # Of several values, a run may pass with a later one.
+    unknown = [name for name, slot in slots.items() if len(candidates[slot]) > 1 or only_run_knows(slot)]
+    return {**bound.arguments, **dict.fromkeys(unknown)}
 
 
-def check_dry_run_args(method: Callable[..., Any] | None, args: list[str | None] | None) -> None:
+def check_dry_run_args(method: Callable[..., Any] | None, arguments: dict[str, Any] | None) -> None:
     """Run a ``checked_args_in_dry_run`` step's check on what ``dry_run_args`` read; what it raises fails the step."""
     check = getattr(method, "_dry_run_args_check", None)
-    if check is not None and args is not None:
-        check(method.__self__, args)  # type: ignore[union-attr]
+    if check is not None and arguments is not None:
+        check(method.__self__, **arguments)  # type: ignore[union-attr]
