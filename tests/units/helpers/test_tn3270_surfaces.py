@@ -278,3 +278,32 @@ def test_live_controller_and_generate_for_tn3270(tmp_path: Path) -> None:
         assert r2.status == live.ActionStatus.PASS
         assert r3.status == live.ActionStatus.PASS
         assert r4.status == live.ActionStatus.PASS
+
+
+@pytest.mark.parametrize("setting", ["ture", "enabled", "2", "tru e"])
+def test_an_unreadable_require_tls_setting_refuses_a_remote_session(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "*.zos.corp")
+    monkeypatch.setenv(caller_policy.ENV_TN3270_REQUIRE_TLS, setting)
+
+    with pytest.raises(OpticsError, match=caller_policy.ENV_TN3270_REQUIRE_TLS) as refused:
+        caller_policy.refuse_tn3270_remote_target("tn3270://app.zos.corp:3270", {})
+
+    assert refused.value.code == Code.E0501
+    assert "operator" in refused.value.hint
+
+
+@pytest.mark.parametrize(("setting", "plain_allowed"), [
+    ("", True), ("  ", True), ("0", True), ("false", True), ("No", True), ("off", True),
+    ("1", False), ("true", False), ("YES", False), (" on ", False),
+])
+def test_a_readable_require_tls_setting_still_decides_whether_plain_tn3270_is_allowed(
+    monkeypatch: pytest.MonkeyPatch, setting: str, plain_allowed: bool
+) -> None:
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "*.zos.corp")
+    monkeypatch.setenv(caller_policy.ENV_TN3270_REQUIRE_TLS, setting)
+
+    if plain_allowed:
+        caller_policy.refuse_tn3270_remote_target("tn3270://app.zos.corp:3270", {})
+    else:
+        with pytest.raises(OpticsError, match="require verified TLS"):
+            caller_policy.refuse_tn3270_remote_target("tn3270://app.zos.corp:3270", {})
