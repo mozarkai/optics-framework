@@ -28,6 +28,7 @@ try:
     from selenium.webdriver.remote.client_config import ClientConfig as _SeleniumClientConfig
 except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
     _SeleniumClientConfig = None  # type: ignore[assignment, misc]
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
@@ -54,6 +55,18 @@ from optics_framework.engines.drivers.selenium_network import BidiNetworkSource,
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+# WebDriver's clear fires change but no input event, so a page that keeps a field's value from input events (React,
+# Vue) still holds the old text.
+_SELECT_TEXT_JS = """const el = arguments[0];
+const text = el.localName === 'textarea' || (el.localName === 'input'
+    && ['text', 'search', 'url', 'tel', 'password', 'email', 'number'].includes(el.type));
+const typed = el.isContentEditable || (text && !el.readOnly && !el.matches(':disabled'));
+if (!typed || !(el.isContentEditable ? el.textContent : el.value)) return false;
+el.focus();
+if (el.isContentEditable) getSelection().selectAllChildren(el); else el.select();
+return true;"""
+# Blurring keeps the change and blur events that WebDriver's clear fires.
+_BLUR_HOLDS_TEXT_JS = "const el = arguments[0]; el.blur(); return Boolean(el.isContentEditable ? el.textContent : el.value);"
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -797,7 +810,7 @@ class SeleniumDriver(DriverInterface):
             active_element = self.driver.switch_to.active_element
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            active_element.clear()
+            self._clear(active_element)
             internal_logger.debug(f"Cleared text in active element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear active element: {e}")
@@ -808,11 +821,24 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            element.clear()
+            self._clear(element)
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
             raise
+
+    @staticmethod
+    def _clear(element: Any) -> None:
+        driver = element.parent
+        if driver.execute_script(_SELECT_TEXT_JS, element):
+            # Element Send Keys focuses a field in a shadow root again and drops the selection; key actions type
+            # into what has the focus.
+            ActionChains(driver).send_keys(Keys.BACKSPACE).perform()
+            if not driver.execute_script(_BLUR_HOLDS_TEXT_JS, element):
+                return
+        # A date or a checkbox, an element that is not a field, one that takes no typing, or a field that still holds
+        # text gets WebDriver's clear, which refuses what cannot be cleared.
+        element.clear()
 
     @_acting
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:

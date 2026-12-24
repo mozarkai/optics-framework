@@ -163,6 +163,19 @@ def test_a_hidden_element_is_present_but_not_found_to_act_on(tmp_path, server_ur
     assert report.find(".//kw[@name='Press Element'][@status='FAIL']").get("code") == "E0201"
 
 
+def test_a_cleared_field_is_empty_for_a_page_that_reads_it_from_input_events(tmp_path, server_url):
+    # fields.html keeps what its inputs hold from their input events, as React and Vue keep a field's value.
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'fields.html').as_uri()}",
+        "Enter Text,css=input[type=tel],9876543210",
+        "Clear Element Text,css=input[type=tel]",
+        "Get Text,css=#typed,store_as=typed",
+        "Assert Equality,${typed},//",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
