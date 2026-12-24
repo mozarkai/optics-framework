@@ -610,16 +610,19 @@ class SeleniumDriver(DriverInterface):
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
         # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same, trimmed.
-        # The matched option itself is clicked, so a page that adds or removes options meanwhile cannot shift the choice.
-        match = self.require_webdriver().execute_script(
-            "return Array.from(arguments[0].options).find(o => o.label.trim() === arguments[1].trim());", element, option,
+        # The matched options themselves are clicked, so a page that adds or removes options meanwhile cannot shift the choice.
+        matches = self.require_webdriver().execute_script(
+            "return Array.from(arguments[0].options).filter(o => o.label.trim() === arguments[1].trim());", element, option,
         )
-        if match is None:
+        if not matches:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
-        if not match.is_enabled():  # a disabled option, or any option of a disabled dropdown
+        # A multiple select takes every option of that label, as Select.select_by_visible_text did; a single one, the first.
+        chosen = matches if element.get_attribute("multiple") is not None else matches[:1]
+        if not all(match.is_enabled() for match in chosen):  # a disabled option, or any option of a disabled dropdown
             raise OpticsError(Code.E0201, f"Could not select option {option!r}: the option or its dropdown is disabled")
-        if not match.is_selected():
-            match.click()
+        for match in chosen:
+            if not match.is_selected():
+                match.click()
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
