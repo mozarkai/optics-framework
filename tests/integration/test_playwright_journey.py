@@ -792,12 +792,16 @@ def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
     assert run_project(wrong, use_printer=False) is False
 
 
-def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
+@pytest.mark.parametrize(("text", "shown"), [
+    pytest.param("Your orders", True, id="visible"),
+    pytest.param("Gift wrap", False, id="clipped-by-its-parent"),
+    pytest.param("Delivery notes", True, id="summary-of-closed-details"),
+    pytest.param("Leave at the door", False, id="inside-closed-details"),
+])
+def test_assert_visibility_passes_only_for_what_the_page_shows(tmp_path, text, shown):
     orders = (FIXTURE / "orders.html").as_uri()
-    visible = _project(tmp_path / "visible", [f"Launch App,{orders}", "Assert Visibility,Your orders,2"])
-    clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
-    assert run_project(visible, use_printer=False) is True
-    assert run_project(clipped, use_printer=False) is False
+    project = _project(tmp_path, [f"Launch App,{orders}", f"Assert Visibility,{text},2"])
+    assert run_project(project, use_printer=False) is shown
 
 
 @pytest.fixture
