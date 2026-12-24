@@ -14,7 +14,7 @@ import hashlib
 import threading
 import wave
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
@@ -33,7 +33,7 @@ from optics_framework.common.http_guard import add_http_guards, check_http_guard
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import api_schema, locator_routes, sound_match
+from optics_framework.common import api_schema, keyword_outcome, locator_health, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
@@ -266,6 +266,10 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
+    # Each element that passed on a later value, with the values that missed first, as junit_output.xml's
+    # <fallback>: {"element", "locator", "position", "of", "missed": [{"locator", "position", "code", "seconds"}]}.
+    # Omitted when no element did; a keyword AI self-heal passed has none.
+    fallback: Optional[List[Dict[str, Any]]] = None
 
 
 class TerminationResponse(BaseModel):
@@ -1127,7 +1131,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+            # The MCP server captures its keyword calls already; observe_keyword reads the run from this capture too.
+            outer = keyword_outcome.current()
+            with (keyword_outcome.capture() if outer is None else nullcontext(outer)) as outcome, \
+                    observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
@@ -1141,7 +1148,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         return ExecutionResponse(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+            fallback=locator_health.rescued(outcome.locators) or None,
         )
 
     except Exception as e:
