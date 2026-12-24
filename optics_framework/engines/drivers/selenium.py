@@ -644,12 +644,13 @@ class SeleniumDriver(DriverInterface):
     @_acting
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
-            element = self._wait_until_enabled(element)
             timestamp = None
             for count in range(repeat):
-                timestamp = self.event_sdk.get_current_time_for_events()
                 try:
                     with nth_press(count, repeat):
+                        # Each press waits: an earlier click may have disabled the control, and WebDriver drops a click on one.
+                        element = self._wait_until_enabled(element)
+                        timestamp = self.event_sdk.get_current_time_for_events()
                         element.click()
                 except (ElementClickInterceptedException, ElementNotInteractableException) as e:
                     # WebDriver refuses the first click before it sends it, so the page got nothing.
@@ -855,17 +856,18 @@ class SeleniumDriver(DriverInterface):
         """The element once enabled. WebDriver clicks a disabled control without an error and nothing happens, so wait
         for it as Playwright does, on the replacement if the page swaps the node meanwhile."""
         deadline = time.monotonic() + self.element_timeout_s
-        while True:
+        first = True
+        # The first look is immediate; any later one, or one of a replacement, only happens before the deadline.
+        while first or time.monotonic() < deadline:
+            first = False
             try:
                 if self.is_element_enabled(element):
                     return element
             except StaleElementReferenceException as e:
                 element = self._relocated(element, deadline, e)
                 continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise NotActed(f"The element stayed disabled for {self.element_timeout_s:g}s")
-            time.sleep(min(_ENABLED_POLL_S, remaining))
+            time.sleep(max(0.0, min(_ENABLED_POLL_S, deadline - time.monotonic())))
+        raise NotActed(f"The element stayed disabled for {self.element_timeout_s:g}s")
 
     def _relocated(self, stale, deadline: float, cause: StaleElementReferenceException) -> Any:
         """The node that replaced ``stale``, found again as it was first found; nothing was sent, so a miss is ``NotActed``."""
