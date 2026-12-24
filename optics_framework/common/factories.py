@@ -22,16 +22,22 @@ class DeviceFactory(GenericFactory[DriverInterface]):
         """
         Instantiate all driver instances, passing event_sdk to those that accept it.
         """
-        instances = [
-            cls.create_instance_dynamic(
-                config_dict,
-                DriverInterface,
-                cls.DEFAULT_PACKAGE,
-                extra_kwargs={"event_sdk": event_sdk} if event_sdk is not None else {}
-            )
-            for config_dict in name
-        ]
-        return InstanceFallback(instances)
+        instances: list[DriverInterface] = []
+        extra_kwargs = {"event_sdk": event_sdk} if event_sdk is not None else {}
+        try:
+            for config_dict in name:
+                instances.append(cls.create_instance_dynamic(
+                    config_dict, DriverInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs
+                ))
+            return InstanceFallback(instances)
+        except BaseException:
+            # The session never received these drivers, so it cannot end them itself.
+            for driver in reversed(instances):
+                try:
+                    driver.terminate()
+                except Exception as error:
+                    internal_logger.warning("Failed to terminate driver %s: %s", driver, error)
+            raise
 
 
 class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
