@@ -636,7 +636,9 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     others = project_names - Counter(names_a_step_may_define(method, params))
     candidates = step_candidates(method, written, elements)  # type: ignore[arg-type]
     first = [values[0] for values in candidates]
-    passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
+    # A name inside a value may be one that another step defines, so what is bound holds a placeholder for it.
+    bindable = [values[0] for values in dry_run_candidates(method, params, elements, project_names)]  # type: ignore[arg-type]
+    passed, named = step_arguments(method, bindable, elements)  # type: ignore[arg-type]
     variadic = next((param.name for param in signature.parameters.values() if param.kind is param.VAR_POSITIONAL), None)
     if variadic is not None:
         return {variadic: tuple(
@@ -649,7 +651,7 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
         names = _referenced_names(written[slot], first[slot])
         return any(name in others or elements.get_element(name) == [dry_run_placeholder(name)] for name in names)
 
-    _, _, positional_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, first, elements))  # type: ignore[arg-type]
+    _, _, positional_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, bindable, elements))  # type: ignore[arg-type]
     if any(utils.whole_var_name(written[slot]) is not None and only_run_knows(slot) for slot in range(len(written))):
         # Its value may be a key=value, which binds by name and moves the params after it.
         return None

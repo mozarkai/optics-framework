@@ -157,6 +157,8 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
     ("Assert Sound,${chimes},60", "E0403", "threshold must be a number from 0.01 to 1, and it is '60'"),
     ("Assert Sound,chime.wav,last=500", "E0403", "last=500 is more than the 120 seconds that audio_buffer_s keeps"),
     ("Assert Silence,20", "E0403", "duration=20 is longer than timeout=15"),
+    ("Assert Silence,0.1,timeout=${reply}", "E0403", "duration must be a number from 0.2 to 3600, and it is '0.1'"),
+    ("Assert Silence,duration=${reply},timeout=9999", "E0403", "timeout must be a number from 0 to 3600, and it is '9999'"),
     ("Assert Speech,hello,evry", "E0205", "Invalid rule. Use 'any' or 'all'."),
     ("Assert Speech,chime.wav", "E0403", "Assert Speech takes the words to hear"),
     ("Get Speech,timeout=${wait}", "E0403", "timeout must be a number from 0 to 3600, and it is '30s'"),
@@ -167,7 +169,7 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
 def test_a_dry_run_refuses_an_audio_step_as_the_run_does(monkeypatch, tmp_path, step, code, reason):
     monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
     fake = FakeDongle(hfp_state="audio")
-    folder = project(tmp_path, fake.port, f"Listen,{step}\n")
+    folder = project(tmp_path, fake.port, f"Listen,Evaluate,reply,9+1\nListen,{step}\n")
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nwait,30s,\n")
     try:
         for judge in (dry_run, run_project):
@@ -190,9 +192,12 @@ def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
         "Listen,Assert Speech,You said ${reply},timeout=${reply}\n"
         "Listen,Assert Sound,${reply},60\n"
         "Listen,Send Tones,1#\n"
+        "Listen,Condition,1==1,Define\n"
+        "Listen,Speak,${greeting}\n"
+        "Define,Get Speech,20,store_as=caller\n"
     ))
     # A run goes on to the next rule after one that is misspelled.
-    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\n")
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\ngreeting,Hello ${caller},\n")
 
     assert (dry_run(folder, use_printer=False), failed_steps(tmp_path)) == (True, {})
 

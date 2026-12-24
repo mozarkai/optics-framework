@@ -295,15 +295,20 @@ class AudioKeyword:
             message=f"'{sound}' was not heard in {_span(clip)}: the best score is {best:.2f}, and it needs {need:g}",
         )
 
-    def _silence_times(self, duration: str, timeout: str) -> tuple[float, float]:
-        quiet, wait, kept = _number(duration, "duration", 0.2), _timeout(timeout), self.session.config.audio_buffer_s
-        if quiet > wait:
-            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is longer than timeout={wait:g}")
+    def _quiet_seconds(self, duration: str) -> float:
+        quiet, kept = _number(duration, "duration", 0.2), self.session.config.audio_buffer_s
         if quiet > kept:
             raise OpticsError(Code.E0403, message=f"duration={quiet:g} is more than the {kept:g} seconds that audio_buffer_s keeps")
+        return quiet
+
+    def _silence_times(self, duration: str, timeout: str) -> tuple[float, float]:
+        quiet, wait = self._quiet_seconds(duration), _timeout(timeout)
+        if quiet > wait:
+            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is longer than timeout={wait:g}")
         return quiet, wait
 
     def _dry_run_assert_silence(self, duration: Optional[str], timeout: Optional[str], **_: object) -> None:
+        _refuse((self._quiet_seconds, duration), (_timeout, timeout))
         if duration is not None and timeout is not None:
             self._silence_times(duration, timeout)
 
