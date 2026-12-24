@@ -622,11 +622,28 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
+def _slot_of_each_param(method: Callable[..., Any], values: list[Any], elements: ElementData) -> dict[str, int]:
+    _, _, positional_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, values, elements))
+    signature = readable_signature(method)
+    return {**dict(zip(signature.parameters if signature else (), positional_slots)), **named_slots}
+
+
+def _params_a_later_value_moves(method: Callable[..., Any], candidates: list[list[Any]], elements: ElementData) -> set[str]:
+    """The params that do not read the same written value for every candidate: a ``key=value`` binds by name and moves the params after it."""
+    first = [values[0] for values in candidates]
+    slots = _slot_of_each_param(method, first, elements).items()
+    return {
+        name
+        for slot, values in enumerate(candidates) for value in values[1:]
+        for name, _ in slots ^ _slot_of_each_param(method, [*first[:slot], value, *first[slot + 1:]], elements).items()
+    }
+
+
 def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> dict[str, Any] | None:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
     A param is ``None`` when only the run knows its value: another step may define a name in it, a name in it holds a
-    placeholder, or it has several values to try. In a ``*args`` param that is so only for a whole ``${name}``; its other text is as written, since the keyword
+    placeholder, or it has several values to try, or one of another param's values moves it. In a ``*args`` param that is so only for a whole ``${name}``; its other text is as written, since the keyword
     reads it itself. ``None`` when the step has no such check, or when what its params are is known only to the run.
     """
     signature = readable_signature(method) if getattr(method, "_dry_run_args_check", None) is not None else None  # type: ignore[arg-type]
@@ -637,7 +654,8 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     candidates = step_candidates(method, written, elements)  # type: ignore[arg-type]
     first = [values[0] for values in candidates]
     # A name inside a value may be one that another step defines, so what is bound holds a placeholder for it.
-    bindable = [values[0] for values in dry_run_candidates(method, params, elements, project_names)]  # type: ignore[arg-type]
+    bindable_values = dry_run_candidates(method, params, elements, project_names)  # type: ignore[arg-type]
+    bindable = [values[0] for values in bindable_values]
     passed, named = step_arguments(method, bindable, elements)  # type: ignore[arg-type]
     variadic = next((param.name for param in signature.parameters.values() if param.kind is param.VAR_POSITIONAL), None)
     if variadic is not None:
@@ -651,7 +669,6 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
         names = _referenced_names(written[slot], first[slot])
         return any(name in others or elements.get_element(name) == [dry_run_placeholder(name)] for name in names)
 
-    _, _, positional_slots, named_slots = _split_params_with_slots(method, utils.substitute_inline(method, bindable, elements))  # type: ignore[arg-type]
     if any(utils.whole_var_name(written[slot]) is not None and only_run_knows(slot) for slot in range(len(written))):
         # Its value may be a key=value, which binds by name and moves the params after it.
         return None
@@ -661,9 +678,12 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
         # Params the keyword cannot take fail the step's own check.
         return None
     bound.apply_defaults()
-    slots = {**dict(zip(signature.parameters, positional_slots)), **named_slots}
+    slots = _slot_of_each_param(method, bindable, elements)  # type: ignore[arg-type]
     # Of several values, a run may pass with a later one.
-    unknown = [name for name, slot in slots.items() if len(candidates[slot]) > 1 or only_run_knows(slot)]
+    unknown = {name for name, slot in slots.items() if len(candidates[slot]) > 1 or only_run_knows(slot)}
+    unknown |= _params_a_later_value_moves(method, bindable_values, elements)  # type: ignore[arg-type]
+    # A name inside a name's value can lead to a placeholder too.
+    unknown.update(name for name, value in bound.arguments.items() if isinstance(value, str) and holds_dry_run_placeholder(value, elements))
     return {**bound.arguments, **dict.fromkeys(unknown)}
 
 

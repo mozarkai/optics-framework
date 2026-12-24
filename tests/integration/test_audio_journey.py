@@ -189,6 +189,8 @@ def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
         "Listen,Get Speech,20,store_as=reply\n"
         "Listen,Speak,${reply}\n"
         "Listen,Dial,${reply}\n"
+        "Listen,Get Speech,timeout=${outer}\n"
+        "Listen,Assert Speech,${options},15\n"
         "Listen,Assert Speech,You said ${reply},timeout=${reply}\n"
         "Listen,Assert Sound,${reply},60\n"
         "Listen,Send Tones,1#\n"
@@ -197,7 +199,8 @@ def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
         "Define,Get Speech,20,store_as=caller\n"
     ))
     # A run goes on to the next rule after one that is misspelled.
-    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\ngreeting,Hello ${caller},\n")
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\ngreeting,Hello ${caller},\n"
+        "outer,${alias},\nalias,${reply},\noptions,hello,timeout=0\n")
 
     assert (dry_run(folder, use_printer=False), failed_steps(tmp_path)) == (True, {})
 
