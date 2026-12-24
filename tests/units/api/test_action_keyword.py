@@ -1,9 +1,51 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
+import asyncio
+
 import pytest
 
+from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.helper.execute import DryRunRunner, RunnerArgs
+from optics_framework.common.logging_config import register_secret
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
+
+
+CONFIG = """\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "http://127.0.0.1:9/wd/hub"
+      capabilities: {platformName: Android}
+elements_sources:
+  - appium_find_element: {enabled: true}
+"""
+
+
+def _cell(text):
+    """A CSV cell, quoted as the writer quotes one holding a comma or a quote."""
+    return f'"{text.replace(chr(34), chr(34) * 2)}"' if "," in text or '"' in text else text
+
+
+@pytest.fixture
+def dry_run(tmp_path, monkeypatch, keywords):
+    """A dry run of a module of steps through the runner, as a user's suite runs one: the test case's status."""
+    def run(*steps):
+        phone, action = keywords()
+        monkeypatch.setattr(OpticsBuilder, "build", lambda self, cls: action if cls is ActionKeyword else object())
+        (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+        (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\n", encoding="utf-8")
+        width = max(len(step) for step in steps) - 1
+        rows = [",".join(["module_name", "module_step"] + [f"param_{i}" for i in range(1, width + 1)])]
+        for step in steps:
+            cells = ["M", *[_cell(part) for part in step]]
+            rows.append(",".join([*cells, *[""] * (width + 2 - len(cells))]))
+        (tmp_path / "modules.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nM,M\n", encoding="utf-8")
+        args = RunnerArgs(folder_path=str(tmp_path), runner="test_runner", use_printer=False, output=None)
+        return asyncio.run(DryRunRunner(args).execute())["M"]
+    return run
 
 
 @pytest.fixture
@@ -161,3 +203,62 @@ class TestDragElement:
         with pytest.raises(OpticsError) as missed:
             action.drag_element("Groceries", "Done")
         assert (missed.value.code, missed.value.message, phone.drags) == (Code.E0201, "'Done' is not on the screen.", [])
+
+class TestWaitForResponse:
+    @pytest.mark.parametrize("method", ["stauts=200", "timout=5", "metod=POST", "STAUTS=200"])
+    def test_a_misspelt_param_read_as_the_method_is_refused_before_the_wait(self, keywords, method):
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.wait_for_response("/api/x", method=method, timeout="10")
+        assert (refused.value.code, phone.waits) == (Code.E0403, [])
+
+    @pytest.mark.parametrize("method", ["POST", "post", "PURGE", "EVENT"])
+    def test_a_method_token_still_waits(self, keywords, method):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", method=method, timeout="10")
+        assert phone.waits == [("/api/x", method, None, 10.0)]
+
+    def test_the_refusal_never_names_the_rejected_value_so_a_secret_prefix_cannot_leak(self, keywords):
+        secrets = set()
+        secret = "tok=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"
+        register_secret(secrets, "password", secret)
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.wait_for_response("/api/x", method=secret, timeout="10")
+        assert (refused.value.code, phone.waits) == (Code.E0403, [])
+        assert (secret[:20] in refused.value.message, secret in refused.value.message) == (False, False)
+
+    def test_no_method_waits(self, keywords):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", timeout="10")
+        assert phone.waits == [("/api/x", None, None, 10.0)]
+
+    @pytest.mark.parametrize("method", ["", "   "])
+    def test_a_blank_method_waits_as_a_left_out_one(self, keywords, method):
+        phone, action = keywords()
+        action.wait_for_response("/api/x", method=method, timeout="10")
+        assert phone.waits == [("/api/x", None, None, 10.0)]
+
+    @pytest.mark.parametrize("step", [
+        pytest.param(("Wait For Response", "/api/x", "stauts=200", "timeout=10"), id="written positionally"),
+        pytest.param(("Wait For Response", "/api/x", "method=metod=POST"), id="written as a named param"),
+        pytest.param(("Wait For Response", "/api/x", "status=200", "method=STAUTS=200", "timeout=10"),
+                     id="named after other params"),
+    ])
+    def test_a_dry_run_fails_a_misspelt_param_read_as_the_method(self, dry_run, step):
+        result = dry_run(step)
+        assert (result.status, result.modules[0].keywords[0].reason.startswith("Not an HTTP method")) == ("FAIL", True)
+
+    @pytest.mark.parametrize("step", [
+        pytest.param(("Wait For Response", "/api/x", "POST", "timeout=10"), id="written positionally"),
+        pytest.param(("Wait For Response", "/api/x", "method=POST", "timeout=10"), id="written as a named param"),
+    ])
+    def test_a_dry_run_passes_a_method_token(self, dry_run, step):
+        assert dry_run(step).status == "PASS"
+
+    @pytest.mark.parametrize("step", [
+        pytest.param(("Wait For Response", "/api/x", "${m}", "timeout=10"), id="a deferred method first"),
+        pytest.param(("Wait For Response", "/api/x", "timeout=10", "${m}"), id="a deferred method after a named param"),
+    ])
+    def test_a_dry_run_leaves_a_method_only_the_run_knows_to_the_run(self, dry_run, step):
+        assert dry_run(("Evaluate", "${m}", '"POST"'), step).status == "PASS"

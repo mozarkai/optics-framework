@@ -120,6 +120,7 @@ class Phone:
         self.clipboard = ""
         self.holds, self.drags, self.scripts = [], [], []
         self.alert, self.answered, self.platform = None, [], platform
+        self.waits = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -293,6 +294,10 @@ class PhoneDriver(DriverInterface):
             raise SessionGone("the session was ended by the server")
         self.phone.answered.append(button)
         self.phone.alert = None
+
+    def wait_for_response(self, url, method=None, status=None, timeout=30):
+        self.phone.waits.append((url, method, status, timeout))
+        return {"url": url, "method": method or "GET", "status": status or 200, "headers": {}, "body": None}
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
