@@ -87,6 +87,50 @@ def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, exp
     assert _rows(result.test_cases_path)[0]["test_case"] == expected_tc
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n"
+            ),
+        },
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n"
+            ),
+        },
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID\nSeven,//button[@id='Seven']\n"
+            ),
+            "data/legacy-elements.csv": (
+                b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n"
+            ),
+        },
+    ],
+    ids=[
+        "invalid header",
+        "invalid body after a valid header",
+        "invalid body in non-preferred elements file",
+    ],
+)
+def test_invalid_utf8_csv_does_not_write_partial_suite(c, tmp_path, files):
+    for relative_path, content in files.items():
+        broken = tmp_path / relative_path
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_bytes(content)
+    c.recorded = [("launch_app", [])]
+
+    with pytest.raises(OpticsError) as failure:
+        c.save("TC", "mod")
+
+    assert failure.value.code == Code.E0503
+    assert not (tmp_path / "modules" / "modules.csv").exists()
+    assert not (tmp_path / "test_cases" / "test_cases.csv").exists()
+    assert c.recorded == [("launch_app", [])]
+
+
 def _seed_elements_csv(tmp_path, content: str) -> str:
     """Create the scaffold-convention ``test_data/elements.csv``; returns its path."""
     elements_dir = tmp_path / "test_data"
