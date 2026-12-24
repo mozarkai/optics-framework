@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
@@ -97,6 +98,8 @@ class RawPlanes:
     plane_eh: bytes
     model: str
     lu_name: str
+    plane_cs: bytes
+    charsets: Mapping[int, str]
 
 
 class Transport(Protocol):
@@ -423,6 +426,8 @@ class TnzTransport:
                 plane_eh=bytes(client.plane_eh),
                 model=client.terminal_type,
                 lu_name=client.lu_name or "",
+                plane_cs=bytes(client.plane_cs),
+                charsets={charset: info.name for charset, info in client.codec_info.items()},
             )
 
         return self._run(_do)
