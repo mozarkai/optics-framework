@@ -1659,6 +1659,36 @@ def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_where_the_
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("first_page", [
+    "src='first.html'",
+    "srcdoc=\"<p>First frame page</p><a href='second.html'>Next frame page</a>\"",
+], ids=["src", "srcdoc"])
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_returns_a_frame_to_its_earlier_page_then_closes_the_tab(tmp_path, engine, first_page):
+    pages = {
+        "outer.html": "<title>Outer</title><a href='framed.html' target='_blank'>Open tab</a>",
+        "framed.html": f"<title>Framed</title><iframe {first_page} style='width: 400px; height: 150px'></iframe>",
+        "first.html": "<p>First frame page</p><a href='second.html'>Next frame page</a>",
+        "second.html": "<p>Second frame page</p>",
+    }
+    for name, html in pages.items():
+        (tmp_path / name).write_text(html, encoding="utf-8")
+    project = _project(tmp_path, [
+        "Press Element,Open tab",
+        "Press Element,Next frame page",
+        "Assert Presence,Second frame page",
+        "Go Back",
+        "Assert Presence,First frame page",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Framed"", ""Outer""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Outer""]"',
+    ], config=_browser_config(engine), launch_url=(tmp_path / "outer.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_path, engine):
     for name in ("notes.txt", "photo.txt"):
