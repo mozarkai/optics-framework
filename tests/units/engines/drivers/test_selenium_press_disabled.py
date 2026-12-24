@@ -106,13 +106,20 @@ def test_a_button_enabled_after_the_timeout_is_not_pressed(clock):
 
 def test_a_button_enabled_while_the_poll_overslept_the_timeout_is_not_pressed(monkeypatch):
     clock = install(monkeypatch, Clock(lag=0.1))
-    button = Button(clock, after_s=0.15)  # enabled after the deadline (0.1), before the late wake-up (0.2)
+    button = Button(clock, after_s=0.11)  # enabled after the deadline (0.1), before the late wake-up (0.125)
     driver = make_driver(timeout_ms=100)
 
     with pytest.raises(NotActed, match="stayed disabled"):
         driver.press_element(button)
 
     assert button.clicked is False
+
+def test_a_button_enabled_early_in_a_short_timeout_is_pressed(clock):
+    button = Button(clock, after_s=0.05)
+
+    make_driver(timeout_ms=100).press_element(button)
+
+    assert button.clicked is True
 
 def test_a_button_that_is_enabled_at_once_is_pressed_even_with_no_time_left(clock):
     button = Button(clock, after_s=0)

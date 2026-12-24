@@ -857,6 +857,7 @@ class SeleniumDriver(DriverInterface):
         for it as Playwright does, on the replacement if the page swaps the node meanwhile."""
         deadline = time.monotonic() + self.element_timeout_s
         first = True
+        poll_s = min(_ENABLED_POLL_S, self.element_timeout_s / 4)  # several looks even in a short budget
         # The first look is immediate; any later one, or one of a replacement, only happens before the deadline.
         while first or time.monotonic() < deadline:
             first = False
@@ -866,7 +867,7 @@ class SeleniumDriver(DriverInterface):
             except StaleElementReferenceException as e:
                 element = self._relocated(element, deadline, e)
                 continue
-            time.sleep(max(0.0, min(_ENABLED_POLL_S, deadline - time.monotonic())))
+            time.sleep(max(0.0, min(poll_s, deadline - time.monotonic())))
         raise NotActed(f"The element stayed disabled for {self.element_timeout_s:g}s")
 
     def _relocated(self, stale, deadline: float, cause: StaleElementReferenceException) -> Any:
