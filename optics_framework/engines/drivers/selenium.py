@@ -15,6 +15,7 @@ from selenium.common.exceptions import (
     InvalidSessionIdException,
     NoSuchElementException,
     NoSuchWindowException,
+    StaleElementReferenceException,
     TimeoutException,
     WebDriverException,
 )
@@ -50,7 +51,7 @@ from optics_framework.common.logging_config import execution_logger, internal_lo
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
-from optics_framework.engines.drivers import mac_front
+from optics_framework.engines.drivers import mac_front, selenium_locator
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
 # The pause at the end of a drag lets the target take the hover before the drop.
@@ -643,7 +644,7 @@ class SeleniumDriver(DriverInterface):
     @_acting
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
-            self._wait_until_enabled(element)
+            element = self._wait_until_enabled(element)
             timestamp = None
             for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -668,6 +669,9 @@ class SeleniumDriver(DriverInterface):
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
             if (!element) return;
+            // A disabled control takes no click, so a press on it must not count as done.
+            const control = element.closest('button,input,select,textarea,option,optgroup,[aria-disabled="true"]');
+            if (control && (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')) return 'disabled';
             // An SVG node has no click(), so it gets the event that click() would send.
             if (element.click) element.click();
             else element.dispatchEvent(new MouseEvent('click', {{
@@ -676,7 +680,8 @@ class SeleniumDriver(DriverInterface):
             }}));
             """
             timestamp = self.event_sdk.get_current_time_for_events()
-            self.driver.execute_script(script)
+            if self.driver.execute_script(script) == "disabled":
+                raise NotActed(f"The control at ({coor_x}, {coor_y}) is disabled")
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
@@ -846,14 +851,30 @@ class SeleniumDriver(DriverInterface):
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()
 
-    def _wait_until_enabled(self, element) -> None:
-        """WebDriver clicks a disabled control without an error and nothing happens, so wait for it as Playwright does."""
+    def _wait_until_enabled(self, element) -> Any:
+        """The element once enabled. WebDriver clicks a disabled control without an error and nothing happens, so wait
+        for it as Playwright does, on the replacement if the page swaps the node meanwhile."""
         deadline = time.monotonic() + self.element_timeout_s
-        while not self.is_element_enabled(element):
+        while True:
+            try:
+                if self.is_element_enabled(element):
+                    return element
+            except StaleElementReferenceException as e:
+                element = self._relocated(element, deadline, e)
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise NotActed(f"The element stayed disabled for {self.element_timeout_s:g}s")
             time.sleep(min(_ENABLED_POLL_S, remaining))
+
+    def _relocated(self, stale, deadline: float, cause: StaleElementReferenceException) -> Any:
+        """The node that replaced ``stale``, found again as it was first found; nothing was sent, so a miss is ``NotActed``."""
+        lookup = getattr(stale, "optics_lookup", None)
+        remaining = deadline - time.monotonic()
+        fresh = selenium_locator.find(self, *lookup, timeout_s=remaining) if lookup and remaining > 0 else None
+        if fresh is None:
+            raise NotActed("The element was replaced by the page and not found again", cause=cause) from cause
+        return fresh
 
     def is_element_checked(self, element) -> bool:
         aria = element.get_attribute("aria-checked")
