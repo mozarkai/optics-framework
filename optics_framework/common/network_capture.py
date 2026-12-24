@@ -72,10 +72,11 @@ class _KeptResponse:
         """``raw``, a response that revalidates this one, as the page got it; ``body`` is what ``raw`` itself carried."""
         # Chromium's 200 carries the 304's headers and no body or the kept one; other bytes are the response's own.
         if raw.status == 200 and body and body != self.body:
-            return replace(raw, read_body=lambda: body)
+            return replace(raw, read_body=lambda: body)  # NOSONAR - replace returns the type it is given
         updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
-        return replace(raw, status=self.status, headers={**self.headers, **updates}, read_body=lambda: self.body,
-                       body_size=len(self.body))
+        return replace(  # NOSONAR - as above
+            raw, status=self.status, headers={**self.headers, **updates}, read_body=lambda: self.body,
+            body_size=len(self.body))
 
 
 def asks_if_changed(header_names: Iterable[str]) -> bool:
