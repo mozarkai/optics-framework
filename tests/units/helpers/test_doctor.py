@@ -70,12 +70,13 @@ class TestValidateProject:
         ("save_captures: []", "config: file", "fail", "save_captures: Input should be a valid boolean (got [])", False),
         ("name: {first: s3cret}", "config: file", "fail",
          "name: Input should be a valid string (got a map with 1 key)", False),
+        ("extra: {$from: 123}", "config: file", "fail", "so a run uses the default settings", False),
         ("include: smoke", "config: file", "fail", "include: Input should be a valid list", False),
         ("123: metadata", "config: file", "fail", "123: put the key in quotes", False),
         ("devices: [pixel, iphone]\nname: []", "config: devices", "info", "not a devices block", False),
     ], ids=["a devices block that the config refuses", "a devices key of the project's own",
             "a name that is not a string", "a save_captures that is not a boolean",
-            "a name that holds more than its kind and size may show", "an include that is not a list",
+            "a name that holds more than its kind and size may show", "a $from that is not text", "an include that is not a list",
             "a key that YAML reads as a number", "a devices key of the project's own, in a config the run refuses"])
     def test_the_config_is_checked_as_the_run_reads_it(self, tmp_path, extra, row, status, detail, runnable):
         raw = project_config.render_project_config(IOS_ANSWERS) + extra + "\n"
@@ -88,12 +89,16 @@ class TestValidateProject:
         ("name: ${OPTICS_TEST_UNSET_NAME}", "OPTICS_TEST_UNSET_NAME"),
         ("log_level: DEBUG", "settings/tablet.yaml: 'log_level' is written on line"),
         ("name: [", None),
+        ("extra: {$from: 123}", None),
+        ("devices: {$from: ./devices.json, 123: {driver_sources: []}}", None),
         ("name: Tablet", None),
     ], ids=["a value the config refuses", "a variable that is not set", "a key written twice",
-            "YAML that a run skips", "a config that a run reads"])
+            "YAML that a run skips", "a $from that a run skips", "a device key that a run skips", "a config that a run reads"])
     def test_a_second_config_that_stops_the_run_is_named(self, tmp_path, extra, detail):
         folder = _write_config(tmp_path)
         os.makedirs(os.path.join(folder, "settings"))
+        with open(os.path.join(folder, "devices.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"PH1": {"driver_sources": []}}')
         with open(os.path.join(folder, "settings", "tablet.yaml"), "w", encoding="utf-8") as fh:
             fh.write(project_config.render_project_config(IOS_ANSWERS) + extra + "\n")
         rows = doctor.validate_project(folder)

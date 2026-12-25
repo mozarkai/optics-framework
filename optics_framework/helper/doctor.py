@@ -29,6 +29,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    ProjectYamlError,
     config_from,
     expand_env,
     is_config_file,
@@ -451,7 +452,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
         return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
     try:
         data = load_project_yaml(path) or {}
-    except (yaml.YAMLError, OSError) as exc:
+    except (yaml.YAMLError, OSError, ValueError) as exc:
         return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
     if not isinstance(data, dict):
         return None, Check(_CONFIG_FILE, "fail", "config.yaml is not a mapping", recreate)
@@ -460,6 +461,9 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
     except OpticsError as exc:
         return None, Check("config: references", "fail", exc.message,
                            "Set the variable or add the file, then re-run.")
+    except Exception as exc:
+        return None, Check(_CONFIG_FILE, "fail", f"could not read config.yaml, so a run uses the default settings: {exc}",
+                           "Correct config.yaml, then re-run.")
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
@@ -520,16 +524,14 @@ def _refusal(path: str, name: str, folder: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as stream:
             data = parse_yaml(stream, name)
-    except OpticsError as exc:
+        if is_config_file(data):
+            config_from(resolve_config_file(data, folder))
+    except ProjectYamlError as exc:
         return exc.message
-    except (OSError, ValueError, yaml.YAMLError):
-        return None
-    if not is_config_file(data):
-        return None
-    try:
-        config_from(resolve_config_file(data, folder))
     except OpticsError as exc:
         return f"{name}: {exc.message}"
+    except Exception:
+        return None
     return None
 
 
