@@ -1080,6 +1080,159 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": session.recorder.notes}
 
 
+_TYPING_KEYWORDS = frozenset({
+    "enter_text",
+    "enter_number",
+    "enter_text_direct",
+    "enter_text_using_keyboard",
+    "append_text",
+})
+
+
+def _typed_value_and_target(slug: str, params: Mapping[str, Any]) -> tuple[str, str]:
+    """Return ``(typed_text, raw_target)`` for typing keywords, or ``("", "")`` otherwise."""
+    from optics_framework.common.agent_core import TYPED_VALUE_PARAMS
+
+    key = TYPED_VALUE_PARAMS.get(slug)
+    if key is None and slug not in _TYPING_KEYWORDS:
+        return "", ""
+    typed = str(params.get(key or "text") or params.get("value") or "")
+    target = str(params.get("element") or params.get("target") or "")
+    return typed, target
+
+
+async def _safe_read_snapshot(slot: _Slot) -> Any:
+    """Read the current screen ``Snapshot`` without raising; return ``None`` if unreadable."""
+    try:
+        return await slot.session._read()
+    except Exception:
+        return None
+
+
+def _record_keyword_step(
+    slot: _Slot,
+    slug: str,
+    request_params: Mapping[str, Any],
+    *,
+    ok: bool,
+    result: Any = None,
+    error: Any = None,
+    before: Any = None,
+    after: Any = None,
+    typed: str = "",
+    secret: bool = False,
+    heals: Sequence[dict[str, Any]] = (),
+    at: float | None = None,
+) -> None:
+    """Append a full-toolset keyword call to ``slot.session.steps`` for trajectory export."""
+    from optics_framework.common.agent_core import (
+        TYPED_VALUE_PARAMS,
+        Action,
+        Call,
+        Fail,
+        Prepared,
+        Step,
+        Verdict,
+    )
+
+    shown_params = dict(request_params)
+    if secret and typed:
+        mask_keys = {"text", "value", TYPED_VALUE_PARAMS.get(slug, "text")}
+        for key in mask_keys:
+            if key in shown_params and str(shown_params[key]) == typed:
+                shown_params[key] = trajectory.MASK
+    action = Action(
+        verb="keyword",
+        keyword=slug,
+        target=str(request_params.get("element") or request_params.get("target") or ""),
+        text=typed,
+    )
+    prepared = Prepared(action=action, calls=(Call(keyword=slug, params=shown_params),))
+    if isinstance(error, Fail):
+        fail_obj: Fail | None = error
+    elif error is not None:
+        fail_obj = Fail("error", str(error))
+    else:
+        fail_obj = None
+    verdict = Verdict(verified="unknown" if ok else "fail", checks=(), untested=(), diff=None, vision=False)
+    slot.session.steps.append(
+        Step(
+            action=action,
+            ok=ok,
+            verdict=verdict,
+            before=before,
+            after=after,
+            prepared=prepared,
+            result=result,
+            error=fail_obj,
+            typed=typed,
+            secret=secret,
+            at=time.time() if at is None else at,
+            heals=tuple(heals),
+            calls_run=1,
+        )
+    )
+
+
+async def _prepare_recorded_keyword(
+    slot: _Slot, slug: str, raw_params: Mapping[str, Any]
+) -> tuple[dict[str, Any], str, Any, bool]:
+    """Expand refs and determine ``(params, typed, before_snapshot, secret)``."""
+    expanded = await slot.session.expand_refs(slug, dict(raw_params))
+    typed, target_raw = _typed_value_and_target(slug, expanded)
+    if not typed:
+        return expanded, "", None, False
+    before = await _safe_read_snapshot(slot)
+    if before is None:
+        # Fail closed: an unreadable screen must mask typed text.
+        return expanded, typed, None, True
+    from optics_framework.common.screen_snapshot import is_secret as _is_secret
+
+    return expanded, typed, before, _is_secret(None, before, target_raw)
+
+
+async def _execute_recorded_keyword(
+    slot: _Slot,
+    session_id: str,
+    slug: str,
+    request_params: Mapping[str, Any],
+) -> Any:
+    """Expand refs, run ``slug`` through execute_keyword, and append a trajectory step."""
+    start_at = time.time()
+    typed = ""
+    before: Any = None
+    secret = False
+    heals: list[dict[str, Any]] = []
+    params: dict[str, Any] = dict(request_params)
+    try:
+        params, typed, before, secret = await _prepare_recorded_keyword(slot, slug, request_params)
+        slot.last_used = time.monotonic()
+        request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=params)
+        with trajectory.collecting_heals() as heals:
+            response = await expose_api.execute_keyword(session_id, request)
+    except Exception as exc:
+        after = await _safe_read_snapshot(slot)
+        _record_keyword_step(
+            slot, slug, params, ok=False, error=exc,
+            before=before, after=after, typed=typed, secret=secret,
+            heals=heals, at=start_at,
+        )
+        _record(session_id, slot)
+        raise
+    else:
+        after = await _safe_read_snapshot(slot)
+        _record_keyword_step(
+            slot, slug, params, ok=True, result=_result(response),
+            before=before, after=after, typed=typed, secret=secret,
+            heals=heals, at=start_at,
+        )
+        _record(session_id, slot)
+        return response
+    finally:
+        if not is_read_only(slug):
+            slot.session.refs.latest = None
+
+
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
     """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
 
@@ -1094,14 +1247,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = await slot.session.expand_refs(slug, request_params)
-                slot.last_used = time.monotonic()
-                request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
-                try:
-                    response = await expose_api.execute_keyword(session_id, request)
-                finally:
-                    if not is_read_only(slug):
-                        slot.session.refs.latest = None
+                response = await _execute_recorded_keyword(slot, session_id, slug, request_params)
         except Fail as exc:
             raise ToolError(str(exc)) from exc
         except HTTPException as exc:
@@ -1415,8 +1561,7 @@ def _caller_trajectory(sid: str) -> dict[str, Any]:
         document = ended.trajectory
     if not document["steps"]:
         raise ToolError(
-            f"Session '{sid}' has run no steps, and a trajectory needs at least one. Only the core tools record "
-            "steps; the full toolset's keyword tools do not."
+            f"Session '{sid}' has run no steps, and a trajectory needs at least one."
         )
     return document
 
@@ -1498,10 +1643,9 @@ def _add_resources(mcp: "FastMCP") -> None:
 
     @mcp.resource("optics://session/{session_id}/trajectory", mime_type="application/json")
     def session_trajectory(session_id: str) -> dict[str, Any]:
-        """Every step this session's core tools ran, passed or failed, as an ATIF agent trajectory with its screens
+        """Every step this session's tools ran, passed or failed, as an ATIF agent trajectory with its screens
         as text rows and each AI self-heal embedded; secret values masked. Kept after it ends, for the newest 64
-        ended sessions, until the server stops.
-        The full toolset's keyword tools record no step, as in the steps resource."""
+        ended sessions, until the server stops."""
         return _caller_trajectory(session_id)
 
 
