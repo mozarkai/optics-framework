@@ -16,7 +16,8 @@ jobs:
   # Linux and Windows run it there, and macOS runs it in the merge queue and on main.
   pytest-shard:
     name: pytest shard (${{ matrix.os }}, ${{ matrix.shard }})
-    runs-on: ${{ matrix.os }}
+    # GitHub is short of arm64 Macs and cancels the jobs that wait too long for one.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -40,9 +41,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .venv
-          key: pytest-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}-rf7.5.1-xdist3.8.0
+          key: pytest-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}-rf7.5.1-xdist3.8.0
           restore-keys: |
-            pytest-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-
+            pytest-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-
       - name: Install Poetry
         if: steps.venv-cache.outputs.cache-hit != 'true'
         run: |
@@ -52,7 +53,9 @@ jobs:
         env:
           POETRY_INSTALLER_ONLY_BINARY: ':all:'
           # esptool, which the ble extra's airhand needs to flash a board, publishes no wheel.
-          POETRY_INSTALLER_NO_BINARY: esptool
+          # cryptography publishes none for Intel Macs; a static OpenSSL keeps the cached build independent of Homebrew.
+          POETRY_INSTALLER_NO_BINARY: ${{ runner.os == 'macOS' && 'esptool,cryptography' || 'esptool' }}
+          OPENSSL_STATIC: '1'
         run: |
           poetry install --with test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble --extras metrics --extras tn3270
           poetry run pip install --only-binary=:all: robotframework==7.5.1 pytest-xdist==3.8.0
@@ -74,7 +77,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'Linux' && '~/.cache/ms-playwright' || runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/AppData/Local/ms-playwright' }}
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Playwright browsers
         shell: bash
         run: |
