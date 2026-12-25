@@ -361,8 +361,18 @@ def _invalid_field(problem: Any, data: Any, path: str) -> str:
     if not path:
         return reason
     value = problem.get("input")
+    if isinstance(value, (list, dict)) and problem["type"].endswith(("_type", "literal_error")):
+        return f"{path}: {reason} (got {_collection_shown(value)})"
     shown = problem["type"] != "missing" and isinstance(value, (str, int, float, bool))
     return f"{path}: {reason} (got {value!r})" if shown else f"{path}: {reason}"
+
+
+def _collection_shown(value: list | dict) -> str:
+    """``[]`` or ``{}``, else only its kind and size: what it holds may be long or secret."""
+    if not value:
+        return repr(value)
+    kind, item = ("list", "item") if isinstance(value, list) else ("map", "key")
+    return f"a {kind} with {len(value)} {item}{'' if len(value) == 1 else 's'}"
 
 
 _RULE_LIST = TypeAdapter(List[PopupRule])

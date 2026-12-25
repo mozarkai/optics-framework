@@ -34,6 +34,7 @@ from optics_framework.common.config_handler import (
     is_config_file,
     is_devices_block,
     load_project_yaml,
+    parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.error import OpticsError
@@ -504,14 +505,43 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
+def _refused_files(folder: str) -> list[Check]:
+    """A failing row for each YAML file besides ``config.yaml`` that stops a run, which reads every one in the project."""
+    main = os.path.join(folder, "config.yaml")
+    paths = [os.path.join(root, name) for root, _, names in walk_project(folder) for name in names
+             if name.lower().endswith((".yml", ".yaml"))]
+    shown = {path: Path(os.path.relpath(path, folder)).as_posix() for path in paths if path != main}
+    return [Check(_CONFIG_FILE, "fail", problem, f"Correct {name}, then re-run.")
+            for path, name in shown.items() if (problem := _refusal(path, name, folder))]
+
+
+def _refusal(path: str, name: str, folder: str) -> str | None:
+    """Why a run stops at this YAML file; None when it reads the file, or logs that it cannot and goes on."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = parse_yaml(stream, name)
+    except OpticsError as exc:
+        return exc.message
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    if not is_config_file(data):
+        return None
+    try:
+        config_from(resolve_config_file(data, folder))
+    except OpticsError as exc:
+        return f"{name}: {exc.message}"
+    return None
+
+
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
+    """Lint ``<folder>/config.yaml`` structurally, and name each other YAML file a run refuses; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
     stacks, shared = _project(folder)
     rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
-    if stacks and all(row.status == "ok" for row in rows):
+    refused = _refused_files(folder)
+    if stacks and not refused and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    return rows + shared + refused
 
 
 def _named(identifier: str, row: Check) -> Check:
