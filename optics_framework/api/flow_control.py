@@ -24,8 +24,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
-    resolves_names, runs_module, step_arguments, step_candidates,
+    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, dry_run_warning_once, renamed_params,
+    resolve_scalar_param, resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -392,7 +392,6 @@ class FlowControl:
         self.config_handler: ConfigHandler = self.session.config_handler
         self._loop_depth = 0
         self._loop_iterations = 0
-        self._max_ms_warned: set[str] = set()
 
     def _check_cancelled(self) -> None:
         cancel = getattr(self.session, "cancel_event", None)
@@ -682,11 +681,13 @@ class FlowControl:
             return
         invert = cond.startswith("!")
         actual = cond[1:].strip() if invert else cond
+        resolved, variables = _aliased_condition(actual)
         try:
-            expression.check_syntax(_aliased_condition(actual)[0])
+            expression.check_syntax(resolved)
         except OpticsError as e:
-            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves.
-            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual)):
+            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves
+            # and none sits inside quotes (_resolve_condition).
+            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual) or variables.keys() - _names_in(resolved)):
                 return
             if e.code is Code.E0406:
                 raise
@@ -1284,11 +1285,10 @@ class FlowControl:
         """
         max_ms = api_def.expected_result.max_ms if api_def.expected_result is not None else None
         timeout = api_def.request.timeout or DEFAULT_API_TIMEOUT_S
-        if max_ms is None or max_ms < timeout * 1000 or identifier in self._max_ms_warned:
+        if max_ms is None or max_ms < timeout * 1000:
             return
-        self._max_ms_warned.add(identifier)
         source = "request.timeout" if api_def.request.timeout else "default request timeout"
-        dry_run_warning(
+        dry_run_warning_once(
             f"API '{identifier}': expected_result.max_ms of {max_ms} ms is not below its {source} of {timeout} s,"
             " so a response that stalls that long fails with E0401 before max_ms is checked."
         )
