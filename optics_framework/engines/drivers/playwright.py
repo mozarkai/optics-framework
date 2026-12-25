@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
@@ -150,6 +150,7 @@ class Playwright(DriverInterface):
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
+    _CALLS_LAND_S = 1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
     _STREAM_BINDING = "__opticsStreamEvent"
     # Runs before the page's own scripts in every frame. An EventSource reports each message, open and
@@ -266,6 +267,8 @@ class Playwright(DriverInterface):
         self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
+        self._trace_turn = asyncio.Lock()
+        self._unanswered: list[asyncio.Future] = []
         self._tracing = False
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
@@ -382,7 +385,7 @@ class Playwright(DriverInterface):
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
-        timeout_s = self._launch_budget_s()
+        timeout_s = self._launch_budget_s() + self._CALLS_LAND_S
         if self._trace_output is not None:
             timeout_s += self.TRACE_EXPORT_TIMEOUT_S
         return self.run(
@@ -402,6 +405,9 @@ class Playwright(DriverInterface):
             if app_identifier:
                 internal_logger.debug("[Playwright] Navigating to %s", app_identifier)
                 await self._navigate_to(app_identifier)
+                if self._unanswered:
+                    # Leaving the page a frame was stuck in ends its calls, which then reach this page: let them, before a step acts.
+                    await asyncio.wait(self._unanswered, timeout=self._CALLS_LAND_S)
 
             if event_name and self.event_sdk:
                 self.event_sdk.capture_event(event_name)
@@ -553,12 +559,51 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
 
+    async def _reach_open_frames(self, setup: Awaitable[None]) -> bool:
+        """Await a setup that Playwright passes on to every open frame, and say whether each frame took it within one action.
+
+        A frame that has stopped answering, such as another site's widget, would hold up the launch for as long as it is
+        stuck. The setup is left to finish on its own, once the frame answers or is gone, so it must note its own success.
+        """
+        reaching = asyncio.gather(setup, return_exceptions=True)
+        self._unanswered = [call for call in self._unanswered if not call.done()]
+        # The frame that holds up an earlier setup would hold up this one as well, so they share one action.
+        timeout_s = 0 if self._unanswered else self._action_timeout_s()
+        # Before the wait, which the caller's own time limit may end first.
+        self._unanswered.append(reaching)
+        done, _ = await asyncio.wait({reaching}, timeout=timeout_s)
+        if not done:
+            reaching.add_done_callback(self._log_late_failure)
+            return False
+        (failure,) = reaching.result()
+        if failure is not None:
+            raise failure
+        return True
+
+    @staticmethod
+    def _log_late_failure(reaching: asyncio.Future):
+        if not reaching.cancelled() and (failure := reaching.result()[0]) is not None:
+            internal_logger.debug("[Playwright] A setup that a page or frame held up has failed: %s", failure)
+
     async def _record_streams(self):
         """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
-        try:
-            await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
-            await self._context.add_init_script(self._STREAM_RECORDER)
+        async def record():
+            # Both end before this does: a call left on its own would not count as unanswered.
+            for result in await asyncio.gather(
+                self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event),
+                self._context.add_init_script(self._STREAM_RECORDER),
+                return_exceptions=True,
+            ):
+                if isinstance(result, BaseException):
+                    raise result
             self._network.record_events()
+
+        try:
+            if not await self._reach_open_frames(record()):
+                internal_logger.warning(
+                    "[Playwright] A page or frame that was already open did not answer within %gs; going on, but "
+                    "server-sent events are not recorded until it does", self._action_timeout_s(),
+                )
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
 
@@ -1888,12 +1933,33 @@ class Playwright(DriverInterface):
     async def _start_failure_trace(self) -> None:
         if self._trace_output is None or self._tracing:
             return
+        context, output = self._context, self._trace_output
+
+        def wanted() -> bool:
+            # A run that has ended wants no trace, and the next one, with an output of its own, starts its own.
+            return context is self._context and output is self._trace_output
+
+        async def start():
+            # Once started, a trace takes a snapshot of every frame around each step, which a stuck one would hold up.
+            frames = [frame for page in context.pages for frame in page.frames]
+            await asyncio.gather(*(frame.evaluate("0") for frame in frames), return_exceptions=True)
+            # One at a time: a trace that its run no longer wants must stop before the next can start.
+            async with self._trace_turn:
+                if not wanted():
+                    return
+                await context.tracing.start(screenshots=True, snapshots=True)
+                self._tracing = wanted()
+                if not self._tracing:
+                    await context.tracing.stop()
+
         try:
-            await self._context.tracing.start(screenshots=True, snapshots=True)
+            if not await self._reach_open_frames(start()):
+                internal_logger.warning(
+                    "[Playwright] A page or frame that was already open did not answer within %gs; going on, but the "
+                    "browser trace does not start until it does", self._action_timeout_s(),
+                )
         except PlaywrightError:
             internal_logger.warning("[Playwright] Could not start the browser trace")
-        else:
-            self._tracing = True
 
     async def _stop_failure_trace(self, keep: bool) -> None:
         if not self._tracing:
@@ -1975,6 +2041,11 @@ class Playwright(DriverInterface):
 
     async def _release_resources(self):
         browser, pw, electron = self._browser or self._context, self._pw, self._electron
+        # A close would end a call that a stuck frame still holds up, whose answer then breaks Playwright's connection.
+        # Stopping Playwright, below, ends the browser if launched here, else disconnects.
+        if not all(call.done() for call in self._unanswered):
+            browser = None
+        self._unanswered.clear()
         guard, self._network_guard = self._network_guard, None
         stop_giving_back(self._behind)
         self.page = self._context = self._browser = self._pw = self._electron = self._behind = None
