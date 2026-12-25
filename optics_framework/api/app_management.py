@@ -191,11 +191,12 @@ class AppManagement:
         """
         Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
         and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
-        and frame) and, for an Electron app, its main-process output as source main at level info, and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
-        session names, a crash included; the iOS system log holds every app on the device, so filter it with
-        contains. A driver that keeps no logs refuses the keyword. A remote caller (optics serve, HTTP MCP) gets only the
-        lines of its own app or browser, so it is refused the iOS logs, logcat when the session names no app, and the
-        console of a browser it adopted rather than started.
+        and frame) and, for an Electron app, its main-process output as source main at level info, and Chrome's browser log on Selenium. Secrets are masked. Logcat and
+        the iOS system log keep the lines of the app the session names (appPackage, bundleId), a crash included; a
+        session that names none gets the whole device's. A driver that keeps no logs refuses the keyword. A remote
+        caller (optics serve, HTTP MCP) gets only the lines of its own app or browser, and on iOS only its app's crash
+        reports, so it is refused logcat and the iOS logs when the session names no app, and the console of a browser
+        it adopted rather than started.
 
         :param level: The lowest level to return: error, warning, info or all.
         :param since_last_call: Only lines that arrived after the last Get Logs that set it. Lines that read filters out are not returned later.
