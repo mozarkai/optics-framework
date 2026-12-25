@@ -12,13 +12,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pytest:
+  # Three shards, not more: an organization gets five macOS runners at a time, and each shard repeats the setup.
+  pytest-shard:
+    name: pytest shard (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        shard: [journeys, rest, serial]
     permissions:
       contents: read
     env:
@@ -82,21 +85,57 @@ jobs:
           fi
       - name: Run tests
         # Multi-process pool and timing-sensitive repeat tests need uncontested CPU, and the background test reads the
-        # front app, which any parallel test can change; run the rest of the suite in parallel first, then these files.
+        # front app, which any parallel test can change: the serial shard runs these files one at a time.
+        # The rest shard runs every file that no other shard names, so a new test file always runs.
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          serial_tests=(
+          serial=(
             tests/integration/test_browser_background.py
             tests/integration/test_device_pool.py
             tests/integration/test_repeat_runs.py
             tests/units/helpers/test_device_lease.py
           )
-          ignore_args=()
-          for path in "${serial_tests[@]}"; do
-            ignore_args+=("--ignore=$path")
-          done
-          pytest -c pytest.toml --no-cov -q -n auto --dist worksteal "${ignore_args[@]}"
-          pytest -c pytest.toml --no-cov -q "${serial_tests[@]}"
+          journeys=(
+            tests/integration/test_builder_page.py
+            tests/integration/test_chrome_bridge_e2e.py
+            tests/integration/test_playwright_journey.py
+          )
+          run=(pytest -c pytest.toml --no-cov -q --durations=10)
+          parallel=("${run[@]}" -n auto --dist worksteal)
+          case "$SHARD" in
+            serial) "${run[@]}" "${serial[@]}" ;;
+            journeys) "${parallel[@]}" "${journeys[@]}" ;;
+            rest)
+              ignore_args=()
+              for path in "${serial[@]}" "${journeys[@]}"; do
+                ignore_args+=("--ignore=$path")
+              done
+              "${parallel[@]}" "${ignore_args[@]}"
+              ;;
+            *) echo "Unknown shard: $SHARD" >&2; exit 1 ;;
+          esac
+
+  # Branch protection requires these three names. It takes a skipped check as passed, hence always().
+  pytest:
+    name: pytest (${{ matrix.os }})
+    needs: pytest-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    permissions: {}
+    steps:
+      - name: Check the shards
+        env:
+          RESULT: ${{ needs.pytest-shard.result }}
+        run: |
+          echo "pytest shards: $RESULT"
+          [ "$RESULT" = success ]
 
   # Wheel build, bare-image smoke installs (no libxcb/libGL), and Electron journey
   # clubbed onto one worker to avoid 4 separate runner allocations and artifact hops.
