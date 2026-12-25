@@ -223,6 +223,7 @@ class NetworkCapture:
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         self._records_events = False
         self._sequence = self._boundary = 0
+        self.actions = 0
         self._sequence_lock = Lock()
         self._completion_lock = asyncio.Lock()
 
@@ -247,6 +248,7 @@ class NetworkCapture:
     def action_started(self) -> None:
         with self._sequence_lock:
             self._boundary = self._sequence
+            self.actions += 1
 
     def request_started(self, scope: Hashable) -> RequestStart:
         with self._sequence_lock:

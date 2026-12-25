@@ -1591,6 +1591,59 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.fixture
+def slow_help_shop():
+    """A shop whose help page, opened in a new tab, answers after a redirect and a wait."""
+    pages = {
+        "/": """<title>Shop</title><button onclick="window.open('/help')">Open help</button>
+                <button onclick="this.textContent = 'Added'">Add to cart</button>
+                <button onclick="window.open('/offers')">Open offers</button>
+                <button onclick="setTimeout(() => window.open('/offers'), 2500)">Chat later</button>
+                <p>Coupon</p><div onmouseup="window.open('/offers')">Drop to redeem</div>""",
+        "/offers": "<title>Offers</title><h1>Two for one</h1>",
+        "/help/en": "<title>Help</title><h1>Ask a question</h1>",
+    }
+
+    class Shop(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/help"):
+                threading.Event().wait(1.5)
+            body = f"<!doctype html>{pages.get(self.path, '')}".encode()
+            self.send_response(302 if self.path == "/help" else 200)
+            self.send_header("Location", "/help/en")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("steps", [
+    pytest.param(["Switch Window,Shop", "Sleep,4", "Press Element,Add to cart", "Assert Presence,Added"], id="stays-in-the-window-chosen"),
+    pytest.param(["Press Element,Chat later", "Switch Window,Shop", "Sleep,5", "Press Element,Add to cart", "Assert Presence,Added"],
+                 id="stays-there-when-a-tab-opens-before-the-next-press"),
+    pytest.param(["Switch Window,Shop", "Press Element,Add to cart", "Sleep,4", "Assert Presence,Added"], id="stays-there-after-another-press"),
+    pytest.param(["Switch Window,Shop", "Press Element,Open offers", "Assert Presence,Two for one", "Sleep,4",
+                  "Assert Presence,Two for one"], id="follows-only-the-tab-a-later-press-opened"),
+    pytest.param(["Switch Window,Shop", "Long Press Element,Open offers", "Assert Presence,Two for one"], id="follows-the-tab-a-long-press-opened"),
+    pytest.param(["Switch Window,Shop", "Drag Element,Coupon,Drop to redeem", "Assert Presence,Two for one"], id="follows-the-tab-a-drag-opened"),
+    pytest.param(["Switch Window,Shop", "Sleep,4", "Switch Window,Help", "Assert Presence,Ask a question"], id="can-still-switch-to-it"),
+    pytest.param(["Switch Window,Shop", "Close Window", "Sleep,4", "Assert Presence,Ask a question"], id="follows-it-once-the-window-chosen-has-closed"),
+    pytest.param(["Assert Presence,Ask a question,8"], id="follows-it-without-a-switch"),
+])
+def test_a_slow_new_tab_takes_the_run_only_when_no_window_was_chosen_after_it_opened(tmp_path, engine, slow_help_shop, steps):
+    project = _project(tmp_path, [f"Launch App,{slow_help_shop}", "Press Element,Open help", *steps], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_its_first_page(tmp_path, engine, fixture_port):
     project = _project(tmp_path, [
