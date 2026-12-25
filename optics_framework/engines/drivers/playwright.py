@@ -59,6 +59,10 @@ _FIELD_SELECTOR = (
     " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
 )
 _IS_FIELD_JS = "(el, selector) => el.matches(selector)"
+# How Chromium, Firefox and WebKit refuse a top-level return. Only these say that nothing of the script ran.
+_TOP_LEVEL_RETURN_ERRORS = (
+    "SyntaxError: Illegal return statement", "return not in function", "SyntaxError: Return statements are only valid inside functions.",
+)
 # A WebDriver script is a function body that reads arguments[i]; evaluate() takes an expression.
 _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
@@ -2067,9 +2071,7 @@ class Playwright(DriverInterface):
                     return await self.page.evaluate(script)
                 return await self.page.evaluate(script, args[0] if len(args) == 1 else list(args))
             except PlaywrightError as e:
-                # A parse error, so the script did not run. Firefox's "return not in function" names no SyntaxError.
-                message = str(e)
-                if not (("SyntaxError" in message and "return" in message.lower()) or "return not in function" in message):
+                if str(e).partition("\n")[0].removeprefix("Page.evaluate: ") not in _TOP_LEVEL_RETURN_ERRORS:
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
 

@@ -286,6 +286,13 @@ def popup_driver(engine):
         driver.terminate()
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_script_that_fails_while_it_runs_is_not_run_again(engine, popup_driver):
+    with pytest.raises(OpticsError, match="JSON"):
+        popup_driver.execute_script("(window.orders = (window.orders || 0) + 1, JSON.parse('<p>Return saved</p>'))")
+    assert popup_driver.execute_script("window.orders") == 1
+
+
 def _read_popup_screen(driver):
     from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
 
