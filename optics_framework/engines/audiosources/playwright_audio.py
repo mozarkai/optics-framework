@@ -5,6 +5,7 @@ import base64
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from typing import Any, Optional
 
 import numpy as np
@@ -158,10 +159,8 @@ class PlaywrightAudio(AudioSourceInterface):
         for attr in ("execute_script", "evaluate"):
             fn = getattr(self._driver, attr, None)
             if callable(fn):
-                try:
+                with suppress(Exception):
                     fn(script)
-                except Exception:
-                    pass
                 return
 
     def close(self) -> None:
