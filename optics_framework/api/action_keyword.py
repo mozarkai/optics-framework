@@ -60,6 +60,7 @@ UNTIL_LOOK_S = "1"
 UNTIL_SETTLE_S = 1.0
 
 
+
 def _parse_aoi_param(param: Any, default_value: float) -> float:
     if param is None or str(param).strip() in ('', 'None', 'none'):
         return default_value
