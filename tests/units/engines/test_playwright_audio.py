@@ -100,3 +100,49 @@ def test_buffer_caps_retained_samples():
     # At 1000 Hz, max_buffer_s=0.001 allows at most 1 sample retained
     callback(_chunk([0.1, 0.2, 0.3], rate=1000))
     assert source._buffered_samples <= 1
+
+
+def test_close_invokes_page_tap_stop_when_supported():
+    class _StoppingDriver(_Driver):
+        def __init__(self):
+            super().__init__()
+            self.scripts = []
+
+        def execute_script(self, script):
+            self.scripts.append(script)
+
+    driver = _StoppingDriver()
+    sink = _Sink()
+    source = PlaywrightAudio(driver=driver)
+    source.listen(sink)
+    source.close()
+
+    assert driver.scripts == ["if (window.__opticsAudioTapStop) window.__opticsAudioTapStop();"]
+
+
+def test_on_chunk_skips_base64_decode_after_close(monkeypatch):
+    driver = _Driver()
+    sink = _Sink()
+    source = PlaywrightAudio(driver=driver)
+    source.listen(sink)
+    callback = driver.registered[2]
+    payload = _chunk([0.1, 0.2], rate=16000)
+
+    source.close()
+
+    calls = []
+
+    def _fail_decode(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("b64decode should not be called after close")
+
+    monkeypatch.setattr(base64, "b64decode", _fail_decode)
+    callback(payload)
+
+    assert calls == []
+    assert sink.sounds == []
+
+
+def test_tap_script_releases_hooked_media_on_track_ended():
+    assert "const tracks = stream ? stream.getAudioTracks() : [];" in TAP_SCRIPT
+    assert "tracks[0].addEventListener('ended', () => hookedMedia.delete(this), { once: true });" in TAP_SCRIPT
