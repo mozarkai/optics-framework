@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optional, Dict, Set, List, Tuple
 from optics_framework.common import api_schema
-from optics_framework.common.config_handler import ANY_KEY, load_project_yaml
+from optics_framework.common.config_handler import ANY_KEY, API_SCHEMA_PATHS, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -694,18 +694,20 @@ def _test_case_step(step: Any, where: str) -> str:
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
-# An API file's header maps, with and without its top-level ``api`` key.
-_API_HEADER_PATHS = frozenset(
-    prefix + path
-    for prefix in ((), ("api",))
-    for path in (("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
-)
+def _api_paths(*paths: tuple[str, ...]) -> frozenset[tuple[str, ...]]:
+    """``paths`` in an API file, with and without its top-level ``api`` key."""
+    return frozenset(prefix + path for prefix in ((), ("api",)) for path in paths)
+
+
+_API_HEADER_PATHS = _api_paths(("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
+_API_JSON_PATHS = _api_paths(("collections", ANY_KEY, "apis", ANY_KEY, "request", "body")) | API_SCHEMA_PATHS
 
 
 def load_api_yaml(path: str) -> Any:
     """An API file's content. A header is text, so its headers keep the text written where YAML would read a number,
-    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1."""
-    return load_project_yaml(path, _API_HEADER_PATHS)
+    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1. Request bodies and response schemas use JSON's grammar
+    for plain scalars: ``zip: 0123`` goes as "0123", not 83, and ``qty: 2`` as 2."""
+    return load_project_yaml(path, _API_HEADER_PATHS, _API_JSON_PATHS)
 
 
 class YAMLDataReader(DataReader):

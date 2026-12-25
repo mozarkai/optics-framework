@@ -205,7 +205,9 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
          "'start' is written on line 1, column 12 and again on line 1, column 24"),
         ("suite.yaml", "Elements:\n  &key start: '1'\n  *key : '2'\n", "'start' is written on line 2 and again on line 3"),
         ("suite.yaml", "Elements:\n  on: '1'\n  true: '2'\n", "'on' on line 2 and 'true' on line 3 are the same key"),
-    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings"])
+        ("api.yaml", "api: {collections: {c: {apis: {a: {expected_result: {json_schema: {properties: {on: {}, 'on': {}}}}}}}}}\n",
+         "'on' is written on line 1, column 81 and again on line 1, column 89"),
+    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings", "schema key"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_stops_the_run_naming_the_key_and_where_it_is_written(self, tmp_path, monkeypatch, capsys, entry, file_name, text, said):
         monkeypatch.setenv("COLUMNS", "400")

@@ -106,6 +106,24 @@ class TestYAMLDataReader:
         with pytest.raises(OpticsError, match="to different values in '(api|apis):' and '(api|apis):'"):
             self.reader.read_api_data(path)
 
+    def test_bare_collections_keep_schema_keys_as_text_and_values_typed(self, tmp_path):
+        path = _write(tmp_path, "api.yaml", _TOP_LEVEL_SHOP + """    apis:
+      order:
+        name: Order
+        endpoint: /orders
+        request: {method: GET}
+        expected_result:
+          json_schema:
+            properties:
+              &key 2024: {const: *key}
+              null: {const: null}
+              off: {enum: [off, no]}
+""")
+        order = self.reader.read_api_data(path).collections["shop"].apis["order"]
+        assert order.expected_result.json_schema == {
+            "properties": {"2024": {"const": 2024}, "null": {"const": None}, "off": {"enum": ["off", "no"]}}
+        }
+
     @pytest.mark.parametrize("key", ["apis", "API"])
     def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):
         path = _write(tmp_path, "api.yaml", f"{key}:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n")
