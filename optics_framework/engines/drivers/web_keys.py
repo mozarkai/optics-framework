@@ -25,6 +25,8 @@ _SYNONYMS = {
     "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
     "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
 }
+# An Android KEYCODE_ name keeps Android's meaning: KEYCODE_DEL is the backspace key, not ``del``.
+_ANDROID_NAMES = {"del": "backspace", "forwarddel": "delete"}
 
 
 def written_key(written: str) -> str | SpecialKey | None:
@@ -35,9 +37,11 @@ def written_key(written: str) -> str | SpecialKey | None:
     name = written.strip().strip("<>")
     if len(name) == 1:
         return name
-    folded = name.lower().removeprefix("keycode_").replace("_", "")
+    lowered = name.lower()
+    folded = lowered.removeprefix("keycode_").replace("_", "")
+    synonyms = _ANDROID_NAMES if lowered.startswith("keycode_") else _SYNONYMS
     try:
-        return SpecialKey(_SYNONYMS.get(folded, folded))
+        return SpecialKey(synonyms.get(folded, _SYNONYMS.get(folded, folded)))
     except ValueError:
         return None
 
