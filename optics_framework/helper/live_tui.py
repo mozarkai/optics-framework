@@ -258,6 +258,8 @@ class LiveTUI:
         # The device of a /device that met unsaved steps: the same /device as the next input discards them.
         self._discard_armed: Optional[str] = None
         self._known_devices: List[str] = []
+        self._device_monitor_running = False
+        self._device_monitor_task = None
 
         self._nl_mode = False
         self._nl_running = False
@@ -995,11 +997,14 @@ class LiveTUI:
             failed = False
             try:
                 await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial)
+                self._refresh_device_monitor()
                 self._info(f"Active device is now {serial}")
             except Exception as exc:  # noqa: BLE001
                 failed = True
                 self._info(f"Device switch failed: {exc}")
             finally:
+                # The capabilities may already name the new platform even when the rebuild failed.
+                self._refresh_device_monitor()
                 self._finish_command(failed, launch=launch)
 
         get_app().create_background_task(task())
@@ -1128,6 +1133,9 @@ class LiveTUI:
 
     def _start_device_monitor(self) -> None:
         """Poll adb every 3 s; auto-initialize any newly connected device."""
+        if self._device_monitor_running:
+            return
+        self._device_monitor_running = True
         app = get_app()
 
         async def _poll_devices(loop) -> Optional[List[str]]:
@@ -1139,14 +1147,33 @@ class LiveTUI:
         async def _monitor() -> None:
             loop = asyncio.get_running_loop()
             self._known_devices = await _poll_devices(loop) or []
-            while True:
+            while self._device_monitor_running:
                 await asyncio.sleep(3)
                 devices = await _poll_devices(loop)
                 if devices is None:
                     continue
                 self._handle_connected_devices(devices, app)
 
-        app.create_background_task(_monitor())
+        self._device_monitor_task = app.create_background_task(_monitor())
+
+    def _stop_device_monitor(self) -> None:
+        """Stop the hot-plug monitor, cancelling a poll that is already in flight."""
+        self._device_monitor_running = False
+        task = self._device_monitor_task
+        self._device_monitor_task = None
+        cancel = getattr(task, "cancel", None)
+        if callable(cancel):
+            cancel()
+
+    def _refresh_device_monitor(self) -> None:
+        """Start or stop the Android hot-plug monitor so it follows the platform the session is on now."""
+        supported = self.controller.supports_adb_hotplug()
+        if supported == self._device_monitor_running:
+            return
+        if supported:
+            self._start_device_monitor()
+            return
+        self._stop_device_monitor()
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
