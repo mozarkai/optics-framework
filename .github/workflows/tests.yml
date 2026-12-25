@@ -13,18 +13,20 @@ concurrency:
   cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 jobs:
-  # An organization gets five macOS runners at a time, so a pull request leaves out the longest macOS shard:
-  # Linux and Windows run it there, and macOS runs it in the merge queue and on main.
+  # GitHub is short of macOS runners and drops jobs that wait too long for one, so macOS runs every shard in one job.
+  # On a pull request it leaves out the journeys: they run there on Linux and Windows, and on macOS after it.
   pytest-shard:
     name: pytest shard (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.shard == 'all' && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         shard: [journeys, rest, units]
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","shard":"journeys"}]' || '[]') }}
+        include:
+          - os: macos-latest
+            shard: all
     permissions:
       contents: read
     env:
@@ -87,12 +89,13 @@ jobs:
             playwright install "${engines[@]}"
           fi
       - name: Run tests
-        # Multi-process pool and timing-sensitive repeat tests need uncontested CPU: the units shard runs these files
-        # one at a time at its end.
-        # The rest shard runs every file that no other shard names, so a new test file always runs.
+        # Multi-process pool and timing-sensitive repeat tests need uncontested CPU: the units and all shards run
+        # these files one at a time at their end.
+        # The rest and all shards run every file that is not named, so a new test file always runs.
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          SKIP_JOURNEYS: ${{ matrix.shard == 'all' && github.event_name == 'pull_request' }}
         run: |
           serial=(
             tests/integration/test_device_pool.py
@@ -116,6 +119,12 @@ jobs:
             rest)
               named=("${serial[@]}" "${journeys[@]}" "${units[@]}")
               "${parallel[@]}" "${named[@]/#/--ignore=}"
+              ;;
+            all)
+              skipped=("${serial[@]}")
+              if [ "$SKIP_JOURNEYS" = true ]; then skipped+=("${journeys[@]}"); fi
+              "${parallel[@]}" "${skipped[@]/#/--ignore=}"
+              "${run[@]}" "${serial[@]}"
               ;;
             *) echo "Unknown shard: $SHARD" >&2; exit 1 ;;
           esac
