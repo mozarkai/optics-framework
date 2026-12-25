@@ -1,0 +1,59 @@
+name: rerun-dropped
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  # GitHub cancels a job that gets no runner in about 15 minutes. No test ran in it, so it only needs another try.
+  # The merge queue drops an entry as soon as a check fails, so a re-run cannot help there.
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+      && contains(fromJSON('["pull_request", "push"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Re-run the jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+        run: |
+          # The pytest (<os>) jobs only repeat the result of the shards.
+          failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
+            .jobs[] | select(.name | startswith("pytest (") | not)
+            | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          for job in $failed; do
+            if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
+              echo "Job $job ran and failed: the run stays red."
+              exit 0
+            fi
+          done
+          if [ -z "$failed" ]; then
+            echo "No shard failed."
+            exit 0
+          fi
+          # A re-run of an old commit would cancel the run of the new one, which shares its concurrency group.
+          if [ "$EVENT" = pull_request ]; then
+            current=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" --jq '.[].head.sha')
+          else
+            current=$(gh api "repos/$REPO/commits/$HEAD_BRANCH" --jq .sha)
+          fi
+          if ! grep -qx "$HEAD_SHA" <<< "$current"; then
+            echo "$HEAD_SHA is no longer the head of an open pull request or of its branch."
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
