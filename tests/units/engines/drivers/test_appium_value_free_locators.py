@@ -100,28 +100,50 @@ def test_scoped_id_requires_a_named_container_and_survives_reading_change():
     assert nameless_row["locators"][0] == nameless_row["xpath"]
 
 
-def test_unnumbered_reading_locator_is_promoted_and_survives_new_value_and_inserted_view():
-    row = _row_by_text(_helper(SPEED_IOS).get_interactive_elements(), "345.76 Mbps")
+SPEED_IOS_WITH_BANNER = (
+    "<XCUIElementTypeApplication>"
+    '<XCUIElementTypeOther x="0" y="0" width="390" height="800">'
+    '<XCUIElementTypeStaticText name="Banner" label="Banner" x="0" y="0" width="390" height="40"/>'
+    '<XCUIElementTypeOther x="0" y="100" width="390" height="80">'
+    '<XCUIElementTypeStaticText name="Download Speed" label="Download Speed" x="10" y="100" width="180" height="30"/>'
+    '<XCUIElementTypeOther x="200" y="100" width="180" height="30">'
+    '<XCUIElementTypeStaticText name="412.10 Mbps" label="412.10 Mbps" x="200" y="100" width="180" height="30"/>'
+    "</XCUIElementTypeOther>"
+    "</XCUIElementTypeOther>"
+    "</XCUIElementTypeOther>"
+    "</XCUIElementTypeApplication>"
+)
+
+
+def _described_speed_cards(download: str, upload: str) -> str:
+    return "".join((
+        '<hierarchy rotation="0">',
+        *(
+            f'<android.widget.LinearLayout content-desc="{name} speed {speed} megabits per second" bounds="[0,{top}][300,{top + 100}]">'
+            f'<android.widget.TextView text="{name}" bounds="[0,{top}][100,{top + 40}]"/>'
+            f'<android.widget.TextView resource-id="org.speed:id/speed_value" text="{speed} Mbps" bounds="[0,{top + 50}][100,{top + 90}]"/>'
+            "</android.widget.LinearLayout>"
+            for name, speed, top in (("Download", download, 0), ("Upload", upload, 100))
+        ),
+        "</hierarchy>",
+    ))
+
+
+@pytest.mark.parametrize(("page", "reading", "changed", "new_reading"), [
+    pytest.param(SPEED_IOS, "345.76 Mbps", SPEED_IOS_WITH_BANNER, "412.10 Mbps", id="a new value and an inserted view"),
+    pytest.param(
+        _described_speed_cards("94.3", "41.2"), "94.3 Mbps", _described_speed_cards("88.1", "39.7"), "88.1 Mbps",
+        id="a container whose description spells the value out",
+    ),
+])
+def test_unnumbered_reading_locator_is_promoted_and_survives_a_changed_screen(page, reading, changed, new_reading):
+    row = _row_by_text(_helper(page).get_interactive_elements(), reading)
     first = row["locators"][0]
     assert first != row["xpath"]
     assert row["locators"][1] == row["xpath"]
 
-    changed = (
-        "<XCUIElementTypeApplication>"
-        '<XCUIElementTypeOther x="0" y="0" width="390" height="800">'
-        '<XCUIElementTypeStaticText name="Banner" label="Banner" x="0" y="0" width="390" height="40"/>'
-        '<XCUIElementTypeOther x="0" y="100" width="390" height="80">'
-        '<XCUIElementTypeStaticText name="Download Speed" label="Download Speed" x="10" y="100" width="180" height="30"/>'
-        '<XCUIElementTypeOther x="200" y="100" width="180" height="30">'
-        '<XCUIElementTypeStaticText name="412.10 Mbps" label="412.10 Mbps" x="200" y="100" width="180" height="30"/>'
-        "</XCUIElementTypeOther>"
-        "</XCUIElementTypeOther>"
-        "</XCUIElementTypeOther>"
-        "</XCUIElementTypeApplication>"
-    )
     found = etree.fromstring(changed.encode()).xpath(first)
-    assert len(found) == 1
-    assert found[0].attrib["name"] == "412.10 Mbps"
+    assert [element.get("text") or element.get("name") for element in found] == [new_reading]
 
 
 def test_reading_shape_handles_ios_narrow_space_padded_text_and_value_attr():
