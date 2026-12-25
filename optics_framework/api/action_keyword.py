@@ -21,7 +21,7 @@ from optics_framework.common.driver_interface import AlertButton, nth_press
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, trajectory, utils
-from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
+from optics_framework.common.caller_policy import refuse_excessive_mock, refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
@@ -345,6 +345,9 @@ class ActionKeyword:
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
         self._heals = HealRecord()
         self._heal_stop: Optional[OpticsError] = None
+        session = getattr(builder, "session", None)
+        mock_urls = getattr(session, "mock_urls", None)
+        self._remote_mock_urls: set[str] = mock_urls if isinstance(mock_urls, set) else set()
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
@@ -1704,13 +1707,31 @@ class ActionKeyword:
         header = str(content_type).strip()
         if not header or any(ord(ch) < 32 or ord(ch) == 127 for ch in header):
             raise OpticsError(Code.E0403, message="content_type must be a single-line HTTP header value")
-        self.driver.mock_response(url, _bounded(status, "status", 100, 599), str(body), header)
+        body_str = str(body)
+        refuse_excessive_mock(self._config, url, body_str, self._remote_mock_urls)
+        self.driver.mock_response(url, _bounded(status, "status", 100, 599), body_str, header)
+        self._remote_mock_urls.add(url)
 
     def clear_mocks(self) -> None:
         """
         Remove every mock of Mock Response, so each request reaches its server again.
         """
-        self.driver.clear_mocks()
+        cleared = 0
+        last_unsupported: Optional[OpticsError] = None
+        for driver in getattr(self.driver, "instances", [self.driver]):
+            try:
+                driver.clear_mocks()
+                cleared += 1
+            except OpticsError as err:
+                if err.code == Code.E0105:
+                    last_unsupported = err
+                    continue
+                raise
+        if cleared == 0:
+            if last_unsupported is not None:
+                raise last_unsupported
+            self.driver.clear_mocks()
+        self._remote_mock_urls.clear()
 
     def use_virtual_authenticator(self) -> None:
         """

@@ -1132,27 +1132,85 @@ async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None 
         raise _tool_error(exc) from exc
 
 
-async def _locators(session_id: str, ref: str) -> dict[str, Any]:
-    """The locator report of an observed row, measured at the row's centre on the screen as it is now."""
-    async def report(sid: str, slot: _Slot) -> dict[str, Any]:
+def _locator_body(
+    slot: _Slot,
+    ref: str = "",
+    locator: str = "",
+    element: str = "",
+    looks: list[str | dict[str, Any]] | None = None,
+    timeout_s: float = 30.0,
+    secret: bool = False,
+) -> locator_routes.LocatorCheck:
+    at = None
+    if ref:
         try:
             row = slot.session.refs.resolve(ref)
         except TargetError as exc:
-            raise ToolError(str(exc)) from exc
+            raise Fail("invalid_params", str(exc)) from exc
         box = (row.window_bounds or row.bounds) if row is not None else None
         if box is None:
-            raise ToolError(f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
+            raise Fail("invalid_params", f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
+        x1, y1, x2, y2 = box
+        at = ((x1 + x2) / 2, (y1 + y2) / 2)
+    try:
+        return locator_routes.LocatorCheck(
+            at=at,
+            locator=locator or None,
+            element=element or None,
+            looks=list(locator_routes.DEFAULT_LOOKS) if looks is None else looks,
+            timeout_s=timeout_s,
+            secret=secret,
+        )
+    except ValueError as exc:
+        raise Fail("invalid_params", str(exc)) from exc
+
+
+async def _measure_locators(
+    session_id: str,
+    *,
+    ref: str = "",
+    locator: str = "",
+    element: str = "",
+    looks: list[str | dict[str, Any]] | None = None,
+    timeout_s: float = 30.0,
+    secret: bool = False,
+) -> Any:
+    async def report(sid: str, slot: _Slot) -> dict[str, Any]:
+        body = _locator_body(
+            slot, ref=ref, locator=locator, element=element, looks=looks, timeout_s=timeout_s, secret=secret,
+        )
         session = expose_api.session_manager.get_session(sid)
         if session is None:
             raise Fail("session_lost", f"Session {sid} is no longer open.")
-        x1, y1, x2, y2 = box
-        body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
-        return await locator_routes.check_locked(session, body, expose_api._sharing(session))
+        try:
+            return await locator_routes.check_locked(session, body, expose_api._sharing(session))
+        finally:
+            slot.session.refs.latest = None
 
-    result = await _guarded(session_id, report)
+    return await _guarded(session_id, report)
+
+
+async def _locators(session_id: str, ref: str) -> dict[str, Any]:
+    """The locator report of an observed row, measured at the row's centre on the screen as it is now."""
+    result = await _measure_locators(session_id, ref=ref)
     if isinstance(result, ToolResult):
         raise ToolError(result.content[0].text)
     return result
+
+
+async def _check_locators_tool(
+    session_id: str,
+    ref: str,
+    locator: str,
+    element: str,
+    looks: list[str | dict[str, Any]] | None,
+    timeout_s: float,
+    secret: bool,
+) -> Any:
+    result = await _measure_locators(
+        session_id, ref=ref, locator=locator, element=element, looks=looks, timeout_s=timeout_s, secret=secret,
+    )
+    return result if isinstance(result, ToolResult) else ToolResult(content=[TextContent(type="text", text=json.dumps(result))])
 
 
 def _decode_screenshot(result: Any) -> bytes:
@@ -1505,6 +1563,21 @@ def _add_resources(mcp: "FastMCP") -> None:
         return _caller_trajectory(session_id)
 
 
+def _attach_tools(
+    mcp: "FastMCP",
+    toolset: str,
+    core: list[tuple[Callable[..., Any], Any, str]],
+    screenshot: Callable[..., Any],
+    reading: Any,
+) -> None:
+    reflected: set[str] = set()
+    if toolset == "full":
+        reflected = _add_keyword_tools(mcp)
+        mcp.add_tool(Tool.from_function(screenshot, annotations=reading))
+    _add_core_tools(mcp, [entry for entry in core if entry[0].__name__ not in reflected])
+    _add_resources(mcp)
+
+
 def build_server(toolset: str | None = None) -> "FastMCP":
     """The FastMCP server with the ``core`` (default) or ``full`` toolset and the state resources."""
     _require_fastmcp()
@@ -1645,6 +1718,17 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     ) -> Any:
         return await _guarded(session_id, partial(_check, present=present, absent=absent, timeout_s=timeout_s))
 
+    async def check_locators(
+        ref: Annotated[str, Field(description="Element ref from observe (like e3), when omitting locator and element.")] = "",
+        locator: Annotated[str, Field(description="Explicit locator to measure, when omitting ref and element.")] = "",
+        element: Annotated[str, Field(description="Saved element name whose locators to measure.")] = "",
+        looks: Annotated[list[str | dict[str, Any]] | None, Field(description="Looks to run: reread, scroll, viewport, color_scheme, reload; pass [] for current screen only.")] = None,
+        timeout_s: Annotated[float, Field(gt=0, le=600, description="Seconds budget for all looks.")] = 30.0,
+        secret: Annotated[bool, Field(description="Treat target as secret (drop text, OCR, and image candidates).")] = False,
+        session_id: _SID = "",
+    ) -> Any:
+        return await _check_locators_tool(session_id, ref, locator, element, looks, timeout_s, secret)
+
     async def batch(
         steps: Annotated[list[_BatchStep], Field(min_length=1, max_length=12, description="Steps to run in order.")],
         expect_present: _PRESENT = [], expect_absent: _ABSENT = [], session_id: _SID = "",  # noqa: B006
@@ -1700,6 +1784,8 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         (batch, acting,
          "Run several tap, type_text and press_key steps in one call, such as filling a form; stops at the first failure."),
         (check, reading, "Verdict on what is on the screen: assert or verify texts."),
+        (check_locators, acting,
+         "Measure every locator of an element (by ref, locator, or saved element) across screen looks; reload refreshes the page."),
         (run_keyword, _annotations(destructive=True),
          "Run another optics keyword when no other tool does the job, such as select_dropdown_option."),
     ]
@@ -1708,12 +1794,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
             "Tell the Optics maintainers what broke, was missing, confused you or worked well, "
             "when you are stuck or a task ends. Leave out personal data."
         )))
-    reflected: set[str] = set()
-    if toolset == "full":
-        reflected = _add_keyword_tools(mcp)
-        mcp.add_tool(Tool.from_function(screenshot, annotations=reading))
-    _add_core_tools(mcp, [entry for entry in core if entry[0].__name__ not in reflected])
-    _add_resources(mcp)
+    _attach_tools(mcp, toolset, core, screenshot, reading)
     return mcp
 
 

@@ -261,3 +261,75 @@ def test_serve_refuses_misspelled_devices_map_instead_of_starting_top_level():
         )
     assert bad.status_code == 422
     assert expose_api.session_manager.sessions == {}
+
+
+def test_remote_caller_mock_response_preserves_ssrf_guard_and_enforces_limits(chromium, monkeypatch):
+    import functools
+    from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import requests
+    from optics_framework.common.caller_policy import REMOTE_MOCK_BODY_BYTES
+
+    fixture_dir = pathlib.Path(__file__).parent / "web_fixture"
+    allowed = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=str(fixture_dir)))
+    threading.Thread(target=allowed.serve_forever, daemon=True).start()
+
+    denied_hits: list[str] = []
+
+    class _DeniedHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            denied_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(b"reachable")
+
+        def log_message(self, *args):
+            """No access log in the test output."""
+
+    denied = ThreadingHTTPServer(("127.0.0.1", 0), _DeniedHandler)
+    threading.Thread(target=denied.serve_forever, daemon=True).start()
+
+    allowed_port = allowed.server_address[1]
+    denied_url = f"http://127.0.0.1:{denied.server_address[1]}"
+    page_url = f"http://127.0.0.1:{allowed_port}/index.html"
+    assert requests.get(f"{denied_url}/control", timeout=5).text == "reachable"
+    assert denied_hits == ["/control"]
+    denied_hits.clear()
+
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", f"127.0.0.1:{allowed_port}")
+    try:
+        with TestClient(expose_api.app) as remote_client:
+            session_id = remote_client.post("/v1/sessions/start", json=BROWSER).json()["session_id"]
+            try:
+                _run(remote_client, session_id, "Launch App", page_url)
+                _run(remote_client, session_id, "Mock Response", "**/api/mocked", "200", '{"ok": true}')
+                mocked = _run(
+                    remote_client,
+                    session_id,
+                    "Execute Script",
+                    "return fetch('/api/mocked').then(r => r.text())",
+                )
+                blocked_denied = _run(
+                    remote_client,
+                    session_id,
+                    "Execute Script",
+                    f"return fetch('{denied_url}/secret').then(() => 'allowed', () => 'blocked')",
+                )
+                oversized = _step(
+                    remote_client,
+                    session_id,
+                    "Mock Response",
+                    "**/api/huge",
+                    "200",
+                    "x" * (REMOTE_MOCK_BODY_BYTES + 1),
+                )
+            finally:
+                remote_client.delete(f"/v1/sessions/{session_id}/stop")
+    finally:
+        allowed.shutdown()
+        denied.shutdown()
+
+    assert mocked == '{"ok": true}'
+    assert blocked_denied == "blocked"
+    assert denied_hits == []
+    assert (oversized.status_code, oversized.json()["detail"]["code"]) == (400, "E0501")
