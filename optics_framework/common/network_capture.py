@@ -57,6 +57,11 @@ class RawResponse:
     body_size: int | None = None
 
 
+def has_no_body(method: str, status: int | None) -> bool:
+    """Whether a response has no body by definition: the answer to a HEAD, or a 204, 205 or 304."""
+    return method == "HEAD" or status in (204, 205, 304)
+
+
 @dataclass(frozen=True, eq=False, repr=False)
 class _CapturedResponse:
     start: RequestStart

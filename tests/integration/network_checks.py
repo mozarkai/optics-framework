@@ -3,6 +3,7 @@
 Each check takes an Optics SDK whose page is the shop's network page. A script fires its request
 without waiting for it, so the same script works on either driver.
 """
+import json
 import traceback
 
 import pytest
@@ -22,6 +23,13 @@ decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
     ("/api/chunked-json", {"n": 1}),
     ("/api/no-length", "small"),
+])
+
+bodyless_answers = pytest.mark.parametrize("method,headers,status", [
+    ("DELETE", {}, 204),
+    ("POST", {}, 205),
+    ("HEAD", {}, 200),
+    ("GET", {"If-None-Match": '"v1"'}, 304),
 ])
 
 
@@ -90,6 +98,12 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_response_without_a_body_is_claimed(sdk, method, headers, status):
+    sdk.execute_script(f"fetch('/api/item', {{method: '{method}', headers: {json.dumps(headers)}}})")
+    response = sdk.wait_for_response("/api/item", method=method, status=str(status))
+    assert (response["status"], response["body"], response["reason"]) == (status, None, "empty")
 
 
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):

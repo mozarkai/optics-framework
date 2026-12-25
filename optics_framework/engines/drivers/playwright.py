@@ -38,7 +38,9 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
+from optics_framework.common.network_capture import (
+    NetworkCapture, RawResponse, RequestStart, has_no_body, network_action, url_matches,
+)
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead, restarting
@@ -599,7 +601,7 @@ class Playwright(DriverInterface):
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -610,12 +612,22 @@ class Playwright(DriverInterface):
 
     async def _on_request_finished(self, request: Request):
         start = self._started.pop(request, None)
-        if start is None:
-            return
+        if start is not None:
+            await self._record_response(start, request, aborted=False)
 
+    async def _on_request_failed(self, request: Request):
+        start = self._started.pop(request, None)
+        # Chromium fails a fetch whose response has no body with ERR_ABORTED once its headers arrive.
+        if start is not None and request.failure == "net::ERR_ABORTED":
+            await self._record_response(start, request, aborted=True)
+
+    async def _record_response(self, start: RequestStart, request: Request, *, aborted: bool):
         async def describe() -> RawResponse | None:
             response = await request.response()
             if response is None:
+                return None
+            bodyless = has_no_body(request.method, response.status)
+            if aborted and not bodyless:
                 return None
 
             async def read() -> bytes | None:
@@ -627,6 +639,7 @@ class Playwright(DriverInterface):
             return RawResponse(
                 response.url, request.method, response.status,
                 await response.all_headers(), read, request.redirected_to is not None,
+                0 if bodyless else None,
             )
 
         try:
