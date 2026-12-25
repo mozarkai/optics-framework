@@ -46,6 +46,10 @@ Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For
 in Chrome, Edge or Firefox; it needs selenium 4.50 or later. It is off by default, as on Appium, because capture reads
 responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
 server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
+Capture reads the browser's clock once, when the session starts, to tell a request the page made before an action
+from one it made after. Neither the browser's clock nor this machine's may step during the session (an NTP
+correction on a Grid node, a VM that resumes): a wait can then miss the response its action caused, which
+E0401 lists under "other responses", or claim one from before the action.
 
 ### Playwright failure traces
 
