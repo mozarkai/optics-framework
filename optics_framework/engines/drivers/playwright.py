@@ -2073,7 +2073,7 @@ class Playwright(DriverInterface):
                 return await self.page.evaluate(script, args[0] if len(args) == 1 else list(args))
             except PlaywrightError as e:
                 # Only this error means that the script did not run: any other one can quote a page that says "return".
-                if str(e).partition("\n")[0].partition(": ")[2] not in _TOP_LEVEL_RETURN_ERRORS:
+                if str(e).partition("\n")[0].removeprefix("Page.evaluate: ") not in _TOP_LEVEL_RETURN_ERRORS:
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
 

@@ -102,3 +102,13 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
+
+
+@pytest.mark.parametrize("prefix", ["", "Page.evaluate: "], ids=["playwright 1.40", "newer playwright"])
+def test_a_script_with_a_top_level_return_runs_as_a_function_body(prefix):
+    driver = on_page()
+    driver.page.evaluate = AsyncMock(side_effect=[
+        pw_driver.PlaywrightError(f"{prefix}SyntaxError: Illegal return statement\n    at eval (<anonymous>)"), "Orders",
+    ])
+
+    assert asyncio.run(driver._execute_script_async("return document.title")) == "Orders"
