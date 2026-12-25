@@ -321,11 +321,16 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
 
 
 def identify_file_content(file_path: str) -> Set[str]:
-    """Identify a CSV or YAML file's content types from ``{'test_cases', 'modules', 'elements', 'api', 'error_definitions'}``."""
+    """Identify a CSV or YAML file's content types from ``{'test_cases', 'modules', 'elements', 'api', 'error_definitions'}``.
+
+    A file that stops a run, such as YAML with a key written twice, raises its ``OpticsError``.
+    """
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return yaml_section_kinds(load_project_yaml(file_path))
+    except OpticsError:
+        raise
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()

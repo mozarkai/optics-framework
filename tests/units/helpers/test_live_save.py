@@ -139,7 +139,10 @@ def test_a_module_another_file_defines_is_not_saved_again(c, name, body):
     ({"elements.csv": "Element_Name,Element_Locator\nlogin,//button\n"}, Code.E0503),
     ({"flows/a.yaml": "modules:\n  ${Login}:\n    - Press Element ok\n",
       "flows/b.yaml": "modules:\n  Caller:\n    - ${Login}\n"}, None),
-], ids=["a file the run refuses", "a module another file's step calls"])
+    ({"flows/a.yaml": "modules:\n  Fresh:\n    - Press Element ok\n  Fresh:\n    - Press Element no\n"}, Code.E0501),
+    ({"flows/a.yaml": "modules: [\n"}, None),
+], ids=["a file the run refuses", "a module another file's step calls",
+        "a YAML file the run refuses", "a YAML file the run skips"])
 def test_a_save_reads_only_the_names_and_keeps_the_session(c, files, code):
     for name, body in files.items():
         path = os.path.join(c.folder_path, name)
