@@ -1,13 +1,15 @@
 """Find web elements for the Selenium element sources."""
 
 import time
-from typing import Any
+from typing import Any, Optional
 
-from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
+from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException, WebDriverException
 from selenium.webdriver.common.by import By
 
 from optics_framework.common import poll_wait, utils
-from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS
+from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.engines.drivers.web_visibility import SHOWN_TEXT_JS, VISIBLE_FLAGS_JS
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 # WebDriver lets send_keys fill a file input it cannot interact with, and Selenium cannot answer a file chooser, so a
@@ -89,3 +91,13 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
         (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
         (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
     ]
+
+
+def webdriver_shown_text(webdriver: Any) -> Optional[str]:
+    """``SHOWN_TEXT_JS`` through a WebDriver session, or ``None`` from a page or a browser that cannot run it."""
+    try:
+        return webdriver.execute_script(f"return ({SHOWN_TEXT_JS})();")
+    except WebDriverException as e:
+        raise_if_session_dead(e)
+        internal_logger.debug("The page did not give the text it shows: %s", e)
+        return None

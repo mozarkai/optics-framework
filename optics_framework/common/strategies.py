@@ -322,12 +322,11 @@ class SystemAlertStrategy(LocatorStrategy):
         return rows
 
     def screen_text(self) -> str:
-        """The open system alert's message and button labels joined as visible text."""
+        """The open system alert's message and button labels, one line each."""
         alert = self._read_alert()
         if not alert:
             return ""
-        parts = [alert[0].strip(), *alert[1]]
-        return " ".join(part for part in parts if part)
+        return "\n".join(filter(None, (" ".join(part.split()) for part in (alert[0], *alert[1]))))
 
     def locate(self, element: str, index: int = 0) -> Optional[AlertButton]:
         buttons = self._read_alert_buttons()
@@ -1395,12 +1394,13 @@ class StrategyManager:
         if not self.pagesource_strategies:
             return None, None
         try:
-            page_source, timestamp = self.capture_pagesource()
+            (page_source, timestamp), source = self.capture_pagesource_from()
+            shown = source.get_shown_text()
         except Exception as exc:
             raise_if_session_dead(exc)
             return None, exc
         if page_source and page_source.strip():
-            return ScreenText(extract_visible_text(page_source), timestamp, page_source=page_source), None
+            return ScreenText(extract_visible_text(page_source) if shown is None else shown, timestamp, page_source=page_source), None
         return None, None
 
     def _read_ocr_screen_text(self, on_frame: Callable[[np.ndarray], None] | None) -> ScreenText:
@@ -1413,13 +1413,13 @@ class StrategyManager:
 
     def _alert_text(self) -> str:
         parts = [s.screen_text() for s in self.locator_strategies if isinstance(s, SystemAlertStrategy)]
-        return " ".join(part for part in parts if part)
+        return "\n".join(part for part in parts if part)
 
     def _with_alert_text(self, screen: ScreenText) -> ScreenText:
         alert_text = self._alert_text()
         if not alert_text:
             return screen
-        joined = f"{screen.text} {alert_text}".strip() if screen.text else alert_text
+        joined = f"{screen.text}\n{alert_text}" if screen.text else alert_text
         return ScreenText(joined, screen.timestamp, page_source=screen.page_source, frame=screen.frame)
 
     def read_screen_text(self, *, on_frame: Callable[[np.ndarray], None] | None = None) -> ScreenText:

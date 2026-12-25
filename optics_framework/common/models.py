@@ -259,8 +259,8 @@ class TemplateData(BaseModel):
 class ErrorDefinitions(BaseModel):
     """Stores user-defined error strings for end-of-run screen detection.
 
-    ``match_string`` is matched against on-screen text as a case-insensitive
-    substring (not a regex). See ``error_detection.detect_errors_in_text``.
+    ``match_string`` is matched against each on-screen text by its whole words,
+    in any case (not a regex). See ``error_detection.detect_errors_in_text``.
     A code can have several match strings, one per definition.
     """
     errors: Dict[str, List[Dict[str, str]]] = Field(default_factory=dict)

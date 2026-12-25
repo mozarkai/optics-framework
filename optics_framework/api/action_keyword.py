@@ -323,16 +323,15 @@ class ActionKeyword:
         self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
-        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
+        self._decider: Decider = builder.get_decider()
+        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run, decider=self._decider)
         # AI self-heal (last-resort fallback). Inert unless explicitly toggled on AND an
         # llm_models entry is enabled. Fetching the LLM is guarded: a misconfiguration
         # (e.g. the engine's optional extra missing) must disable the feature, not
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
-        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
-            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -361,7 +360,7 @@ class ActionKeyword:
         self._recent_steps.append((func_name, [str(element), *map(str, args), *typed]))
 
     def _ai_self_heal(
-        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None, act_ran: bool = False
     ) -> bool:
         """Last-resort AI recovery after every locate strategy failed. Returns True if healed.
 
@@ -388,6 +387,7 @@ class ActionKeyword:
             failed_strategies=sorted(
                 {type(s).__name__ for s in self.strategy_manager.locator_strategies}
             ),
+            act_ran=act_ran,
         )
         if self._ai_healer is None:
             self._ai_healer = AISelfHealHandler(
@@ -540,6 +540,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -553,6 +554,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        ``heal=False`` is for a keyword that no self-heal keyword can redo, so a heal never reports it done.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -573,7 +575,8 @@ class ActionKeyword:
                     later=() if is_aoi_used else fallback.later_values(element),
                 )
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
+                    value=value, heal=heal,
                 )
 
         return self._popup_step(func_name, element, attempt)
@@ -692,8 +695,7 @@ class ActionKeyword:
         value: str | None = None,
         heal: bool = True,
     ) -> Any:
-        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure. ``heal=False`` is for a
-        keyword that self-heal cannot redo, so a heal never reports it done."""
+        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -745,7 +747,7 @@ class ActionKeyword:
         if not heal:
             return False
         seed = self._fresh_screenshot() if dismissed else screenshot_np
-        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value)
+        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value, act_ran=act_ran)
 
     @staticmethod
     def _after_failed_acts(
@@ -861,7 +863,7 @@ class ActionKeyword:
         return check
 
     def _popup_before_self_heal(self, retry: bool = True) -> bool:
-        """A popup may be why nothing was found: retry the step once a rule has dismissed it, or fail the step here
+        """A popup may be why nothing was found: retry the step once a rule or the model has dismissed it, or fail the step here
         rather than let self-heal guess at a screen nobody planned for. With ``retry`` off, because an act ran and
         failed and a retry could repeat it, True says a popup was dismissed."""
         if not self._popup.active:
@@ -963,7 +965,7 @@ class ActionKeyword:
             if event_name:
                 self._event_sdk.capture_event(event_name)
 
-        self._locate_and_act(element, "upload_file", act, (paths,), index=index)
+        self._locate_and_act(element, "upload_file", act, (paths,), index=index, heal=False)
 
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """
@@ -1780,7 +1782,7 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "clear_element_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), heal=False,
         )
 
     def get_text(self, element: str, index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -1809,7 +1811,7 @@ class ActionKeyword:
 
         return self._locate_and_act(
             element, "get_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=False,
         )
 
     def sleep(self, duration: str) -> None:

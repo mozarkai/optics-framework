@@ -43,7 +43,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.speech_interface", "common.speech_match", "engines.speech_to_text.", "engines.text_to_speech.",
     )),
     ("session assembly", ("common.session_manager", "common.optics_builder", "common.factories", "common.base_factory")),
-    ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),
+    ("recovery", ("common.fallback", "common.popup_decision", "common.popup_guard", "common.ai_self_heal")),
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",

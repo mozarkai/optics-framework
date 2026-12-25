@@ -11,6 +11,7 @@ from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
 from optics_framework.engines.drivers.appium_tv import element_ref
+from optics_framework.engines.drivers.selenium_locator import webdriver_shown_text
 from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.common.page_masking import masked_appium_source
 
@@ -38,6 +39,9 @@ class AppiumFindElement(ElementSourceInterface):
         else:
             self.root = None
         return str(page_source), str(timestamp)
+
+    def get_shown_text(self) -> Optional[str]:
+        return webdriver_shown_text(self._require_driver()) if self._web_page() else None
 
     def can_locate(self, element: str) -> bool:
         element_type = utils.determine_element_type(element)

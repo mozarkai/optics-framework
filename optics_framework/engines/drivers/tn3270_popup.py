@@ -10,16 +10,12 @@ from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import WayOut, way
 
 TEXT_LIMIT = 200
-_INTERSTITIAL_MARKERS = (
-    "MORE...",
-    "HOLDING",
-    "PRESS ENTER TO CONTINUE",
-    "ENTER TO CONTINUE",
-    "ICH70001I",
-    "BROADCAST MESSAGE",
-)
+# VM shows the terminal's state in the last columns of the bottom row; these two wait for a key.
+_VM_STATUS_COLUMNS = 20
+_VM_WAITING = ("MORE...", "HOLDING")
 
 
 def _parse_bounds_centre(raw_bounds: str) -> Optional[Tuple[int, int]]:
@@ -76,10 +72,15 @@ class Tn3270PopupScreen:
         return [line.strip() for line in self.lines if line.strip()]
 
     def has_dialog(self) -> bool:
-        upper_lines = [line.upper() for line in self._non_empty_lines()]
-        if any(marker in line for line in upper_lines for marker in _INTERSTITIAL_MARKERS):
-            return True
-        return any(line.endswith("***") for line in upper_lines[-2:])
+        """Whether the terminal itself waits for a key: TSO's ``***``, or VM's status area. A rule or a decision model names any other prompt."""
+        return any(line.endswith("***") for line in self._non_empty_lines()[-2:]) or self._vm_waits()
+
+    def _vm_waits(self) -> bool:
+        if self.root is None:
+            return False
+        rows, cols = (int(self.root.get(size) or default) for size, default in (("rows", 24), ("cols", 80)))
+        bottom = next((line.get("text") or "" for line in self.root.findall(".//lines/line") if line.get("row") == str(rows)), "")
+        return bottom[cols - _VM_STATUS_COLUMNS:].strip().startswith(_VM_WAITING)
 
     def kind(self) -> str:
         return "in_app"
@@ -132,6 +133,12 @@ class Tn3270PopupScreen:
             return None
         lines = [line.rstrip() for line in self.lines]
         return "\n".join(lines) if any(lines) else None
+
+    def texts(self) -> List[str]:
+        return self._non_empty_lines()
+
+    def ways_out(self) -> List[WayOut]:
+        return [way("key", "ENTER"), way("key", "CLEAR"), way("back")]
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         if self.root is None or target.strip().lower().startswith("key="):

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -24,11 +25,14 @@ import pytest
 
 playwright_api = pytest.importorskip("playwright.async_api")
 
+from optics_framework.common.decision_model import POPUP_HANDLING, Decider, Decision  # noqa: E402
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
+from optics_framework.common.optics_builder import OpticsBuilder  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
 from tests.integration import network_checks  # noqa: E402
 from tests.integration.network_shop import COOKIE, SECRET_KEY, SECRET_NUMBER, SECRET_VALUE, TICKET  # noqa: E402
+from tests.units.fakes import ScriptedDecisionModel  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -326,6 +330,57 @@ def test_popup_screen_reports_the_last_visible_dialog_and_its_labels(engine, pop
 
     popup_driver.execute_script("() => document.querySelector('#front').removeAttribute('aria-labelledby')")
     assert _read_popup_screen(popup_driver).popup_title() == "Cookie settings"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("dialog", "ways_out"), [
+    ('role="dialog"', ["Buy now", "Accept <b>all</b>", "Cookies"]),
+    ("", ["Buy", "Buy now", "Accept <b>all</b>", "Cart", "Cookies"]),
+], ids=["a declared dialog", "a plain overlay"])
+def test_popup_screen_lists_what_could_close_it(engine, popup_driver, dialog, ways_out):
+    popup_driver.execute_script("html => { document.body.innerHTML = html; }", f"""
+        <h1>Cart</h1><button>Buy</button><button hidden>Hidden</button>
+        <div {dialog}><h2>Cookies</h2><p>We and our 1,204 partners store and read cookies on this device.</p>
+            <p>Ends soon. <a href="#">Buy now</a></p><p>Later<button hidden></button></p>
+            <button>Accept <b>all</b></button><button aria-label="Close"><svg width="9" height="9"></svg></button></div>
+    """)
+    found = [way.label for way in _read_popup_screen(popup_driver).ways_out()]
+    assert found[-1] == "key Escape"
+    assert "tap Close (icon)" in found
+    offered = [label.removeprefix("tap ") for label in found[:-1] if not label.endswith("(icon)")]
+    assert offered[:len(ways_out)] == [re.sub("<[^>]+>", "", label) for label in ways_out]
+    assert "Later" in offered
+    assert "Ends soon. Buy now" not in offered
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("control", [
+    "<button>Close</button>", "<div>Close</div>", "<div>Close<span> offer</span></div>",
+    '<button aria-label="Close"><svg width="9" height="9"></svg></button>',
+    '<svg role="button" aria-label="Close" width="20" height="20"><rect width="20" height="20"/></svg>',
+], ids=["a button", "a text", "a text beside another", "an icon", "an svg"])
+def test_a_decision_model_closes_the_dialog_and_not_the_page_behind_it(tmp_path, monkeypatch, engine, control):
+    class Closes(ScriptedDecisionModel):
+        def decide(self, situation, options):
+            return Decision((next(option.id for option in options if option.text.startswith("tap Close")),), "it closes the offer", "fake")
+
+    monkeypatch.setattr(OpticsBuilder, "get_decider", lambda self: Decider({POPUP_HANDLING: Closes()}))
+    (tmp_path / "offer.html").write_text(f"""<!doctype html><body>
+        <noscript><button>Close</button><div>Close</div></noscript>
+        <main onclick="this.remove()"><h1>Cart</h1>{control}</main>
+        <div role="dialog"><h2>Offer</h2>{control}</div>
+        <script>
+            document.querySelector('[role=dialog] > :last-child').onclick = (event) => {{
+                event.currentTarget.parentElement.remove();
+                document.querySelector('main').insertAdjacentHTML('beforeend', '<button id="pay" onclick="this.id=`paid`">Pay</button>');
+            }};
+        </script>""", encoding="utf-8")
+    project = _project(tmp_path, [
+        f"Launch App,{(tmp_path / 'offer.html').as_uri()}",
+        "Press Element,#pay",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
 
 
 def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):

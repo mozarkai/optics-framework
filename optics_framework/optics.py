@@ -599,8 +599,8 @@ class Optics:
         :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
         overwrite same-code earlier entries).
 
-        ``match_string`` is matched against on-screen text as a case-insensitive
-        substring (not a regex).
+        ``match_string`` is found, in any case, only as whole words of one
+        on-screen text, so ``ABEND`` is not in ``abendoned``. It is not a regex.
 
         CSV loading is the responsibility of the runner/CLI layer; use the
         auto-discovered ``error_definitions.csv`` file in the project folder
@@ -657,8 +657,8 @@ class Optics:
         ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
         ``match_string``, ``description``, ``severity``, and
         ``detected_at=context_label``; the optional ``test_case`` argument adds a
-        ``test_case`` field on each entry. Matching is case-insensitive substring
-        matching (not regex).
+        ``test_case`` field on each entry. Matching is by whole words, in
+        any case (not regex).
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``
@@ -1345,11 +1345,12 @@ class Optics:
         timeout: fallback_str = "15",
         last: fallback_str = "",
         source: fallback_str = "",
+        or_means: fallback_str = "false",
     ) -> str:
-        """Assert that the device said the phrases since the last action; returns what it said."""
+        """Assert that the device said the phrases since the last action, or the same in other words with ``or_means``; returns what it said."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source)))
+        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source, or_means)))
 
     @keyword("Assert Speech Means")
     @fallback_params

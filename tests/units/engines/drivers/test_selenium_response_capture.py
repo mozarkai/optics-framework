@@ -169,6 +169,42 @@ def test_a_request_the_action_made_counts_on_a_clock_that_ticks_every_15_ms(monk
         source.detach()
 
 
+@pytest.mark.parametrize("round_trips", [
+    pytest.param([80, 2, 2, 2, 2], id="one is slow"),
+    pytest.param([2, RuntimeError("the page is loading")], id="one fails"),
+])
+def test_one_bad_reading_of_the_browsers_clock_does_not_let_an_earlier_request_count(monkeypatch, round_trips):
+    now_ms, took_ms = [1_000_000.0], iter(round_trips)
+
+    def browser_clock(script):
+        read, took = now_ms[0], next(took_ms)
+        if isinstance(took, Exception):
+            raise took
+        now_ms[0] += took
+        return read
+
+    monkeypatch.setattr(selenium_network, "_wall_ms", lambda: now_ms[0])
+    monkeypatch.setattr(selenium_network, "_wall_resolution_ms", lambda: 0)
+    driver = SimpleNamespace(
+        network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=browser_clock,
+    )
+    source = BidiNetworkSource()
+    source.attach(driver)
+    try:
+        stamp = now_ms[0]
+        now_ms[0] += 20
+        source.action_started()  # 20 ms after the request, whose events come later still
+        driver.network.handlers["before_request_sent"]({**_sent("r1"), "timestamp": stamp})
+        driver.network.handlers["response_completed"]({**_completed("r1"), "timestamp": stamp + 5})
+
+        with pytest.raises(OpticsError) as caught:
+            source.wait("window", "/api/orders", None, None, 0.3)
+        assert caught.value.code == Code.E0401
+    finally:
+        source.detach()
+
+
 def test_a_frames_request_counts_for_its_window(session):
     source, driver = session
     driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})

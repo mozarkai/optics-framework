@@ -5,9 +5,10 @@ from lxml import etree  # type: ignore[import-untyped]
 
 from optics_framework.common import utils
 from optics_framework.common.error import OpticsError
-from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS
+from optics_framework.common.error_detection import MOBILE_TEXT_ATTRS, shown_nodes
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import WayOut, taps, way
 
 TEXT_LIMIT = 200
 
@@ -51,6 +52,7 @@ class AppiumScreen:
                 internal_logger.debug("Popup guard: page source is not XML: %s", e)
         self.nodes = [n for n in self.root.iter() if isinstance(n.tag, str)] if self.root is not None else []
         self.missed = ""
+        self._alert_buttons: List[str] = []
 
     def add_alert(self, text: str, buttons: Sequence[str]) -> None:
         """Show a system alert on this screen. iOS leaves it out of the page source, so it is read through the driver."""
@@ -61,16 +63,21 @@ class AppiumScreen:
             etree.SubElement(alert, "XCUIElementTypeButton", name=button, label=button)
         self.nodes = [n for n in self.root.iter() if isinstance(n.tag, str)]
         self.raw = etree.tostring(self.root, encoding="unicode")
+        self._alert_buttons = list(buttons)
 
     @staticmethod
-    def _texts(nodes) -> List[str]:
-        seen: Dict[str, None] = {}
+    def _by_text(nodes) -> Dict[str, Any]:
+        """Each text of ``nodes`` with the first node that carries it."""
+        seen: Dict[str, Any] = {}
         for node in nodes:
             for attr in MOBILE_TEXT_ATTRS:
                 value = " ".join((node.get(attr) or "").split())
                 if value:
-                    seen.setdefault(value)
-        return list(seen)
+                    seen.setdefault(value, node)
+        return seen
+
+    def _texts(self, nodes) -> List[str]:
+        return list(self._by_text(nodes))
 
     @property
     def alerts_outside_source(self) -> bool:
@@ -82,6 +89,7 @@ class AppiumScreen:
 
     @property
     def text(self) -> str:
+        """What a rule is matched against, which includes a text that the source marks as not shown."""
         return " ".join(self._texts(self.nodes))
 
     @property
@@ -124,18 +132,37 @@ class AppiumScreen:
         system = dialog is not None and (dialog.tag == "XCUIElementTypeAlert" or dialog.get("package") in ANDROID_SYSTEM_PACKAGES)
         return "system_alert" if system else "in_app"
 
-    def popup_text(self) -> str:
+    def _shown(self) -> List[Any]:
+        """The nodes that show in the dialog, or on the whole screen when it has none."""
+        if self.root is None:
+            return []
         dialog = self.dialog()
-        return " ".join(self._texts(dialog.iter() if dialog is not None else self.nodes))[:TEXT_LIMIT]
+        inside = set(dialog.iter() if dialog is not None else self.nodes)
+        return [node for node in shown_nodes(self.root) if node in inside]
+
+    def popup_text(self) -> str:
+        return " ".join(self._texts(self._shown()))[:TEXT_LIMIT]
 
     def popup_title(self) -> str:
         """The first text of the dialog, which is what names it; a rule written from it keeps to that."""
-        dialog = self.dialog()
-        return next(iter(self._texts(dialog.iter() if dialog is not None else self.nodes)), "")[:TEXT_LIMIT]
+        return next(iter(self._texts(self._shown())), "")[:TEXT_LIMIT]
 
     def chained_page_id(self) -> Optional[str]:
         """Open native/web dialogs must stop matching the rule rather than advancing on inline text edits."""
         return None
+
+    def texts(self) -> List[str]:
+        return self._texts(shown_nodes(self.root)) if self.root is not None else []
+
+    def ways_out(self) -> List[WayOut]:
+        if self._alert_buttons:  # the system's alert is over everything else, and only the driver can answer it
+            return [way("alert", button) for button in self._alert_buttons]
+        if self.root is None:
+            return []
+        path = self.root.getroottree().getpath
+        reachable = [node for node in self._shown() if _centre(node)]
+        controls = taps((text, path(node)) for text, node in self._by_text(reachable).items())
+        return controls + ([way("back")] if self.platform == "android" else [])
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         """The centre of the first shown, enabled node ``target`` names (an xpath, a resource-id or its visible text), from its own bounds."""

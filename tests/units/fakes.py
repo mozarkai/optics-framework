@@ -94,11 +94,13 @@ class Node:
 
 @dataclass
 class Layer:
-    """A popup over the app. A tap on one of its closing nodes removes it and brings up ``then``."""
+    """A popup over the app. A tap on one of its closing nodes removes it and brings up ``then``. A ``dialog`` is declared
+    as one in the page source."""
 
     nodes: list[Node]
     hides: bool = True
     then: "Layer | None" = None
+    dialog: bool = False
 
 
 class SessionGone(Exception):
@@ -175,10 +177,18 @@ class Phone:
                 f'<XCUIElementTypeStaticText label={_attr(n.text)} name={_attr(n.resource_id or n.text)} '
                 f'x="{n.at[0] - 5}" y="{n.at[1] - 5}" width="10" height="10"/>' for n in nodes
             ) + "</XCUIElementTypeApplication></AppiumAUT>"
-        return "<hierarchy>" + "".join(
-            f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
-            f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes
-        ) + "</hierarchy>"
+        parts = [_android_nodes(self.app)]
+        for layer in self.layers:
+            nodes = _android_nodes(layer.nodes)
+            parts.append(f'<n resource-id="in.app:id/parentPanel" package="in.app">{nodes}</n>' if layer.dialog else nodes)
+        return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+
+
+def _android_nodes(nodes):
+    return "".join(
+        f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
+        f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes if not n.ocr
+    )
 
 
 def _attr(value):
