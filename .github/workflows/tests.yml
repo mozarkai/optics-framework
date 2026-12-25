@@ -12,7 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Three shards, not more: an organization gets five macOS runners at a time, and each shard repeats the setup.
+  # An organization gets five macOS runners at a time, so a pull request leaves out the longest macOS shard:
+  # Linux and Windows run it there, and macOS runs it in the merge queue and on main.
   pytest-shard:
     name: pytest shard (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
@@ -21,7 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [journeys, rest, serial]
+        shard: [journeys, rest, units]
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","shard":"journeys"}]' || '[]') }}
     permissions:
       contents: read
     env:
@@ -85,7 +87,7 @@ jobs:
           fi
       - name: Run tests
         # Multi-process pool and timing-sensitive repeat tests need uncontested CPU, and the background test reads the
-        # front app, which any parallel test can change: the serial shard runs these files one at a time.
+        # front app, which any parallel test can change: the units shard runs these files one at a time at its end.
         # The rest shard runs every file that no other shard names, so a new test file always runs.
         shell: bash
         env:
@@ -102,17 +104,18 @@ jobs:
             tests/integration/test_chrome_bridge_e2e.py
             tests/integration/test_playwright_journey.py
           )
+          units=(tests/units)
           run=(pytest -c pytest.toml --no-cov -q --durations=10)
           parallel=("${run[@]}" -n auto --dist worksteal)
           case "$SHARD" in
-            serial) "${run[@]}" "${serial[@]}" ;;
             journeys) "${parallel[@]}" "${journeys[@]}" ;;
+            units)
+              "${parallel[@]}" "${units[@]}" "${serial[@]/#/--ignore=}"
+              "${run[@]}" "${serial[@]}"
+              ;;
             rest)
-              ignore_args=()
-              for path in "${serial[@]}" "${journeys[@]}"; do
-                ignore_args+=("--ignore=$path")
-              done
-              "${parallel[@]}" "${ignore_args[@]}"
+              named=("${serial[@]}" "${journeys[@]}" "${units[@]}")
+              "${parallel[@]}" "${named[@]/#/--ignore=}"
               ;;
             *) echo "Unknown shard: $SHARD" >&2; exit 1 ;;
           esac
