@@ -86,7 +86,8 @@ Slash commands (work in both modes)
                  Write every keyword and instruction of the session so far, passed or
                  failed, as trajectory.json (ATIF agent trace) in [folder], by default
                  traces/session_<time>/. Screens are text rows; secrets are masked.
-                 Nothing is written until you run it.
+                 Nothing is written until you run it, and /quit warns while steps are
+                 still unexported.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only).
                  With a devices block in config.yaml: select the device that the
                  next steps act on (save or discard its recorded steps first)
@@ -672,6 +673,8 @@ class LiveTUI:
             return
         if text.split()[0].lower() != "/device":
             self._discard_armed = None
+        # A command means the user is staying: the next quit warns again about what it would drop.
+        self._quit_armed = False
         if self._stopping:
             return
         if self._exit_when_idle:
@@ -1088,16 +1091,29 @@ class LiveTUI:
                 self._abort_nl()
             self._info("Waiting for the current action before quitting.")
             return True
-        if not self.controller.saved and self.controller.recorded and not self._quit_armed:
+        dropping = self._dropped_by_quit()
+        if dropping and not self._quit_armed:
             self._quit_armed = True
-            self._info(
-                f"{len(self.controller.recorded)} recorded step(s) are unsaved. "
-                "Use /save <test_case> <module_name> to keep them, or /quit again to "
-                "discard and exit."
-            )
+            self._info("; ".join(dropping) + ", or /quit again to discard and exit.")
             return False
         get_app().exit()
         return True
+
+    def _dropped_by_quit(self) -> list[str]:
+        """What quitting now would throw away, one sentence each."""
+        dropping = []
+        if not self.controller.saved and self.controller.recorded:
+            dropping.append(
+                f"{len(self.controller.recorded)} recorded step(s) are unsaved. "
+                "Use /save <test_case> <module_name> to keep them"
+            )
+        unexported = self.controller.unexported_steps
+        if unexported:
+            dropping.append(
+                f"{unexported} trajectory step(s) are not exported. "
+                "Use /export [folder] to keep them"
+            )
+        return dropping
 
     def _open_keyword_browser(self) -> None:
         items = [(kw, kw) for kw in self.controller.keyword_names()]
