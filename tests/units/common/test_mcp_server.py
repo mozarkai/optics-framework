@@ -733,3 +733,39 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+@pytest.mark.parametrize(("capabilities", "hinted"), [
+    ({"platformName": "Android", "appPackage": "com.example.app"}, True),
+    ({"platformName": "Android", "appPackage": "com.example.app", "capture_responses": False}, True),
+    ({"platformName": "iOS", "bundleId": "com.example.app"}, False),
+], ids=["an Android session that leaves it out", "an Android session that turns it off", "an iOS session"])
+def test_an_appium_session_that_cannot_wait_for_responses_names_capture_responses_where_it_helps(monkeypatch, capabilities, hinted):
+    appium_webdriver = pytest.importorskip("appium.webdriver")
+    from tests.units.fake_appium import AppiumServer
+
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            schema = next(tool for tool in await client.list_tools() if tool.name == "start_session").input_schema
+            started = await client.call_tool("start_session", {
+                "driver": "appium", "url": "http://appium.test:4723", "capabilities": capabilities, "elements_sources": [],
+            }, raise_on_error=False)
+            refused = await client.call_tool(
+                "run_keyword", {"keyword": "wait_for_response", "params": {"url": "/api/orders"}}, raise_on_error=False,
+            )
+            await client.call_tool("terminate_session", {}, raise_on_error=False)
+        return schema["properties"]["capabilities"]["description"], _shown(started), _shown(refused)
+
+    try:
+        described, started, refused = _run(go())
+    finally:
+        expose_api.session_manager.terminate_all()
+        mcp_server._STATES.clear()
+
+    assert "wait_for_response" in started.partition("run_keyword cannot run here: ")[2].splitlines()[0]
+    assert refused.startswith("wait_for_response is not supported in this session.")
+    assert ("Next: Start a new session with capabilities.capture_responses: true" in refused) is hinted
+    assert "appium: capture_responses" in described

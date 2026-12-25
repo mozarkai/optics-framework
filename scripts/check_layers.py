@@ -20,7 +20,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("utils", ("common.utils",)),
     ("project model", (
         "common.config_handler", "common.models", "common.api_schema", "common.expression", "common.permissions", "common.device_checks",
-        "common.runner.step_params", "helper.case_selection",
+        "common.runner.step_params", "common.response_capture", "helper.case_selection",
     )),
     ("event contract", ("common.events",)),
     ("report", (
