@@ -32,9 +32,9 @@ jobs:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         run: |
-          # The pytest (<os>) jobs only repeat the result of the shards.
+          # A pytest (<os>) job that failed only repeats the result of the shards; a dropped one is cancelled.
           failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
-            .jobs[] | select(.name | startswith("pytest (") | not)
+            .jobs[] | select((.name | startswith("pytest (") | not) or .conclusion == "cancelled")
             | select(.conclusion != "success" and .conclusion != "skipped") | .id')
           for job in $failed; do
             if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
