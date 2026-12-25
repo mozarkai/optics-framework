@@ -9,7 +9,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # A new push cancels the run of the old commit; a re-run of an old commit must not cancel the run of the new one.
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 jobs:
   # An organization gets five macOS runners at a time, so a pull request leaves out the longest macOS shard:
