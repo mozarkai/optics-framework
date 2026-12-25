@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 
 import pytest
 
@@ -94,17 +94,6 @@ def _playwright_chromium() -> str | None:
 def server_url():
     """A chromedriver WebDriver server on a free port, for the Selenium journeys."""
     with _webdriver_server("chrome") as url:
-        yield url
-
-
-@pytest.fixture(scope="module")
-def chromedriver_url():
-    """The URL of ``server_url``, or None where chromedriver is not installed, for a test that checks other drivers too."""
-    with ExitStack() as stack:
-        try:
-            url = stack.enter_context(_webdriver_server("chrome"))
-        except pytest.skip.Exception:
-            url = None
         yield url
 
 

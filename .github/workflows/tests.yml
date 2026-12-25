@@ -86,15 +86,14 @@ jobs:
             playwright install "${engines[@]}"
           fi
       - name: Run tests
-        # Multi-process pool and timing-sensitive repeat tests need uncontested CPU, and the background test reads the
-        # front app, which any parallel test can change: the units shard runs these files one at a time at its end.
+        # Multi-process pool and timing-sensitive repeat tests need uncontested CPU: the units shard runs these files
+        # one at a time at its end.
         # The rest shard runs every file that no other shard names, so a new test file always runs.
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
         run: |
           serial=(
-            tests/integration/test_browser_background.py
             tests/integration/test_device_pool.py
             tests/integration/test_repeat_runs.py
             tests/units/helpers/test_device_lease.py
