@@ -27,7 +27,9 @@ from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
 from optics_framework.common.decision_model import Decider
-from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
+from optics_framework.common.error import (
+    Code, ElementNotFound, NotActed, OpticsError, PartlyActed, SessionStopped, element_label, is_element_not_found,
+)
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -371,6 +373,7 @@ class ActionKeyword:
         """
         if not self._ai_self_heal_ready(screenshot_np):
             return False
+        poll_wait.check_stopped()
         try:
             seed_png = utils.encode_numpy_to_png_bytes(screenshot_np)
         except ValueError:
@@ -1825,7 +1828,7 @@ class ActionKeyword:
             time.sleep(seconds)
             return
         if self._cancel_event.is_set():
-            raise OpticsError(Code.E0401, message="Session was stopped.")
+            raise SessionStopped()
         if seconds <= 0:
             time.sleep(seconds)
             return
@@ -1836,7 +1839,7 @@ class ActionKeyword:
             if remaining <= 0:
                 return
             if self._cancel_event.wait(min(remaining, 0.2)):
-                raise OpticsError(Code.E0401, message="Session was stopped.")
+                raise SessionStopped()
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

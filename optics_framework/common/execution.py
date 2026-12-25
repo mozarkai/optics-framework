@@ -14,12 +14,12 @@ from optics_framework.common.runner.event_stream import (
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.common import fallback
+from optics_framework.common import fallback, poll_wait
 from optics_framework.common.runner.step_params import declared_signature, new_names
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
-from optics_framework.common.error import OpticsError, Code, explain
+from optics_framework.common.error import OpticsError, Code, SessionStopped, explain
 from optics_framework.common.utils import _is_list_type
 from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
@@ -216,15 +216,25 @@ async def run_keyword_method(
     On an AI self-heal the return is ``{result, healed, heal_summary, suggested_steps}`` instead of the bare result.
     """
     candidates, element_pool = _candidates_for(method, keyword, params)
+    stop = getattr(session, "cancel_event", None)
+
+    def stopped() -> bool:
+        return stop is not None and stop.is_set()
 
     async def attempt(combo: fallback.Combo) -> Any:
         try:
             async with session.keyword_lock:
                 try:
-                    value = await asyncio.to_thread(session.on_device, method, *combo)
+                    # Checked under the lock: a screen read or another step held it while the stop came.
+                    if stopped():
+                        raise SessionStopped()
+                    with poll_wait.stopped_by(stop):
+                        value = await asyncio.to_thread(session.on_device, method, *combo)
                 finally:
                     heal_info = heals.pop()
-        except Exception as e:
+        except (Exception, poll_wait.Stopped) as e:
+            if stopped() and not isinstance(e, SessionStopped):
+                raise SessionStopped(e) from e
             if isinstance(e, OpticsError):
                 raise
             raise_if_session_dead(e)
