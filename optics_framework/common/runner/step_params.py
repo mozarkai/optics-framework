@@ -628,23 +628,21 @@ def _slot_of_each_param(method: Callable[..., Any], values: list[Any], elements:
     return {**dict(zip(signature.parameters if signature else (), positional_slots)), **named_slots}
 
 
-def _params_a_later_value_moves(method: Callable[..., Any], candidates: list[list[Any]], elements: ElementData) -> set[str]:
-    """The params that do not read the same written value for every candidate: a ``key=value`` binds by name and moves the params after it."""
-    first = [values[0] for values in candidates]
-    slots = _slot_of_each_param(method, first, elements).items()
-    return {
-        name
-        for slot, values in enumerate(candidates) for value in values[1:]
-        for name, _ in slots ^ _slot_of_each_param(method, [*first[:slot], value, *first[slot + 1:]], elements).items()
-    }
+def _params_a_later_value_moves(method: Callable[..., Any], combinations: Iterable[tuple[Any, ...]], elements: ElementData) -> set[str]:
+    """The params that do not read the same written value in every one of ``combinations``: a ``key=value`` binds by name and moves the params after it."""
+    first, *later = (_slot_of_each_param(method, list(combo), elements).items() for combo in combinations)
+    return {name for slots in later for name, _ in first ^ slots}
 
 
-def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> dict[str, Any] | None:
+def dry_run_args(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    combinations: Callable[[list[list[Any]]], Iterable[tuple[Any, ...]]],
+) -> dict[str, Any] | None:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
     A param is ``None`` when only the run knows its value: another step may define a name in it, a name in it holds a
     placeholder, or it has several values to try, or one of another param's values moves it. In a ``*args`` param that is so only for a whole ``${name}``; its other text is as written, since the keyword
-    reads it itself. ``None`` when the step has no such check, or when what its params are is known only to the run.
+    reads it itself. ``combinations`` gives those of the params' values that a run may try. ``None`` when the step has no such check, or when what its params are is known only to the run.
     """
     signature = readable_signature(method) if getattr(method, "_dry_run_args_check", None) is not None else None  # type: ignore[arg-type]
     if signature is None:
@@ -681,7 +679,7 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     slots = _slot_of_each_param(method, bindable, elements)  # type: ignore[arg-type]
     # Of several values, a run may pass with a later one.
     unknown = {name for name, slot in slots.items() if len(candidates[slot]) > 1 or only_run_knows(slot)}
-    unknown |= _params_a_later_value_moves(method, bindable_values, elements)  # type: ignore[arg-type]
+    unknown |= _params_a_later_value_moves(method, combinations(bindable_values), elements)  # type: ignore[arg-type]
     # A name inside a name's value can lead to a placeholder too.
     unknown.update(name for name, value in bound.arguments.items() if isinstance(value, str) and holds_dry_run_placeholder(value, elements))
     return {**bound.arguments, **dict.fromkeys(unknown)}

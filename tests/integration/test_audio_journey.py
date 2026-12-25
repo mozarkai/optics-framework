@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake dongle
 from airhand import _dongle  # noqa: E402
 from airhand.testing import FakeDongle  # noqa: E402
 
+from optics_framework.common import fallback  # noqa: E402
 from optics_framework.common.error import OpticsError  # noqa: E402
 from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
 from optics_framework.common.optics_builder import OpticsBuilder  # noqa: E402
@@ -191,6 +192,7 @@ def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
         "Listen,Dial,${reply}\n"
         "Listen,Get Speech,timeout=${outer}\n"
         "Listen,Assert Speech,${options},15\n"
+        "Listen,Speak,${many}\n"
         "Listen,Assert Speech,You said ${reply},timeout=${reply}\n"
         "Listen,Assert Sound,${reply},60\n"
         "Listen,Send Tones,1#\n"
@@ -199,8 +201,14 @@ def test_a_dry_run_passes_an_audio_step_that_a_run_can_pass(tmp_path):
         "Define,Get Speech,20,store_as=caller\n"
     ))
     # A run goes on to the next rule after one that is misspelled.
-    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nchimes,chime.wav,bell.wav\nrules,evry,any\ngreeting,Hello ${caller},\n"
-        "outer,${alias},\nalias,${reply},\noptions,hello,timeout=0\n")
+    values = {
+        "chimes": ["chime.wav", "bell.wav"], "rules": ["evry", "any"], "greeting": ["Hello ${caller}"],
+        "outer": ["${alias}"], "alias": ["${reply}"], "options": ["hello", "timeout=0"],
+        # A run stops at its attempt limit, before the last one.
+        "many": ["hello"] * fallback.MAX_ATTEMPTS + ["Hello ${missing}"],
+    }
+    header = ["Element_Name", *(f"Element_ID_{n}" for n in range(len(values["many"])))]
+    (tmp_path / "elements.csv").write_text("\n".join(",".join(row) for row in [header, *([name, *ids] for name, ids in values.items())]))
 
     assert (dry_run(folder, use_printer=False), failed_steps(tmp_path)) == (True, {})
 

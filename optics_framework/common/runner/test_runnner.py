@@ -1106,7 +1106,7 @@ class TestRunner(Runner):
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define(), fallback.combinations)
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
