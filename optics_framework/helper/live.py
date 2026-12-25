@@ -58,6 +58,7 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     csv_rows,
+    load_error_definitions,
     read_api_files,
     test_steps,
 )
@@ -368,7 +369,7 @@ class LiveController:
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
         devices = list(self.config.devices)
-        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
+        _, module_files, _, api_files, error_def_files, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
@@ -376,6 +377,7 @@ class LiveController:
             ElementData(),
             read_api_files(api_files, self.folder_path),
             self.templates,
+            error_definitions=load_error_definitions(error_def_files),
             devices=devices,
         )
         session = self.manager.get_session(self.session_id)
@@ -1288,7 +1290,10 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
+        existing_elements = self.session.elements
+        existing_modules = self.session.modules
+        existing_apis = self.session.apis
+        existing_error_defs = self.session.error_definitions
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
@@ -1297,6 +1302,7 @@ class LiveController:
             existing_elements if existing_elements is not None else ElementData(),
             existing_apis,
             self.templates,
+            error_definitions=existing_error_defs,
         )
         session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive

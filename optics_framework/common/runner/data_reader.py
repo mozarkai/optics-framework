@@ -14,6 +14,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
     ApiData,
     DeviceStep,
+    ErrorDefinitions,
     PopupRule,
     parse_api_data,
     parse_popup_rules,
@@ -842,6 +843,17 @@ def read_popup_rules(file_path: str) -> List[PopupRule]:
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)
+
+
+def load_error_definitions(file_paths: Iterable[str], reader: CSVDataReader | None = None) -> ErrorDefinitions:
+    """Merge all ``error_definitions.csv`` files in order into one ``ErrorDefinitions`` store."""
+    csv_reader = reader or CSVDataReader()
+    definitions = ErrorDefinitions()
+    for file_path in file_paths:
+        for code, rows in csv_reader.read_error_definitions(file_path).items():
+            for meta in rows:
+                definitions.add_match(code, **meta)
+    return definitions
 
 
 def _named_once(entries: list[tuple[str, object]], section: str, file_path: str) -> list[tuple[str, object]]:
