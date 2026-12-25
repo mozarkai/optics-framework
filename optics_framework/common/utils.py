@@ -47,6 +47,8 @@ cv2 = LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif")
+TEMPLATE_EXTENSIONS = (*IMAGE_EXTENSIONS, ".wav")
 TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
@@ -396,13 +398,13 @@ def determine_element_type(element):
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
-    if el.startswith(ID_PREFIX):
+    if el.startswith((ID_PREFIX, XPATH_PREFIX)):
         return "XPath"
-    if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
-        return "Image"
     if el.startswith("css="):
         return "CSS"
-    if el.startswith(XPATH_PREFIX) or element.startswith(("/", "//", "(")):
+    if el.endswith(IMAGE_EXTENSIONS):
+        return "Image"
+    if element.startswith(("/", "//", "(")):
         return "XPath"
     if el.startswith(("android.", "xcui")):
         return "Class"
