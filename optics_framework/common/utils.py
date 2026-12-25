@@ -12,7 +12,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit, urlunsplit
@@ -1676,3 +1676,8 @@ def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]
     for root, dirs, files in os.walk(folder_path):  # NOSONAR serve refuses a remote caller's project_path before any walk
         dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
         yield root, dirs, sorted(files)
+
+
+def sort_project_paths(paths: Iterable[str], folder_path: str) -> list[str]:
+    """Sort native file paths using POSIX-slash relative paths under ``folder_path``."""
+    return sorted(paths, key=lambda path: os.path.relpath(path, folder_path).replace(os.sep, "/"))
