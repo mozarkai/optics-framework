@@ -91,7 +91,7 @@ class LoggingManager:
         self.internal_logger.addHandler(self.internal_console_handler)
         self.internal_listener = None
 
-SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
+SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "passphrase", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
 # These plurals also count or list ordinary things (max_tokens, the keys of a map, pins on a map), so they name secrets
 # only right after a word that names a credential (api_keys, refreshTokens).
 _QUALIFIED_PLURALS = frozenset({"tokens", "keys", "pins", "auths", "bearers"})
@@ -141,6 +141,15 @@ def _last_secret_word(name: str) -> int | None:
     if last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS):
         return len(words) - 1
     return next((at for at in range(len(words) - 1, -1, -1) if words[at] in SECRET_NAME_WORDS), None)
+
+
+def secret_word(name: str | None) -> str | None:
+    """The last word of ``name`` that reads as a secret, in the singular (``password`` in ``old_passwords``), or None."""
+    last = _last_secret_word(name) if name else None
+    if last is None:
+        return None
+    word = _name_words(name)[last]
+    return word if word in SECRET_NAME_WORDS else word.removesuffix("s")
 
 
 def is_secret_name(name: str | None) -> bool:

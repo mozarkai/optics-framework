@@ -6,13 +6,16 @@ from urllib.parse import unquote_plus
 
 import requests
 
-from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret
+from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret, secret_word
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
 LEARNED_SECRET_MIN_LENGTH = 8
 FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
 AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
 _WORD_SEPARATOR = re.compile(r"[ ._-]")
+# These name only a credential, so what they hold is one even as plain words ("secret_sauce", a passphrase); "key" or
+# "token" may also name a thing ("key": "environment").
+_CREDENTIAL_WORDS = frozenset({"pass", "password", "passwd", "passcode", "passphrase", "pwd", "secret", "credential"})
 
 
 def _plain_words(text: str) -> bool:
@@ -33,7 +36,8 @@ def scalar_text(value: Any) -> Optional[str]:
 
 
 def secret_texts(value: Any, key: str | None = None) -> set[str]:
-    """Each value whose own key names a secret, unless it is plain words; a ``Bearer <token>`` under any secret-looking
+    """Each value whose own key names a secret, unless it is plain words under a key that may also name a thing (``key``,
+    ``token``); a ``Bearer <token>`` under any secret-looking
     key, and the token. A key that only describes a secret (``token_type``, ``refresh_token_expires_at``) names none."""
     if isinstance(value, dict):
         return {text for name, item in value.items() for text in secret_texts(item, str(name))}
@@ -46,7 +50,8 @@ def secret_texts(value: Any, key: str | None = None) -> set[str]:
     # After a scheme, a value is a credential however it reads, all letters included, and whatever its key says of it.
     if scheme.lower() in AUTH_SCHEMES:
         return {text, credential.strip()} if credential.strip() else set()
-    return {text} if names_a_secret(key) and not _plain_words(text.strip()) else set()
+    credential = secret_word(key) in _CREDENTIAL_WORDS or not _plain_words(text.strip())
+    return {text} if names_a_secret(key) and credential else set()
 
 
 def _under_secret_keys(value: Any) -> list[Any]:
