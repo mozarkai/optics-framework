@@ -11,14 +11,18 @@ from optics_framework.common.session_logs import select_logs
 from optics_framework.engines.drivers.selenium import SeleniumDriver
 
 
-@pytest.mark.parametrize(("configured", "running", "supported"), [
-    ("chrome", None, True),
-    ("firefox", None, False),
-    ("firefox", "chrome", True),
-    ("chrome", "firefox", False),
-], ids=["chrome before start", "firefox before start", "started as chrome", "started as firefox"])
-def test_browser_logs_are_offered_for_the_browser_the_session_runs(configured, running, supported):
-    driver = SeleniumDriver({"capabilities": {"browserName": configured}}, event_sdk=EventSDK(ConfigHandler(Config())))
+@pytest.mark.parametrize(("configured", "running", "bidi_logs", "supported"), [
+    ("chrome", None, False, True),
+    ("firefox", None, False, False),
+    ("firefox", "chrome", False, True),
+    ("chrome", "firefox", False, False),
+    ("firefox", None, True, True),
+    ("firefox", "firefox", True, False),
+], ids=["chrome before start", "firefox before start", "started as chrome", "started as firefox",
+        "firefox with bidi_logs", "firefox whose server opened no BiDi connection"])
+def test_browser_logs_are_offered_for_the_browser_the_session_runs(configured, running, bidi_logs, supported):
+    driver = SeleniumDriver({"capabilities": {"browserName": configured, "bidi_logs": bidi_logs}},
+                            event_sdk=EventSDK(ConfigHandler(Config())))
     if running:
         # start_session(browser_name=...) overrides the configured browser.
         driver.driver = SimpleNamespace(capabilities={"browserName": running})
@@ -101,3 +105,64 @@ def test_a_new_browser_session_starts_a_new_log(monkeypatch):
 
     assert [r["message"] for r in first] == ["first session"]
     assert [r["message"] for r in driver.read_logs()] == ["second session"]
+
+
+class _BidiBrowser:
+    """A Firefox session whose BiDi connection hands each console entry to its handler on a thread of its own, so the
+    entries reach Optics in any order; here, newest first, when the browser answers the next BiDi command."""
+
+    def __init__(self, *entries):
+        self.capabilities = {"browserName": "firefox", "webSocketUrl": "ws://127.0.0.1:9222/session/1"}
+        self.handlers = {}
+        self.unsent = list(entries)
+        self.script = SimpleNamespace(
+            add_console_message_handler=lambda handler: self._add("console", handler),
+            add_javascript_error_handler=lambda handler: self._add("javascript", handler),
+            remove_console_message_handler=self.handlers.pop,
+            remove_javascript_error_handler=self.handlers.pop,
+        )
+        self.browsing_context = SimpleNamespace(get_tree=self._deliver)
+
+    def _add(self, kind, handler):
+        self.handlers[kind] = handler
+        return kind
+
+    def _deliver(self, max_depth=None):
+        for entry in reversed(self.unsent):
+            self.handlers[entry["type"]](entry)
+        self.unsent = []
+
+    def quit(self):
+        pass
+
+
+def test_bidi_logs_reads_the_console_in_the_browsers_order_and_unsubscribes_with_the_session(monkeypatch):
+    browser = _BidiBrowser(
+        {"type": "console", "level": "info", "text": "page ready", "timestamp": 1_796_000_000_001},
+        {"type": "console", "level": "warn", "text": "cart is almost full", "timestamp": 1_796_000_000_002},
+        {"type": "javascript", "level": "error", "text": "Error: late failure", "timestamp": 1_796_000_000_003,
+         "stackTrace": {"callFrames": [{"url": "http://app.test/app.js", "functionName": "pay", "lineNumber": 13,
+                                        "columnNumber": 4}]}},
+    )
+    started = {}
+
+    def remote(**kwargs):
+        started.update(kwargs["options"].to_capabilities())
+        return browser
+
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", remote)
+    driver = SeleniumDriver({"capabilities": {"browserName": "firefox", "bidi_logs": True}},
+                            event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.start_session()
+    read = driver.read_logs(since_last_call=True)
+    again = driver.read_logs(since_last_call=True)
+    driver.terminate()
+
+    assert (started.get("webSocketUrl"), "bidi_logs" in started) == (True, False)
+    assert [(r["level"], r["source"], r["message"]) for r in read] == [
+        ("info", "console", "page ready"),
+        ("warning", "console", "cart is almost full"),
+        ("error", "pageerror", "Error: late failure\n    at pay (http://app.test/app.js:14:5)"),
+    ]
+    assert again == []
+    assert browser.handlers == {}
