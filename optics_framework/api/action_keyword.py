@@ -1669,8 +1669,8 @@ class ActionKeyword:
         ``online``, whether it picks up where it stopped, such as syncing a saved order.
 
         Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
-        were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome, and the
-        chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
+        were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome and Edge, and
+        the chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
         E0105. A phone can take a few seconds to reconnect after ``online``, so check the app with an assertion
         that waits.
 

@@ -60,11 +60,11 @@ def _tn3270():
 
 
 @pytest.mark.parametrize(("build", "offered"), [
-    (_selenium("chrome"), True), (_selenium("firefox"), False),
+    (_selenium("chrome"), True), (_selenium("MicrosoftEdge"), True), (_selenium("firefox"), False),
     (_playwright("chromium"), True), (_playwright("firefox"), True), (_playwright("webkit"), True),
     (_appium("Android"), True), (_appium("iOS"), False), (_appium("Mac", **{"appium:app": "com.apple.TextEdit"}), False),
     (_chrome(), True), (_tn3270(), False),
-], ids=["selenium chrome", "selenium firefox", "playwright chromium", "playwright firefox", "playwright webkit",
+], ids=["selenium chrome", "selenium edge", "selenium firefox", "playwright chromium", "playwright firefox", "playwright webkit",
         "appium android", "appium ios", "appium mac", "chrome bridge", "tn3270"])
 def test_mcp_offers_set_network_only_where_the_driver_can_cut_the_network(monkeypatch, build, offered):
     assert runs_on(ActionKeyword.set_network, build(monkeypatch).supports) is offered

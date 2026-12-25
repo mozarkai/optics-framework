@@ -340,8 +340,12 @@ OFFLINE_AND_BACK = [
 ]
 
 
-def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, server_url, fixture_site):
-    project = _project(tmp_path, server_url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK])
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, browser_server, fixture_site):
+    url, capabilities = browser_server
+    if capabilities["browserName"] == "firefox":
+        pytest.skip("geckodriver has no network conditions, so Firefox refuses Set Network")
+    project = _project(tmp_path, url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK],
+                       config=_config(capabilities))
 
     assert run_project(project, use_printer=False) is True
 
@@ -431,10 +435,14 @@ def _sources(capabilities):
     }
 
 
+def _config(capabilities):
+    # JSON is YAML, and the doubled braces survive _project's format().
+    return json.dumps(_sources(capabilities)).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+
+
 def _network_project(tmp_path, browser_server, shop, steps):
     url, capabilities = browser_server
-    # JSON is YAML, and the doubled braces survive _project's format().
-    config = json.dumps(_sources({**capabilities, "capture_responses": True})).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+    config = _config({**capabilities, "capture_responses": True})
     return _project(tmp_path, url, steps, config=config, launch_url=f"{shop}/network.html")
 
 
