@@ -798,6 +798,10 @@ def _abort_unreadable(error: OpticsError) -> NoReturn:
     abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
 
 
+def print_report_error(path: Path) -> None:
+    print(f"Failed to write JUnit report: {path}", file=sys.stderr)
+
+
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
@@ -806,6 +810,7 @@ class BaseRunner:
     repeat_recorder: RepeatRecorder | None = None
 
     def __init__(self, args: RunnerArgs):
+        self.report_failed = False
         self.folder_path = args.folder_path
         self.runner = args.runner
         self.repeat = args.repeat
@@ -1101,10 +1106,18 @@ class BaseRunner:
             )
 
     def cleanup(self):
+        # Termination closes the report and removes it from the registry.
+        handler = get_junit_handler_registry().get_handler(self.session_id)
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
             internal_logger.error(f"Failed to terminate session {self.session_id}: {e}")
+        if handler is not None and handler.write_failed:
+            self.report_failed = True
+            self._report_write_failure(handler.output_path)
+
+    def _report_write_failure(self, path: Path) -> None:
+        print_report_error(path)
 
 
 class ExecuteRunner(BaseRunner):
@@ -1210,7 +1223,7 @@ def _run_project(runner_instance: ExecuteRunner, folder_path: str) -> bool:
         runner_instance.cleanup()
         return False
     results = run_until_stopped(runner_instance.execute())
-    return not _has_failed_results(results)
+    return not (runner_instance.report_failed or _has_failed_results(results))
 
 
 # Ctrl-Break is SIGBREAK, on Windows only: the second stop of a GitHub Actions cancel there, as SIGTERM is elsewhere.
@@ -1274,7 +1287,9 @@ def dryrun_main(
 
 def dry_run_project(args: RunnerArgs) -> bool:
     """Dry-run the project as ``args`` select it; True when every check passed."""
-    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+    runner = DryRunRunner(args)
+    results = run_until_stopped(runner.execute())
+    return not (runner.report_failed or _has_failed_results(results))
 
 
 def dry_run_note(output: OutputMode) -> None:
