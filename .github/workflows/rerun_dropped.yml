@@ -46,7 +46,7 @@ jobs:
             echo "No shard failed."
             exit 0
           fi
-          # A re-run of an old commit would cancel the run of the new one, which shares its concurrency group.
+          # Nobody needs the result of a commit that a newer one replaced.
           if [ "$EVENT" = pull_request ]; then
             current=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" --jq '.[].head.sha')
           else
