@@ -8,7 +8,7 @@ import traceback
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.integration.network_shop import PROFILE_ETAG
+from tests.integration.network_shop import PROFILE_ETAG, PROFILE_VALIDATORS
 
 invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
     ("  ", "$", None, Code.E0403),
@@ -84,10 +84,11 @@ def check_invalid_wait_leaves_matching_response_available(sdk, url, path, condit
 def check_a_revalidated_response_is_what_the_page_got(sdk):
     # The second GET is revalidated where the browser keeps the first: the server answers 304 with no body, and the
     # page reads 200 and the kept JSON. The wait must report that, not the 304.
-    for _ in range(2):
-        sdk.execute_script("fetch('/api/profile')")
-        response = sdk.wait_for_response("/api/profile", path="$.name")
-        assert (response["status"], response["body"]) == (200, {"name": "ravi"})
+    for route in PROFILE_VALIDATORS:
+        for _ in range(2):
+            sdk.execute_script(f"fetch('{route}')")
+            response = sdk.wait_for_response(route, path="$.name")
+            assert (response["status"], response["body"]) == (200, {"name": "ravi"}), route
     # A page that asks whether the response changed gets the 304 itself.
     for header, value in (("If-None-Match", PROFILE_ETAG), ("If-Modified-Since", "Wed, 23 Dec 2026 00:00:00 GMT")):
         sdk.execute_script(f"fetch('/api/profile', {{headers: {{'{header}': '{value}'}}}})")

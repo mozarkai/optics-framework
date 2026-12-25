@@ -328,6 +328,8 @@ class BidiNetworkSource:
     def _complete(self, start: RequestStart, page_asked_if_changed: bool, event: Any) -> None:
         request, response = _field(event, "request") or {}, _field(event, "response") or {}
         redirected = response.get("status") in _REDIRECT_STATUSES
+        # Chrome's request also names the header the browser adds, but then the 304 comes with the size of the body it kept.
+        page_asked_if_changed = page_asked_if_changed and not response.get("bodySize")
         # Tasks made in completion order take NetworkCapture's completion lock in that order.
         asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected, page_asked_if_changed))
 

@@ -17,6 +17,14 @@ SECRET_KEY = 'escaped-"key'
 SECRET_VALUE = 'pässword-\\quoted'
 SECRET_NUMBER = 763917452
 PROFILE_ETAG = '"profile-v1"'
+_DATED = {"Last-Modified": "Wed, 23 Dec 2026 00:00:00 GMT"}
+# The headers that name the version of each profile, on its 200 and on the 304 to a request that names it.
+PROFILE_VALIDATORS = {
+    "/api/profile": ({"ETag": PROFILE_ETAG}, {"ETag": PROFILE_ETAG}),
+    "/api/profile/weak": ({"ETag": f"W/{PROFILE_ETAG}"}, {"ETag": PROFILE_ETAG}),
+    "/api/profile/unnamed": ({"ETag": PROFILE_ETAG}, {}),
+    "/api/profile/dated": (_DATED, _DATED),
+}
 _FIXED_JSON = {"/api/fail": (500, {"error": "boom"}), "/api/ordered/fresh": (200, {"kind": "fresh"}), "/api/null": (200, None)}
 
 
@@ -53,8 +61,8 @@ class _Shop(BaseHTTPRequestHandler):
             "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
         ):
             self._send_limited(route)
-        elif route == "/api/profile":
-            self._send_revalidated()
+        elif route in PROFILE_VALIDATORS:
+            self._send_revalidated(route)
         elif route == "/api/private":
             self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER]})
         elif route == "/api/slow":
@@ -158,20 +166,18 @@ class _Shop(BaseHTTPRequestHandler):
         self.wfile.flush()
         self.server.release.wait(10)
 
-    def _send_revalidated(self):
+    def _send_revalidated(self, route):
         # no-cache makes a browser that keeps the response ask again each time; a 304 tells it to use what it kept.
-        # The profile never changes, so any If-Modified-Since date has it unchanged.
-        if self.headers.get("If-None-Match") == PROFILE_ETAG or self.headers.get("If-Modified-Since"):
-            self.send_response(304)
-            self.send_header("ETag", PROFILE_ETAG)
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        body = json.dumps({"name": "ravi"}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("ETag", PROFILE_ETAG)
+        # Chrome revalidates only over HTTP/1.1. No profile changes, so any validator a browser sends is the current one.
+        self.protocol_version, self.close_connection = "HTTP/1.1", True
+        first, revalidated = PROFILE_VALIDATORS[route]
+        asked = self.headers.get("If-None-Match") or self.headers.get("If-Modified-Since")
+        body = b"" if asked else json.dumps({"name": "ravi"}).encode()
+        self.send_response(304 if asked else 200)
+        if not asked:
+            self.send_header("Content-Type", "application/json")
+        for name, value in (revalidated if asked else first).items():
+            self.send_header(name, value)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
