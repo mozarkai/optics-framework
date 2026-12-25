@@ -136,6 +136,12 @@ def _fetch_events(
     ]
 
 
+def _stream_event(req_id: str, data: str, *, name: str = "message", event_id: str = "", stamp: float = 101.0) -> tuple[str, dict]:
+    return ("Network.eventSourceMessageReceived", {
+        "requestId": req_id, "timestamp": stamp, "eventName": name, "eventId": event_id, "data": data,
+    })
+
+
 @pytest.mark.parametrize(
     ("caps", "supported", "error_fragment", "forbid_fragment"),
     [
@@ -242,6 +248,53 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
     optics.close_and_terminate_app()
 
 
+def test_android_order_stream_journey_claims_fresh_events_in_order_and_checks_their_data(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+
+    # The page opened its stream before the action, and one event arrived before it too.
+    fake.push_events(
+        ("Network.requestWillBeSent", {
+            "requestId": "sse-1", "type": "EventSource", "timestamp": 95.0, "request": {"url": stream, "method": "GET"},
+        }),
+        _stream_event("sse-1", '{"state": "cart"}', stamp=96.0),
+    )
+    optics.press_by_coordinates("100", "200")
+
+    fake.push_events(
+        # Logged after the action, but it arrived before it.
+        _stream_event("sse-1", '{"state": "stale"}', stamp=99.5),
+        # A stream whose request the log never showed has no URL to match.
+        _stream_event("sse-unseen", '{"state": "lost"}'),
+        _stream_event("sse-1", '{"state": "paid"}', stamp=101.0),
+        _stream_event("sse-1", '{"state": "packed"}', name="order-status", event_id="7", stamp=101.5),
+    )
+
+    paid = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert paid == {"url": stream, "event": "message", "data": {"state": "paid"}, "id": ""}
+    packed = optics.wait_for_response(
+        "/api/orders/stream", method="EVENT", path="$.state", condition="$ == 'packed'", timeout="1",
+    )
+    assert (packed["event"], packed["id"]) == ("order-status", "7")
+    assert fake.current_context == "NATIVE_APP"
+
+    with pytest.raises(OpticsError, match="other events: none") as drained:
+        optics.wait_for_response("**", method="EVENT", timeout="0")
+    assert drained.value.code == Code.E0401
+
+    # The stream outlives the action; an event after the next one is claimed and its data checked.
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-1", '{"state": "shipped"}', stamp=201.0))
+    with pytest.raises(OpticsError, match="shipped") as late:
+        optics.wait_for_response(
+            "/api/orders/stream", method="EVENT", path="$.state", condition="$ == 'delivered'", timeout="1",
+        )
+    assert late.value.code == Code.E0401
+    optics.close_and_terminate_app()
+
+
 def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
@@ -333,6 +386,135 @@ def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch
     assert recovered["body"] == {"recovered": True}
 
 
+def test_a_stream_opened_behind_a_timed_out_body_read_keeps_its_later_events(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # A body read times out, and the same batch logs the page opening its stream after that response.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(
+        *_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0),
+        ("Network.requestWillBeSent", {
+            "requestId": "sse-1", "type": "EventSource", "timestamp": 101.5, "request": {"url": stream, "method": "GET"},
+        }),
+    )
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # The next action drops what is left of that batch, but not the stream it opened.
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-1", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
+def test_a_stream_another_tab_opens_keeps_its_later_events_for_that_tab(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # While the first tab is current, the log shows a second tab opening its stream, an event on it and a fetch.
+    fake.bodies["orders-2"] = {"body": '{"orders": []}', "base64Encoded": False}
+    fake.push_events(
+        ("Network.requestWillBeSent", {
+            "requestId": "sse-2", "type": "EventSource", "timestamp": 101.0, "request": {"url": stream, "method": "GET"},
+        }),
+        _stream_event("sse-2", '{"state": "paid"}', stamp=101.5),
+        *_fetch_events("orders-2", "http://127.0.0.1/api/orders", method="GET", stamp=101.5),
+        webview="tab-2",
+    )
+    # The first tab gets neither the other tab's event nor its response.
+    with pytest.raises(OpticsError, match="other events: none") as other_event:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert other_event.value.code == Code.E0401
+    with pytest.raises(OpticsError, match="other responses: none") as other_response:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert other_response.value.code == Code.E0401
+
+    # Back on the second tab, its stream's next event is claimed.
+    fake.webview = "tab-2"
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-2", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
+def test_a_redirect_read_after_a_timed_out_body_read_keeps_the_streams_first_url(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # A body read on the first tab times out, with a second tab's stream opening still unread behind it.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(*_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0))
+    fake.perf_batches[-1].append(_cdp_record("tab-2", "Network.requestWillBeSent", {
+        "requestId": "sse-2", "type": "EventSource", "timestamp": 101.5, "request": {"url": stream, "method": "GET"},
+    }))
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # The next batch logs the stream's redirect, and a wait on the second tab reads it first.
+    fake.push_events(("Network.requestWillBeSent", {
+        "requestId": "sse-2", "type": "EventSource", "timestamp": 101.6,
+        "request": {"url": "http://127.0.0.1/api/stream-v2", "method": "GET"}, "redirectResponse": {"status": 307},
+    }), webview="tab-2")
+    fake.webview = "tab-2"
+    with pytest.raises(OpticsError) as unarmed:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert unarmed.value.code == Code.E0401
+
+    # The stream keeps its first URL, as EventSource.url does.
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-2", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
+def test_a_wait_on_another_tab_keeps_an_event_a_timed_out_body_read_left_unread(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    fake.push_events(("Network.requestWillBeSent", {
+        "requestId": "sse-1", "type": "EventSource", "timestamp": 95.0, "request": {"url": stream, "method": "GET"},
+    }))
+    optics.press_by_coordinates("50", "50")
+
+    # A body read times out, with an event on the stream and the stream's end still unread behind it.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(
+        *_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0),
+        _stream_event("sse-1", '{"state": "paid"}', stamp=101.5),
+        ("Network.loadingFinished", {"requestId": "sse-1"}),
+    )
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # A wait on another tab doesn't end the stream before its event is read.
+    fake.webview = "tab-2"
+    with pytest.raises(OpticsError) as unarmed:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert unarmed.value.code == Code.E0401
+
+    fake.webview = "tab-1"
+    fake.bodies["slow-body"] = {"body": '{"orders": []}', "base64Encoded": False}
+    paid = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert paid == {"url": stream, "event": "message", "data": {"state": "paid"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
@@ -353,7 +535,7 @@ def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, 
         optics.wait_for_response("/api/orders", timeout="0")
     assert unarmed.value.code == Code.E0401
 
-    # Android capture reads no server-sent events, so a wait for one is refused at once, not timed out.
+    # Capture never armed on a web page, so it records no server-sent events: a wait for one is refused at once.
     with pytest.raises(OpticsError, match="server-sent events") as no_events:
         optics.wait_for_response("/api/orders", method="EVENT", timeout="1")
     assert no_events.value.code == Code.E0105
