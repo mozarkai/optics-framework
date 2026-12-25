@@ -63,8 +63,10 @@ TAP_SCRIPT = r"""
         const attach = () => {
           if (hookedMedia.has(this)) return true;
           const stream = this.captureStream();
-          if (stream && stream.getAudioTracks().length > 0) {
+          const tracks = stream ? stream.getAudioTracks() : [];
+          if (tracks.length > 0) {
             hookedMedia.add(this);
+            tracks[0].addEventListener('ended', () => hookedMedia.delete(this), { once: true });
             ctx.createMediaStreamSource(stream).connect(ctx.__opticsProc);
             return true;
           }
@@ -125,6 +127,9 @@ class PlaywrightAudio(AudioSourceInterface):
     def _on_chunk(self, payload: Any) -> None:
         import json
 
+        with self._lock:
+            if self._closed or self._sink is None:
+                return
         try:
             data = json.loads(payload) if isinstance(payload, str) else payload
             rate = int(data.get("rate") or DEFAULT_SAMPLE_RATE)
@@ -148,6 +153,17 @@ class PlaywrightAudio(AudioSourceInterface):
             dropped, _ = self._buffer.popleft()
             self._buffered_samples -= int(dropped.size)
 
+    def _stop_page_tap(self) -> None:
+        script = "if (window.__opticsAudioTapStop) window.__opticsAudioTapStop();"
+        for attr in ("execute_script", "evaluate"):
+            fn = getattr(self._driver, attr, None)
+            if callable(fn):
+                try:
+                    fn(script)
+                except Exception:
+                    pass
+                return
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
@@ -157,5 +173,6 @@ class PlaywrightAudio(AudioSourceInterface):
             self._sink = None
             self._buffer.clear()
             self._buffered_samples = 0
+        self._stop_page_tap()
         if sink is not None:
             sink.link(CHANNEL, False, time.monotonic())
