@@ -81,6 +81,37 @@ class TestEvaluate:
             flow_control.evaluate("${result}", expr)
 
 
+@pytest.fixture
+def meeting_calls(flow_control, monkeypatch):
+    calls = []
+
+    def meet(*args):
+        calls.append(args)
+        return {"PH1": "ready", "PH2": "ready"}
+
+    group = SimpleNamespace(meeting=meet, devices=[])
+    monkeypatch.setattr(flow_control.session, "group", group, raising=False)
+    return calls
+
+
+@pytest.mark.parametrize("keyword", ["wait_for_devices", "check_across_devices"])
+@pytest.mark.parametrize("timeout", ["not a number", "-1", "nan", "inf", "1e100"])
+def test_pool_keywords_reject_invalid_meeting_timeouts(flow_control, meeting_calls, keyword, timeout):
+    args = ("ready",) if keyword == "wait_for_devices" else ("ready", "same")
+    call = getattr(flow_control, keyword)
+    with pytest.raises(OpticsError, match="timeout") as error:
+        call(*args, timeout=timeout)
+    assert error.value.code == Code.E0403
+    assert meeting_calls == []
+
+
+@pytest.mark.parametrize("timeout, seconds", [("0", 0.0), (" 0.25 ", 0.25)])
+def test_pool_keywords_forward_supported_meeting_timeouts(flow_control, meeting_calls, timeout, seconds):
+    flow_control.wait_for_devices("ready", timeout=timeout)
+    flow_control.check_across_devices("ready", "same", timeout=timeout)
+    assert meeting_calls == [("ready", None, seconds), ("check: same", "ready", seconds)]
+
+
 class TestReadData:
     def test_json_single_object(self, tmp_path, flow_control):
         (tmp_path / "s.json").write_text(json.dumps({"serialId": "123", "foo": "bar"}))
