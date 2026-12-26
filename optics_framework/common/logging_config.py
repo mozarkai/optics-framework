@@ -542,6 +542,35 @@ def initialize_handlers(config):
     """Initialize logging handlers from ``config``."""
     logging_manager.initialize_handlers(config)
 
+
+@contextmanager
+def preserved_logging_state():
+    """Put the loggers back the way they were after an in-process reconfiguration.
+
+    ``initialize_handlers`` sets both loggers to the given config's level and adds
+    file handlers without removing the ones already attached, so a caller that
+    reconfigures logging for one job inside a longer-lived process leaves the
+    process logging at another project's level and into another project's files.
+    Wrap such a job in this to restore the levels and the handler sets afterwards.
+    """
+    loggers = (logging_manager.internal_logger, logging_manager.execution_logger)
+    saved = [(logger, list(logger.handlers), logger.level) for logger in loggers]
+    console_level = logging_manager.internal_console_handler.level
+    try:
+        yield
+    finally:
+        for logger, handlers, level in saved:
+            for handler in list(logger.handlers):
+                if handler not in handlers:
+                    logger.removeHandler(handler)
+                    with suppress(Exception):
+                        handler.close()
+            for handler in handlers:
+                if handler not in logger.handlers:
+                    logger.addHandler(handler)
+            logger.setLevel(level)
+        logging_manager.internal_console_handler.setLevel(console_level)
+
 def shutdown_logging():
     try:
         disable_logger()
