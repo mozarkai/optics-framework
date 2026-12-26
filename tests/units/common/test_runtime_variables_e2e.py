@@ -84,7 +84,9 @@ def run(tmp_path, device):
     def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
         (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
         (tmp_path / "elements.csv").write_text(
-            "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
+            "Element_Name,Element_ID\n" + "".join(
+                f"{k},{value}\n" for k, v in elements.items() for value in (v if isinstance(v, list) else [v])
+            ), encoding="utf-8")
         width = max(len(step) for steps in modules.values() for step in steps) - 1
         rows = [",".join(["module_name", "module_step"] + [f"param_{i}" for i in range(1, width + 1)])]
         for name, steps in modules.items():
@@ -486,12 +488,16 @@ def test_distinct_loop_variables_reach_each_body_iteration(run, device):
     assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
 
 
-@pytest.mark.parametrize("dry", [False, True])
-def test_a_variable_can_supply_a_named_argument(run, device, dry):
+@pytest.mark.parametrize("dry, formats", [
+    (True, "param4=%Y-%m-%d"),
+    (False, "param4=%Y-%m-%d"),
+    (False, ["${missing}", "param4=%Y-%m-%d"]),
+])
+def test_a_variable_can_supply_a_named_argument(run, device, dry, formats):
     results = run(
         {"M": [("Date Evaluate", "${out}", "${format_arg}", "param2=2025-04-25", "param3=+1 day"),
                ("Press Element", "${out}")]},
-        {"TC": ["M"]}, elements={"format_arg": "param4=%Y-%m-%d"}, dry=dry,
+        {"TC": ["M"]}, elements={"format_arg": formats}, dry=dry,
     )
     assert results["TC"].status == "PASS"
     assert device.calls == ([] if dry else [("press_element", "2025-04-26")])

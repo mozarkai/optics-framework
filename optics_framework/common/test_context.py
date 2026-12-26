@@ -8,6 +8,7 @@ current_test_case: ContextVar[str] = ContextVar("current_test_case", default=Non
 case_started: ContextVar[float | None] = ContextVar("case_started", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
+fallback_more_to_try: ContextVar[bool] = ContextVar("fallback_more_to_try", default=False)
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
 # The fallback try in progress: ``step_arguments`` fills it with each value as the step looks for it, inline ``${name}``
 # filled in. A list the ladder hands out, so a keyword run on another thread still fills the ladder's own.

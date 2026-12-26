@@ -189,7 +189,8 @@ def _bind_combo(
     params = utils.substitute_inline(method, combo_list, elements)
     positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
     signature = readable_signature(method)
-    if signature is not None:
+    # An unresolved candidate can miss and give way to a named argument on the next try.
+    if signature is not None and not test_context.fallback_more_to_try.get():
         try:
             signature.bind(*positional, **named)
         except TypeError:
