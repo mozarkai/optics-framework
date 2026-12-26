@@ -1,75 +1,57 @@
 from datetime import datetime
 import difflib
 import hashlib
-from fuzzywuzzy import fuzz
+import importlib
 import re
 import os
-import cv2
 import json
 import base64
+import threading
 import time
 import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
-from skimage.metrics import structural_similarity as ssim
+from functools import lru_cache
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.text_match import holds_words, same_label
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
+
+
+class LazyModule:
+    """A module imported on first attribute access, so a command that never uses it does not pay for the import."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._module: Any = None
+
+    def __getattr__(self, attribute: str) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attribute)
+
+
+# OpenCV costs more than a tenth of a second to import, and the CLI imports this module for every command.
+cv2 = LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
 TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
-# Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
-# Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
-VISIBLE_RECTS_JS = """
-(els, onScreen) => els.map((el) => {
-    const rect = el.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-    const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden') return null;
-    let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-    if (!onScreen) return [left, top, right, bottom];
-    if (style.opacity === '0') return null;
-    // An absolute or fixed box escapes the overflow of every ancestor below the box it is positioned in.
-    const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
-        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
-            .some((value) => value && value !== 'none')
-        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
-        || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
-    let position = style.position;
-    for (let node = el.parentElement; node; node = node.parentElement) {
-        const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
-        if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
-        position = nodeStyle.position;
-        if (nodeStyle.overflow === 'visible') continue;
-        const clip = node.getBoundingClientRect();
-        [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
-        [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
-    }
-    top = Math.max(top, 0);
-    left = Math.max(left, 0);
-    bottom = Math.min(bottom, window.innerHeight);
-    right = Math.min(right, window.innerWidth);
-    return bottom > top && right > left ? [left, top, right, bottom] : null;
-})
-"""
-VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS.strip()})(els, onScreen).map((part) => part !== null)"
+# The Chrome extension can load only files of its own folder, so the one rule for what a page shows is there.
+# Per element it gives [left, top, right, bottom] of what shows, or null; onScreen also clips to the viewport and to overflow ancestors.
 @dataclass(frozen=True)
 class VarRef:
     """One ``${name}`` in a text; ``escaped`` means it was written ``$${name}``, a literal."""
@@ -93,11 +75,15 @@ def var_refs(text: str) -> Iterator[VarRef]:
         pos = close + 1
 
 
-def substitute_vars(text: str, value: Callable[[VarRef], str]) -> str:
-    """Replace each ``${name}`` in ``text`` with ``value(ref)``."""
+def substitute_vars(text: str, value: Callable[[VarRef], str], *, unescape: bool = False) -> str:
+    """Replace each ``${name}`` in ``text`` with ``value(ref)``. An escaped ``$${name}`` reaches ``value`` too, with its
+    ``$`` kept, unless ``unescape`` writes it as the literal ``${name}``."""
     parts, pos = [], 0
     for ref in var_refs(text):
-        parts += (text[pos:ref.start], value(ref))
+        if unescape and ref.escaped:
+            parts += (text[pos:ref.start - 1], text[ref.start:ref.end])
+        else:
+            parts += (text[pos:ref.start], value(ref))
         pos = ref.end
     parts.append(text[pos:])
     return "".join(parts)
@@ -116,15 +102,63 @@ STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
-def raw_param_indices(method: Any, count: int) -> set[int]:
-    """Expand raw positions, including a variadic keyword's slice, for this call."""
-    raw: set[int] = set()
-    for position in getattr(method, "_raw_param_indices", ()):
-        if isinstance(position, slice):
-            raw.update(range(count)[position])
-        else:
-            raw.add(position)
-    return raw
+@dataclass(frozen=True)
+class RawPositions:
+    """Positions read as written, including open-ended slices for variadic keywords."""
+    indices: tuple[int | slice, ...]
+
+    def __bool__(self) -> bool:
+        return bool(self.indices)
+
+    def __contains__(self, position: int) -> bool:
+        for index in self.indices:
+            if isinstance(index, slice):
+                if position in range(*index.indices(position + 1)):
+                    return True
+            elif position == index:
+                return True
+        return False
+
+
+def raw_param_indices(method: Any) -> RawPositions:
+    return RawPositions(getattr(method, "_raw_param_indices", ()))
+
+
+_RECEIVER = object()
+
+
+def _stops_unwrap(function: Any) -> bool:
+    return hasattr(function, "__signature__") or isinstance(function, types.MethodType)
+
+
+@lru_cache(maxsize=1024)
+def _function_signature(function: types.FunctionType, bound: bool) -> Optional[inspect.Signature]:
+    return _read_signature(types.MethodType(function, _RECEIVER) if bound else function)
+
+
+def _read_signature(method: Callable) -> Optional[inspect.Signature]:
+    try:
+        return inspect.signature(method)
+    except (TypeError, ValueError):
+        return None
+
+
+def cached_signature(method: Callable) -> Optional[inspect.Signature]:
+    """``inspect.signature(method)``, remembered per plain function and whether it is bound.
+
+    One step asks for the same keyword's signature several times, and each read walks every wrapper.
+    The cache key is never the bound method or its wrapper: they hold the instance, so the cache would keep
+    a whole session alive. Builtins, partials and other callables are read uncached.
+    """
+    try:
+        target = inspect.unwrap(method, stop=_stops_unwrap)
+    except ValueError:
+        return None
+    if isinstance(target, types.MethodType) and isinstance(target.__func__, types.FunctionType):
+        return _function_signature(target.__func__, True)
+    if isinstance(target, types.FunctionType):
+        return _function_signature(target, False)
+    return _read_signature(method)
 
 
 class ElementStore(Protocol):
@@ -139,8 +173,9 @@ class ElementStore(Protocol):
 def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
-    raw = raw_param_indices(method, len(params))
-    names = list(inspect.signature(method).parameters) if raw else []
+    raw = raw_param_indices(method)
+    signature = cached_signature(method) if raw else None
+    names = list(signature.parameters) if signature else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0
     for param in params:
@@ -172,28 +207,15 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
 
 def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
     """``values`` with each ``${name}`` that ``elements`` holds replaced as the runner does; any other ``${...}`` stays as written."""
+    def known(ref: VarRef) -> str:
+        held = elements.get_element(ref.name.strip())
+        return str(held[0]) if held else f"${{{ref.name}}}"
     found: list[str] = []
     for value in values:
         name = whole_var_name(value)
         held = elements.get_element(name) if name else None
-        found.extend(held or [_with_known_inline(elements, value)])
+        found.extend(held or [substitute_vars(value, known, unescape=True)])
     return found
-
-
-def _with_known_inline(elements: ElementStore, text: str) -> str:
-    parts, pos = [], 0
-    for ref in var_refs(text):
-        if ref.escaped:
-            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
-            pos = ref.end
-            continue
-        held = elements.get_element(ref.name.strip())
-        if not held:
-            continue
-        parts += (text[pos:ref.start], str(held[0]))
-        pos = ref.end
-    parts.append(text[pos:])
-    return "".join(parts)
 
 
 def unescape_vars(method: Any, params: list) -> list:
@@ -224,10 +246,15 @@ def require_store_name(name: str) -> None:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
 
 
+def nothing_to_store(name: str) -> OpticsError:
+    """The error of a ``store_as`` on a keyword with no value, raised by a run and by a dry run alike."""
+    return OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+
+
 def store_result(elements: ElementStore, name: str, result: Any) -> str:
     require_store_name(name)
     if result is None:
-        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+        raise nothing_to_store(name)
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
@@ -493,6 +520,10 @@ def xpath_problem(xpath: str) -> Optional[str]:
 
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
+    step = frame_step(element)
+    if step:
+        inner = resolve_locator(step[1])
+        return element if inner == step[1] else f"{FRAME_PREFIX}{step[0]} >> {inner}"
     stripped = element.strip()
     if not stripped.lower().startswith(ID_PREFIX):
         return element
@@ -553,13 +584,7 @@ def get_timestamp():
         return None
 
 def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
-    """
-    Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes.
-
-    :param image: The input image as a NumPy array (BGR format).
-    :return: PNG-encoded bytes.
-    :raises ValueError: If the image is not a valid, non-empty NumPy array.
-    """
+    """Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes; raises ``ValueError`` if ``image`` is not a valid, non-empty array."""
     if image is None or not isinstance(image, np.ndarray):
         raise ValueError("Input image must be a valid NumPy array")
 
@@ -571,12 +596,7 @@ def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
 
 
 def encode_numpy_to_base64(image: np.ndarray) -> str:
-    """
-    Encodes a NumPy image (OpenCV format) to a base64 string.
-
-    :param image: The input image as a NumPy array (BGR format).
-    :return: Base64 encoded string.
-    """
+    """Encodes a NumPy image (OpenCV BGR format) to a base64 string."""
     return base64.b64encode(encode_numpy_to_png_bytes(image)).decode('utf-8')
 
 
@@ -589,14 +609,10 @@ BASE64_SCREENSHOT_RETRY_BACKOFF_S = 0.5
 
 
 def capture_base64_screenshot_bytes(get_base64: Callable[[], str], backend_name: str) -> bytes:
-    """
-    Fetch a base64-encoded screenshot via ``get_base64`` and decode it to PNG bytes,
+    """Fetch a base64-encoded screenshot via ``get_base64`` and decode it to PNG bytes,
     retrying on transient driver/decode failures.
 
-    :param get_base64: Zero-arg callable returning the driver's base64 screenshot string
-        (e.g. ``driver.get_screenshot_as_base64``).
-    :param backend_name: Human-readable backend name for log/error messages (e.g. "Appium").
-    :raises RuntimeError: If every attempt fails.
+    ``backend_name`` is used in log and error messages; raises ``RuntimeError`` if every attempt fails.
     """
     import binascii
     from selenium.common.exceptions import WebDriverException  # local: optional runtime dep
@@ -620,18 +636,6 @@ def compute_hash(xml_string):
     """Computes the SHA-256 hash of the XML string."""
     return hashlib.sha256(xml_string.encode('utf-8')).hexdigest()
 
-def detect_change(frame1, frame2, threshold=0.95):
-    """
-    Returns True if the 2 frames have differences above threshold.
-    Can be used to detect screen transitions.
-    """
-    if frame1 is None or frame2 is None:
-        return True
-    gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
-    gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
-    score, _ = ssim(gray1, gray2, full=True)
-    return score < threshold
-
 def warn_if_ambiguous(element: str, count: int, index: int) -> None:
     if count > 1:
         execution_logger.warning(
@@ -640,70 +644,30 @@ def warn_if_ambiguous(element: str, count: int, index: int) -> None:
         )
 
 
-_absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
-
-
-@contextmanager
-def absence_check() -> Iterator[None]:
-    """Inside, compare_text takes no near spelling: a check that a text is gone must not see it in another text,
-    such as ``Account Found`` in ``Account Not Found``."""
-    token = _absence_check.set(True)
-    try:
-        yield
-    finally:
-        _absence_check.reset(token)
-
-
 def compare_text(given_text, target_text, strict: bool = False):
-    """
-    Compare two text values using exact, partial, and fuzzy matching.
-    Returns True if the texts match closely enough, otherwise False.
-
-    strict=True restricts the comparison to an exact match only -- no partial/substring
-    or fuzzy fallback -- for presence/assertion checks where a false positive is unacceptable.
-    """
-    # Normalize both texts (case insensitive, strip whitespace)
-    given_text = given_text.strip().lower()
-    target_text = target_text.strip().lower()
-
-    # Check if either of the strings is empty and return False if so
-    if not given_text or not target_text:
-        internal_logger.debug(f"One or both texts are empty: given_text='{given_text}', target_text='{target_text}'")
+    """Whether ``given_text`` shows ``target_text``: the same text ignoring case, else, unless ``strict``,
+    the same label once normalized or its words whole and side by side."""
+    given, target = given_text.strip().lower(), target_text.strip().lower()
+    if not given or not target:
         return False
-
-    # 1. Exact Match (return immediately)
-    if given_text == target_text:
-        internal_logger.debug(f"Exact match found: '{given_text}' == '{target_text}'")
-        internal_logger.debug(f'Exact match found for text: {given_text}')
+    if given == target:
         return True
+    return not strict and (same_label(given_text, target_text) or holds_words(given_text, target_text))
 
-    if strict:
-        internal_logger.debug(f"Strict match required; no exact match for '{given_text}' and '{target_text}'.")
-        return False
 
-    # 2. Partial Match (substring, return immediately)
-    if target_text in given_text:
-        internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
-        internal_logger.debug(f'Partial match found for text: {target_text}')
-        return True
+_stamp_lock = threading.Lock()
+_last_stamp: datetime = datetime.min
 
-    if _absence_check.get():
-        return False
-
-    # 3. Fuzzy Match (only if exact and partial checks fail)
-    fuzzy_match_score = fuzz.ratio(given_text, target_text)
-    internal_logger.debug(f"Fuzzy match score for '{given_text}' and '{target_text}': {fuzzy_match_score}")
-    if fuzzy_match_score >= 80:  # Threshold for "close enough"
-        internal_logger.debug(f"Fuzzy match found: score {fuzzy_match_score}")
-        internal_logger.debug(f"Fuzzy match found for text: {given_text}, matched text '{target_text}' with fuzzy score {fuzzy_match_score} ")
-        return True
-
-    # If no matches found, return False
-    internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
-    return False
 
 def capture_time_stamp() -> str:
-    return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
+    """Local wall-clock time to the microsecond, or one microsecond past the last stamp if the clock has not passed it.
+
+    Compares the wall time the name shows, so names keep capture order across a coarse tick, a clock step back or a DST fall-back.
+    """
+    global _last_stamp
+    with _stamp_lock:
+        _last_stamp = max(datetime.now(), _last_stamp + timedelta(microseconds=1))
+        return _last_stamp.strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
 def capture_file_label(name: str) -> str:
@@ -730,15 +694,7 @@ def save_page_source_file(page_source: str, name: str, output_dir: str, time_sta
 
 
 def save_screenshot(img, name, output_dir, time_stamp=None) -> Optional[str]:
-    """
-    Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written.
-
-    Args:
-        img: The image to save
-        name: Name for the screenshot file
-        output_dir: Directory where to save the screenshot (required)
-        time_stamp: Optional timestamp, will be generated if not provided
-    """
+    """Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written."""
     if img is None:
         internal_logger.debug("Image is empty. Cannot save screenshot.")
         raise ValueError("Image is empty. Cannot save screenshot.")
@@ -805,14 +761,6 @@ def is_black_screen(image):
     black_threshold = 1
     return average_colour < black_threshold
 
-def annotate_element(frame, centre_coor, bbox):
-    # Annotation: Draw the bounding box around the text
-    cv2.rectangle(frame, bbox[0], bbox[1], (0, 255, 0), 2)
-
-    # Draw a small circle at the center of the bounding box (optional)
-    cv2.circle(frame, centre_coor, 5, (0, 0, 255), -1)
-    return frame
-
 # Genuine interactivity signals. NOTE: "enabled" is deliberately excluded —
 # virtually every Android node carries enabled="true" (including pure layout
 # wrappers), so treating it as "interesting" would defeat condensation. It
@@ -824,7 +772,6 @@ _PS_SHOWN_FLAGS = ("clickable", "scrollable", "long-clickable", "checked", "sele
 # Text-bearing attribute names across platforms (Android, iOS, web).
 _TEXT_ATTRS = ("text", "content-desc", "name", "label", "value", "title", "alt")
 _ID_ATTRS = ("resource-id", "id", "accessibility-id")
-_BOUNDS_ATTRS = ("bounds",)  # Android-style "[x1,y1][x2,y2]"
 _RECT_ATTRS = ("x", "y", "width", "height")  # iOS-style separate attributes
 
 
@@ -948,14 +895,7 @@ def strip_page_source(page_source: str, max_chars: int = 12000) -> str:
 
 
 def save_page_source(tree, time_stamp, output_dir):
-    """
-    Save page source to XML log file.
-
-    Args:
-        tree: The page source tree/content
-        time_stamp: Timestamp for the entry
-        output_dir: Directory where to save the page source (required)
-    """
+    """Save page source to XML log file."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -988,14 +928,7 @@ def save_page_source(tree, time_stamp, output_dir):
 
 
 def save_page_source_html(html: str, time_stamp, output_dir):
-    """
-    Save HTML page source to log file.
-
-    Args:
-        html: The HTML content to save
-        time_stamp: Timestamp for the entry
-        output_dir: Directory where to save the HTML (required)
-    """
+    """Save HTML page source to log file."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -1024,14 +957,74 @@ def without_prefix(element: str, prefix: str) -> str:
     return element[len(prefix):] if element.lower().startswith(prefix.lower()) else element
 
 
-def save_interactable_elements(elements, output_dir):
-    """
-    Save interactable elements to JSON file, with the session's secrets masked as in every other artefact.
+def strip_prefix(element: str, prefix: str) -> str | None:
+    """``element`` less a leading ``prefix`` matched in any letter case, or ``None`` when it does not start with it."""
+    return element[len(prefix):] if element[: len(prefix)].lower() == prefix.lower() else None
 
-    Args:
-        elements: The elements data to save
-        output_dir: Directory where to save the elements (required)
+
+def unquote(value: str) -> str | None:
+    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
+
+
+# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
+FRAME_PREFIX = "frame="
+FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
+
+
+def frame_step(element: str) -> tuple[str, str] | None:
+    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
+
+    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
+    escapes only inside quotes.
     """
+    rest = strip_prefix(element, FRAME_PREFIX)
+    quote, escaped = None, False
+    for i, ch in enumerate(rest or ""):
+        if escaped:
+            escaped = False
+        elif quote:
+            escaped = ch == "\\"
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif rest.startswith(">>", i):
+            return _frame_and_inner(element, rest[:i].strip(), rest[i + 2:].strip())
+    return None
+
+
+def _frame_and_inner(element: str, frame: str, inner: str) -> tuple[str, str]:
+    if not frame or not inner:
+        raise OpticsError(Code.E0205, message=f"'{element}' leaves out the iframe or the element; write it as frame=<iframe> >> <element>.")
+    # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+    return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), inner
+
+
+def require_driver(driver: Any, source: str) -> Any:
+    """``driver``, or E0101 when the element ``source`` was built without one."""
+    if driver is None:
+        raise OpticsError(Code.E0101, message=f"{source} has no driver; enable the driver it reads in config.yaml.")
+    return driver
+
+
+def strict_element_match(driver: Any) -> bool:
+    """Whether the project of ``driver``'s session asks for exact-only matching (Config.strict_element_match)."""
+    try:
+        return bool(driver.event_sdk.config_handler.config.strict_element_match)
+    except AttributeError:
+        return False
+
+
+def strict_xpath_match(driver: Any) -> bool:
+    """Whether XPath locators must match as written (Config.strict_xpath_match, or strict_element_match for every locator)."""
+    try:
+        return strict_element_match(driver) or bool(driver.event_sdk.config_handler.config.strict_xpath_match)
+    except AttributeError:
+        return False
+
+
+def save_interactable_elements(elements, output_dir):
+    """Save interactable elements to JSON file, with the session's secrets masked as in every other artefact."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -1040,6 +1033,32 @@ def save_interactable_elements(elements, output_dir):
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
+
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
+    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
+    repeated: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj and not repeated:
+                repeated.append(key)
+            obj[key] = value
+        return obj
+    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
+    parsed = json.loads(text, object_pairs_hook=once, **options)
+    if repeated:
+        key = f"'{repeated[0]}'" if show_key else "a key"
+        raise OpticsError(code, message=(
+            f"{name}: {key} is written twice in one object; only the last would be read. "
+            "Rename one, or merge them into one entry."
+        ))
+    return parsed
+
+
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
     env_config = os.environ.get("TEST_SESSION_ENV_VARIABLES")
@@ -1047,24 +1066,33 @@ def load_config(default_config: dict) -> dict:
         return default_config
 
     try:
-        # Expect proper JSON in the env var
-        incoming = json.loads(env_config)
-        if not isinstance(incoming, dict):
-            internal_logger.info("Failed to load config from env: top-level JSON must be an object")
-            return default_config
-        merged = {**default_config, **incoming}
-        return merged
-    except Exception as e:
-        internal_logger.info(f"Failed to load config from env: {e}")
-        return default_config
+        incoming = parse_json(env_config, "TEST_SESSION_ENV_VARIABLES")
+    except json.JSONDecodeError as e:
+        # The decoder's msg and position only: CI often puts credentials in this variable.
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not JSON: {e.msg} at line {e.lineno} column {e.colno}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        )) from None
+    except ValueError:
+        # Only an integer past Python's digit limit gets here; its text holds no part of the value.
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads. "
+            "Write it as a JSON string, or unset the variable to run on the generated config."
+        )) from None
+    except RecursionError:
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads. "
+            "Flatten it, or unset the variable to run on the generated config."
+        )) from None
+    if not isinstance(incoming, dict):
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        ))
+    return {**default_config, **incoming}
 
 def parse_special_key(text: str) -> Optional[SpecialKey]:
-    """
-    Check if the input text represents a single special key in <key> format.
-
-    :param text: Input text to check
-    :return: SpecialKey instance if text is a single special key, None otherwise
-    """
+    """Check if the input text represents a single special key in <key> format."""
     if isinstance(text, str) and "<" in text and ">" in text:
         # Check if the entire text is just a single special key
         text = text.strip()
@@ -1079,16 +1107,11 @@ def parse_special_key(text: str) -> Optional[SpecialKey]:
 
 
 def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Calculate pixel bounds for Area of Interest (AOI) from percentage coordinates.
+    """Calculate pixel bounds ``(x1, y1, x2, y2)`` for Area of Interest (AOI) from percentage coordinates.
 
-    :param screenshot_shape: Shape of the screenshot (height, width, channels)
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Tuple of (x1, y1, x2, y2) pixel coordinates
-    :raises ValueError: If AOI parameters are invalid or exceed bounds
+    ``screenshot_shape`` is ``(height, width, ...)``; ``aoi_x``/``aoi_y`` (top-left corner) and
+    ``aoi_width``/``aoi_height`` are percentages in 0-100. Raises ``ValueError`` if AOI
+    parameters are invalid or exceed bounds.
     """
     if not all(isinstance(param, (int, float)) for param in [aoi_x, aoi_y, aoi_width, aoi_height]):
         raise ValueError("All AOI parameters must be numeric")
@@ -1123,16 +1146,11 @@ def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Crop screenshot to the specified Area of Interest (AOI).
+    """Crop a NumPy screenshot to the specified Area of Interest (AOI).
 
-    :param screenshot: NumPy array of the screenshot
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Tuple of (cropped_screenshot, (x1, y1, x2, y2)) where bounds are pixel coordinates
-    :raises ValueError: If screenshot is invalid or AOI parameters are invalid
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
+    Returns ``(cropped_screenshot, (x1, y1, x2, y2))`` with pixel bounds; raises ``ValueError``
+    if the screenshot or AOI parameters are invalid.
     """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         raise ValueError("Screenshot must be a valid NumPy array")
@@ -1152,13 +1170,10 @@ def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
-    """
-    Adjust coordinates found in cropped AOI back to full screenshot coordinates.
+    """Adjust ``(x, y)`` coordinates found in a cropped AOI back to full screenshot ``(x, y)`` coordinates.
 
-    :param coordinates: Coordinates found in the cropped region (x, y) tuple
-    :param aoi_bounds: AOI pixel bounds (x1, y1, x2, y2) returned from crop_screenshot_to_aoi
-    :return: Adjusted coordinates (x, y) relative to full screenshot
-    :raises ValueError: If coordinates or bounds are invalid
+    ``aoi_bounds`` is the ``(x1, y1, x2, y2)`` pixel tuple from ``crop_screenshot_to_aoi``.
+    Raises ``ValueError`` if ``coordinates`` or ``aoi_bounds`` are invalid.
     """
     if coordinates is None or not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2:
         raise ValueError("Coordinates must be a tuple or list of (x, y)")
@@ -1180,15 +1195,9 @@ def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
 
 
 def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Annotate screenshot with AOI region rectangle for visual debugging.
+    """Annotate a NumPy screenshot with an AOI region rectangle for visual debugging.
 
-    :param screenshot: NumPy array of the screenshot
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Annotated screenshot
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
     """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         return screenshot
@@ -1227,15 +1236,7 @@ def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def _is_list_type(param_type: Any) -> bool:
-    """
-    Check if a parameter type annotation indicates it's a list type.
-
-    Args:
-        param_type: The type annotation from inspect.Parameter
-
-    Returns:
-        bool: True if the type is a list type (List[str], Optional[List[str]], etc.)
-    """
+    """Check if a parameter type annotation indicates a list type (including ``Optional[List[...]]`` and union wrappers)."""
     def _is_list_like(t: Any) -> bool:
         origin = get_origin(t)
         return origin is list or (hasattr(t, '__origin__') and t.__origin__ is list)
@@ -1257,13 +1258,9 @@ def _is_list_type(param_type: Any) -> bool:
 
 
 def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """
-    Parse bounding box from Appium element get_attribute results.
+    """Parse bounding box from Appium element get_attribute results, returning ``((x1, y1), (x2, y2))`` or ``None`` if unavailable.
     Android: get_attribute("bounds") returns "[x1,y1][x2,y2]".
     iOS (XCUITest): get_attribute("rect") returns a dict or JSON string with x, y, width, height.
-
-    :param element: WebElement-like object with get_attribute.
-    :return: ((x1,y1), (x2,y2)) or None if not available.
     """
     get_attr = getattr(element, "get_attribute", None)
     if get_attr is None:
@@ -1301,14 +1298,10 @@ def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[in
 
 
 def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """
-    Return bounding box for a single WebElement-like object with .rect or .location/.size.
+    """Return ``((x1, y1), (x2, y2))`` bounding box (or ``None`` if unavailable) for a single WebElement-like object with .rect or .location/.size.
 
     Works for both Android (UIAutomator2) and iOS (XCUITest); both expose W3C-compatible
     location, size, and rect on the WebElement. ``rect`` comes first because it is one request.
-
-    :param obj: WebElement-like object with .rect (Selenium 4/Appium), or .location and .size dicts.
-    :return: ((x1,y1), (x2,y2)) or None if not available.
     """
     if obj is None:
         return None
@@ -1337,8 +1330,7 @@ def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple
 
 
 def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
-    """
-    Best-effort fetch of the driver's reported window size from an element source.
+    """Best-effort fetch of the driver's reported window size ``(width, height)`` from an element source.
 
     The window size defines the coordinate space that element bounding boxes are
     expressed in. On some platforms this differs from the screenshot's resolution
@@ -1348,9 +1340,6 @@ def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
     does not expose ``get_window_size``, or the call fails, so callers can fall back
     to unscaled annotation rather than raising. The element source exposes its driver
     via ``.driver``, which may itself wrap the underlying WebDriver one level in.
-
-    :param element_source: An element source instance (may be any object).
-    :return: (width, height), or None if undeterminable.
     """
     try:
         driver = getattr(element_source, "driver", None)
@@ -1386,9 +1375,9 @@ def _pixel_scale_for_source(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> Optional[Tuple[float, float, float, float]]:
-    """
-    Compute the transform that maps the driver's window coordinate space onto the
-    screenshot's pixel space, or ``None`` when it should not be applied.
+    """Compute the ``(scale_x, scale_y, offset_x, offset_y)`` transform that maps the
+    driver's window coordinate space onto the screenshot's pixel space, or ``None`` when
+    it should not be applied. ``element_source`` may be an ``InstanceFallback`` wrapper.
 
     * Gated to **Appium** sources, including a camera source given an Appium driver
       (its deskewed frame stands in for the screenshot). Their page-source/WebElement coordinates and the
@@ -1411,11 +1400,6 @@ def _pixel_scale_for_source(
     * Best-effort and non-failing: returns ``None`` when no screenshot is available,
       the window size can't be determined, or its shape can't be read — callers then
       leave coordinates unscaled rather than raising.
-
-    :param element_source: Element source (possibly an ``InstanceFallback`` wrapper).
-    :param screenshot: The captured frame whose pixel space is the target.
-    :return: ``(scale_x, scale_y, offset_x, offset_y)``, or ``None`` when the transform
-        must not be applied.
     """
     if screenshot is None or not is_appium_source(element_source):
         return None
@@ -1470,9 +1454,8 @@ def scale_bboxes_for_screenshot(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """
-    Scale element bounding boxes into the screenshot's pixel space before
-    annotation, using the element source's driver window size.
+    """Scale ``((x1, y1), (x2, y2))`` element bounding boxes into the screenshot's pixel
+    space before annotation, using the element source's driver window size.
 
     Bounding boxes obtained from a driver's element handles are expressed in the
     driver's window coordinate space. When that space differs in resolution from
@@ -1487,11 +1470,6 @@ def scale_bboxes_for_screenshot(
     them as-is. The scale is computed once for the whole list. Do not use this for OCR /
     image-detection bboxes — those are already computed in the screenshot's pixel
     space and need no conversion.
-
-    :param bboxes: List of ((x1,y1),(x2,y2)) bboxes (or None entries) in window space.
-    :param element_source: The element source whose driver defines the window space.
-    :param screenshot: The captured frame the bboxes will be drawn onto.
-    :return: bboxes scaled to the screenshot's pixel space, or unchanged on any failure.
     """
     if not bboxes:
         return bboxes
@@ -1507,8 +1485,7 @@ def scale_interactive_element_bounds(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> None:
-    """
-    Scale the ``bounds`` of interactive-element dicts from the driver's window
+    """Scale the ``bounds`` of interactive-element dicts from the driver's window
     coordinate space into the screenshot's pixel space, mutating ``elements`` in place.
 
     Interactive elements returned by ``get_interactive_elements`` carry ``bounds``
@@ -1520,14 +1497,11 @@ def scale_interactive_element_bounds(
     the screenshot's pixels, so API/workspace consumers need no scaling of their own.
 
     Shares ``_pixel_scale_for_source`` with ``scale_bboxes_for_screenshot`` — the same
-    Appium gate and window-size logic — so the two paths can never disagree. No-op on
+    Appium gate and window-size logic — so the two paths can never disagree (``element_source``
+    may be an ``InstanceFallback`` wrapper). No-op on
     Android (window == screenshot), on non-Appium sources, or when no screenshot /
     window size is available. (Dicts are mutable, so this mutates in place; the tuple
     variant returns a new list because its bboxes are immutable.)
-
-    :param elements: List of element dicts; each may carry a ``bounds`` dict. Modified in place.
-    :param element_source: Element source (possibly an ``InstanceFallback`` wrapper).
-    :param screenshot: The captured frame whose pixel space bounds are mapped into.
     """
     if not elements:
         return
@@ -1576,14 +1550,10 @@ def bboxes_from_webelements(
     locate_fn: Callable[[str], Any],
     elements: List[str],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """
-    Return bounding boxes for each element using located objects' location and size.
+    """Return ``((x1, y1), (x2, y2))`` bounding boxes (or ``None`` if unavailable) for each element using located objects' ``rect`` or ``location``/``size``.
 
-    :param locate_fn: Callable that takes an element id and returns a WebElement-like
-        object with .location and .size dicts, or None. If it raises, that element
-        is treated as None and processing continues for the rest.
-    :param elements: List of element identifiers to locate.
-    :return: For each element, ((x1,y1), (x2,y2)) or None if not available.
+    ``locate_fn`` takes an element id and returns a WebElement-like object or ``None``; if it raises,
+    that element is treated as ``None`` and processing continues for the rest.
     """
     result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
     for element in elements:
@@ -1714,8 +1684,13 @@ def skip_scan_dir(name: str) -> bool:
     return name in SKIP_SCAN_DIRS or name.startswith(".")
 
 
-def walk_project(folder_path: str):
-    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output."""
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
-        yield root, dirs, files
+def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output,
+    in name order: a folder's files by name, then its subfolders by name.
+
+    The order decides which test case runs first and which of two definitions wins, so it
+    must not depend on the file system, which lists a folder in its own order.
+    """
+    for root, dirs, files in os.walk(folder_path):  # NOSONAR serve refuses a remote caller's project_path before any walk
+        dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
+        yield root, dirs, sorted(files)

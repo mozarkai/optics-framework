@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Optics Chrome Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="title-row">
+      <span id="dot" class="dot disconnected"></span>
+      <h1>Optics Chrome Bridge</h1>
+    </div>
+    <span id="status-text" class="status">Checking…</span>
+  </header>
+
+  <section class="card">
+    <div class="meta-row">
+      <span class="meta-label">Browser</span>
+      <span id="browser-name" class="meta-value">—</span>
+    </div>
+    <div class="meta-row">
+      <span class="meta-label">Account</span>
+      <span id="profile-email" class="meta-value">—</span>
+    </div>
+    <div class="meta-row">
+      <span class="meta-label">Instance</span>
+      <span id="instance-id" class="meta-value mono">—</span>
+    </div>
+    <div class="meta-row">
+      <span class="meta-label">Default</span>
+      <span id="default-badge" class="badge">No</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <label class="toggle-row" for="allow-control">
+      <span>Allow Optics to control this profile</span>
+      <input id="allow-control" type="checkbox" checked>
+    </label>
+    <p class="hint">Turn off to block local Optics commands on this profile without uninstalling the extension.</p>
+  </section>
+
+  <section class="card">
+    <label for="profile-label" class="field-label">Profile label (optional)</label>
+    <div class="input-row">
+      <input id="profile-label" type="text" placeholder="e.g. Work, Personal, QA" maxlength="48">
+      <button id="save-label" type="button">Save</button>
+    </div>
+    <p id="hint" class="hint">Use this label in <code>capabilities.profile</code> to target this profile.</p>
+    <p id="label-prompt" class="hint warn" hidden>This profile is not signed in, so Optics cannot match it by email. Set a label to target it.</p>
+  </section>
+
+  <footer class="actions">
+    <button id="make-default" type="button" class="primary">Use as default for Optics</button>
+  </footer>
+  <p id="feedback" class="feedback" hidden></p>
+
+  <script src="popup.js"></script>
+</body>
+</html>

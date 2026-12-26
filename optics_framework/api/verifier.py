@@ -1,15 +1,14 @@
 import time
 from collections.abc import Sequence
-from contextlib import nullcontext
 from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, poll_wait, utils
+from optics_framework.common import fallback, keyword_outcome, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
-from optics_framework.common.runner.step_params import resolve_scalar_param
+from optics_framework.common.runner.step_params import renamed_params, resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -56,6 +55,7 @@ class Verifier:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
+            driver=self.driver,
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
@@ -81,7 +81,7 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds, rule = int(timeout), checked_rule(rule)
         self._popup_step("validate_element", element, lambda: self._assert_common(
-            element, seconds, rule, event_name, True, method_name="assert_presence"))
+            element, seconds, rule, event_name, method_name="assert_presence"))
 
     def is_element(
         self,
@@ -115,11 +115,10 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
 
     def _present(
-        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False, absent: bool = False
+        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False
     ) -> bool:
         def look() -> bool:
-            with utils.absence_check() if absent else nullcontext():
-                return self._assert_common(element, seconds, "any", None, False, method_name="assert_presence")
+            return self._assert_common(element, seconds, "any", None, method_name="assert_presence")
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
@@ -139,7 +138,8 @@ class Verifier:
         locators = fallback.alternatives(element)
         # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
         try:
-            found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
+            with keyword_outcome.aside():
+                found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
         except OpticsError:
             if len(locators) > 1:
                 fallback.stop_advancing()
@@ -150,7 +150,7 @@ class Verifier:
     def _any_present(self, locators: Sequence[str]) -> Optional[str]:
         """The first locator still on the screen, or None when none is."""
         for locator in locators:
-            if self._present(locator, 0, begin=False, absent=True):
+            if self._present(locator, 0, begin=False):
                 return locator
         return None
 
@@ -285,24 +285,24 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return True
 
-    def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_presence(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements in seconds.
+        :param timeout: The time to wait for the elements in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
-        return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_presence"))
+        return self._soft_assert("assert_presence", elements, timeout, rule, event_name, fail)
 
-    def assert_visibility(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_visibility(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts that elements are actually rendered/visible on screen right now -- distinct
         from :meth:`assert_presence`, which reports found even for elements that exist in
@@ -310,103 +310,79 @@ class Verifier:
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements to become visible, in seconds.
+        :param timeout: The time to wait for the elements to become visible, in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
-        return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
+        return self._soft_assert("assert_visibility", elements, timeout, rule, event_name, fail)
 
-    def _soft_assert(self, keyword: str, elements: str, fail: bool | str, look: Callable[[], bool]) -> bool:
+    def _soft_assert(self, keyword: str, elements: str, timeout: str, rule: str, event_name: Optional[str], fail: bool | str) -> bool:
+        seconds, checked = int(timeout), checked_rule(rule)
         try:
-            return self._popup_step(keyword, elements, look)
+            return self._popup_step(keyword, elements, lambda: self._assert_common(elements, seconds, checked, event_name, method_name=keyword))
         except OpticsError as e:
             if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
 
-    def _assert_common(
-        self, elements: str, timeout: int, rule: str,
-        event_name: Optional[str], fail: bool | str, method_name: str,
-    ) -> bool:
-        fail = str(fail).strip().lower() != "false"
-        elements_list = utils.split_locators(elements)
-
-        grouped_elements = self._group_elements_by_type(elements_list)
-        result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
-
-        if not result_parts:
-            internal_logger.warning("No valid elements provided for assertion.")
-            return False
-
-        result = self._evaluate_rule(result_parts, rule)
-        self._handle_result(result, timestamps, event_name, fail, rule, method_name)
-        return result
+    def _assert_common(self, elements: str, timeout: int, rule: str, event_name: Optional[str], method_name: str) -> bool:
+        """True once the rule is met; a miss raises."""
+        grouped_elements = self._group_elements_by_type(utils.split_locators(elements))
+        if not grouped_elements:
+            raise ElementNotFound(elements)
+        timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
+        self._capture_success_event(timestamps, event_name=event_name)
+        return True
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image, Class).
+        """Group elements by the element type the strategies are chosen by, Text, XPath, Image, Class first.
 
-        A group's key is the element type the strategies are chosen by, so CSS joins Text (one source
-        lookup for both, and OCR skips a selector) while Class keeps its own: only a source's own class
-        lookup answers it, and OCR must not read a class name as text on the screen.
+        CSS joins Text (one source lookup for both, and OCR skips a selector) while Class keeps its own:
+        only a source's own class lookup answers it, and OCR must not read a class name as text on the
+        screen. Any other type keeps its own group, so its own strategies look for it, never OCR.
         """
-        types = {el: utils.determine_element_type(el) for el in elements_list}
-        return {
-            'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
-            'XPath': [el for el in elements_list if types[el] == 'XPath'],
-            'Image': [el for el in elements_list if types[el] == 'Image'],
-            'Class': [el for el in elements_list if types[el] == 'Class'],
-        }
+        groups: dict[str, list] = {'Text': [], 'XPath': [], 'Image': [], 'Class': []}
+        for el in elements_list:
+            element_type = utils.determine_element_type(el)
+            groups.setdefault('Text' if element_type == 'CSS' else element_type, []).append(el)
+        return {element_type: group for element_type, group in groups.items() if group}
 
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
+    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
-        result_parts, timestamps, misses = [], [], []
+        timestamps, misses = [], []
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
-            if not elem_group:
-                continue
             try:
-                status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
+                timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
+                    keyword_outcome.clear_found()
                     raise
                 misses.append(e)
                 continue
-            result_parts.append(status)
-            if rule == "any" and status:
-                break
+            if timestamp:
+                timestamps.append(timestamp)
+            if rule == "any":
+                return timestamps
 
-        if misses and not any(result_parts):
+        if misses:
             raise misses[0]
-        return result_parts, timestamps
+        return timestamps
 
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
-        status, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
+    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str):
+        """The time the group was found; the lookup raises when it is not."""
+        _, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule)
-        if timestamp:
-            timestamps.append(timestamp)
         if annotated_frame is not None and self.capture_output_dir is not None:
             lookup = "image" if _is_vision(found_by) else "element"
             utils.save_screenshot(annotated_frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
-        return status
-
-    def _evaluate_rule(self, result_parts: list, rule: str) -> bool:
-        """Evaluate the rule against the result parts."""
-        return any(result_parts) if rule == 'any' else all(result_parts)
-
-    def _handle_result(self, result: bool, timestamps: list, event_name: Optional[str], fail: bool, rule: str, method_name: str):
-        """Handle the final result, including event capture and error raising."""
-        if result:
-            self._capture_success_event(timestamps, event_name=event_name)
-        elif fail:
-            assertion_label = method_name.replace("assert_", "").capitalize()
-            raise AssertionError(f"{assertion_label} assertion failed based on rule: {rule}")
+        return timestamp
 
     def _capture_success_event(self, timestamps: list, event_name: Optional[str]):
         """Capture success event with the earliest timestamp."""
@@ -430,19 +406,19 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
-            found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, False, method_name="assert_presence"))
+            self._popup_step("validate_screen", elements, lambda: self._assert_common(
+                elements, seconds, rule, event_name, method_name="assert_presence"))
+            return True
         except OpticsError as e:
             if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
+            keyword_outcome.clear_found()
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
         except Exception as e:
+            keyword_outcome.clear_found()
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
-        if not found and fallback.more_to_try():
-            raise ElementNotFound(elements)
-        return found
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
@@ -528,6 +504,8 @@ class Verifier:
         }
         if el.get("loc"):
             entry["loc"] = el["loc"]
+        if el.get("locators"):
+            entry["locators"] = el["locators"]
         if el.get("offscreen"):
             entry["offscreen"] = True
         return entry
@@ -554,6 +532,8 @@ class Verifier:
             if isinstance(el, dict):
                 if "xpath" in el and el["xpath"] is not None:
                     el["xpath"] = utils.escape_csv_value(str(el["xpath"]))
+                if el.get("locators"):
+                    el["locators"] = [utils.escape_csv_value(str(locator)) for locator in el["locators"]]
                 if "text" in el and el["text"] is not None:
                     el["text"] = utils.escape_csv_value(str(el["text"]))
         # Bounds come from the page source in the driver's window coordinate space;

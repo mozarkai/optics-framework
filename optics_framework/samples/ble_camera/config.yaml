@@ -1,4 +1,4 @@
-# An airhand dongle taps and types over Bluetooth; a webcam aimed at the phone gives the screen.
+# An ESP32 running airhand taps and types over Bluetooth; a webcam aimed at the phone gives the screen.
 # frame must equal out_width x out_height.
 driver_sources:
   - ble:
@@ -18,7 +18,7 @@ elements_sources:
 
 text_detection:
   - apple_vision:
-      enabled: true    # rapidocr on Linux and Windows
+      enabled: true    # windows_ocr on Windows, rapidocr on Linux
 
 image_detection:
   - templatematch:

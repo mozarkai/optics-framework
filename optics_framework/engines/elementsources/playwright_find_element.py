@@ -7,7 +7,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
 from optics_framework.common.page_masking import mask_passwords, masked_page
-from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
+from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames, shown_text
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
@@ -21,10 +21,7 @@ _RECT_SCRIPT = """els => {
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
     polls_for_element = True
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.page = None
+    page: Optional[Any] = None
 
     def _require_page(self):
         if self.driver is None or not hasattr(self.driver, "page"):
@@ -35,27 +32,8 @@ class PlaywrightFindElement(ElementSourceInterface):
         self.page = self.driver.page
         return self.page
 
-    # --------------------------------------------------
-    # Screenshot / page source
-    # --------------------------------------------------
-
-    def capture(self) -> None:
-        """
-        Playwright element source does not capture screenshots.
-        """
-        internal_logger.exception(
-            "PlaywrightFindElement does not support capture()"
-        )
-        raise NotImplementedError(
-            "PlaywrightFindElement does not support capture()"
-        )
-
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Returns current DOM HTML and timestamp.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
         tree, html = masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
         timestamp = utils.get_timestamp()
@@ -64,29 +42,8 @@ class PlaywrightFindElement(ElementSourceInterface):
             mask_passwords(document)
         return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        """
-        Not supported (use Playwright native locators instead)
-
-        Args:
-            filter_config: Optional list of filter types (not used for this implementation).
-        """
-        internal_logger.exception(
-            "PlaywrightFindElement does not support get_interactive_elements()"
-        )
-        raise NotImplementedError(
-            "PlaywrightFindElement does not support get_interactive_elements()"
-        )
-
-    # --------------------------------------------------
-    # Element location
-    # --------------------------------------------------
-
-    def _strict_element_match(self) -> bool:
-        try:
-            return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
+    def get_shown_text(self) -> Optional[str]:
+        return shown_text(self.driver, self._require_page())
 
     def _element_timeout_s(self) -> float:
         timeout = getattr(self.driver, "element_timeout_s", None)
@@ -102,7 +59,7 @@ class PlaywrightFindElement(ElementSourceInterface):
                 self.driver,
                 element,
                 index=int(index or 0),
-                exact=self._strict_element_match(),
+                exact=utils.strict_element_match(self.driver),
                 timeout_s=self._element_timeout_s(),
                 warn_if_ambiguous=True,
             )
@@ -112,17 +69,16 @@ class PlaywrightFindElement(ElementSourceInterface):
 
     def count(self, element: str) -> Optional[int]:
         self._require_page()
-        return playwright_locator.count(self.driver, element, exact=self._strict_element_match())
+        return playwright_locator.count(self.driver, element, exact=utils.strict_element_match(self.driver))
 
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return a bounding box for each element (see get_bbox_for_element)."""
         result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
         self._require_page()
         for element in elements:
             try:
-                handle = playwright_locator.find(self.driver, element, exact=self._strict_element_match())
+                handle = playwright_locator.find(self.driver, element, exact=utils.strict_element_match(self.driver))
             except Exception:
                 result.append(None)
                 continue
@@ -132,7 +88,6 @@ class PlaywrightFindElement(ElementSourceInterface):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return the bounding box of an already-located Playwright locator, or None."""
         if element is None:
             return None
         try:
@@ -146,10 +101,6 @@ class PlaywrightFindElement(ElementSourceInterface):
             return None
         x1, y1 = int(x), int(y)
         return ((x1, y1), (int(x1 + width), int(y1 + height)))
-
-    # --------------------------------------------------
-    # Assertions
-    # --------------------------------------------------
 
     def assert_elements(
         self,
@@ -170,7 +121,7 @@ class PlaywrightFindElement(ElementSourceInterface):
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         self._require_page()
         check = playwright_locator.is_visible if visible else playwright_locator.is_present
-        exact = self._strict_element_match()
+        exact = utils.strict_element_match(self.driver)
         return [check(self.driver, element, exact=exact) for element in elements]
 
     def _poll_until(self, elements, timeout, rule, check):
@@ -179,7 +130,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         if isinstance(elements, str):
             elements = [elements]
         self._require_page()
-        exact = self._strict_element_match()
+        exact = utils.strict_element_match(self.driver)
         deadline = time.monotonic() + float(timeout)
         while True:
             try:

@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from optics_framework.common import expose_api
 from optics_framework.helper import mcp_server
 from tests.integration.desktop.support import (
     driver_config,
@@ -20,6 +21,12 @@ from tests.integration.desktop.support import (
 pytestmark = pytest.mark.black_box
 
 fastmcp = pytest.importorskip("fastmcp")
+
+
+@pytest.fixture(autouse=True)
+def _local_stdio_mcp(monkeypatch):
+    """In-memory fastmcp.Client mirrors local stdio MCP (``run_mcp_server('stdio')`` sets this)."""
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
 
 
 class Agent:

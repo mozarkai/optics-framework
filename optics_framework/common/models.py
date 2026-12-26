@@ -1,12 +1,13 @@
 from uuid import uuid4
 from enum import Enum
 from collections.abc import Iterator, MutableMapping
-from typing import Optional, Dict, List, Callable, Any, Literal
+from typing import Annotated, Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
-from optics_framework.common.logging_config import internal_logger, register_marked_secret, secret_of
-from optics_framework.common.error import OpticsError, Code, plain, undefined_element
+from optics_framework.common.logging_config import register_marked_secret, secret_of
+from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.api_schema import checked_schema
 
 # State Enum
 class State(str, Enum):
@@ -45,8 +46,6 @@ class Node(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     state: State = State.NOT_RUN
-    attempt_count: int = 0
-    max_attempts: int = 3
     last_failure_reason: Optional[str] = None
 
 # Linked List Nodes
@@ -74,31 +73,11 @@ class ModuleNode(Node):
                 current = current.next
             current.next = keyword
 
-    def remove_keyword(self, keyword_name: str):
-        current = self.keywords_head
-        previous = None
-        while current:
-            if current.name == keyword_name:
-                if previous:
-                    previous.next = current.next
-                else:
-                    self.keywords_head = current.next
-                return
-            previous = current
-            current = current.next
-
-    def get_keyword(self, keyword_name: str) -> Optional['KeywordNode']:
-        current = self.keywords_head
-        while current:
-            if current.name == keyword_name:
-                return current
-            current = current.next
-        return None
-
 
 class TestCaseNode(Node):
     modules_head: Optional[ModuleNode] = None
     kind: CaseKind = CaseKind.TEST
+    starts_case_scope: bool = True
     repeat_index: int | None = None
     logical_case: str | None = None
     next: Optional['TestCaseNode'] = None
@@ -117,27 +96,6 @@ class TestCaseNode(Node):
                 current = current.next
             current.next = module
 
-    def remove_module(self, module_name: str):
-        current = self.modules_head
-        previous = None
-        while current:
-            if current.name == module_name:
-                if previous:
-                    previous.next = current.next
-                else:
-                    self.modules_head = current.next
-                return
-            previous = current
-            current = current.next
-
-    def get_module(self, module_name: str) -> Optional['ModuleNode']:
-        current = self.modules_head
-        while current:
-            if current.name == module_name:
-                return current
-            current = current.next
-        return None
-
 
 # Data Models
 class ModuleData(BaseModel):
@@ -146,10 +104,6 @@ class ModuleData(BaseModel):
 
     def add_module_definition(self, name: str, definition: List[tuple[str, List[str]]]):
         self.modules[name] = definition
-
-    def remove_module_definition(self, name: str):
-        if name in self.modules:
-            del self.modules[name]
 
     def get_module_definition(self, name: str) -> Optional[List[tuple[str, List[str]]]]:
         return self.modules.get(name)
@@ -210,12 +164,7 @@ class ElementData(BaseModel):
             written.add(name)
 
     def add_element(self, name: str, value: str):
-        """Append a value for an element key.
-
-        Args:
-            name: element key/name
-            value: locator or representation string (xpath, image path, text, etc.)
-        """
+        """Append a value for an element key."""
         register_marked_secret(value)
         self.elements[name] = [*self.elements.get(name, ()), value]
         written = test_context.step_stores.get()
@@ -250,56 +199,10 @@ class ElementData(BaseModel):
         vals = self.elements.get(name)
         return vals[0] if vals else None
 
-    def resolve_with_fallback(
-        self,
-        name: str,
-        resolver: Callable[[str], Any],
-        on_error: Optional[Callable[[Exception, str], None]] = None,
-        max_attempts: Optional[int] = None,
-    ) -> Any:
-        """Try resolving each stored value for `name` using `resolver` until one succeeds.
-
-        Args:
-            name: element key
-            resolver: function that takes a single value string and returns a result or raises on failure
-            on_error: optional callback called as on_error(exception, tried_value) for each failure
-            max_attempts: optional cap on attempts (overrides len(values))
-
-        Returns:
-            The first successful result returned by resolver.
-
-        Raises:
-            OpticsError(Code.X0201) if no values succeed or OpticsError(Code.E0201) if key missing.
-        """
-        values = self.get_element(name)
-        if not values:
-            raise undefined_element(name)
-
-        attempts = 0
-        cap = max_attempts if (max_attempts is not None) else len(values)
-        last_exc: Optional[Exception] = None
-        for v in values:
-            if attempts >= cap:
-                break
-            attempts += 1
-            try:
-                return resolver(v)
-            except Exception as e:
-                last_exc = e
-                if on_error:
-                    try:
-                        on_error(e, v)
-                    except Exception:
-                        internal_logger.debug("on_error callback raised an exception", exc_info=True)
-                # continue to next value
-
-        # exhausted
-        last = f": {plain(last_exc)}" if last_exc is not None else ""
-        raise OpticsError(Code.X0201, f"None of the {attempts} values of {name} worked{last}", cause=last_exc)
-
 
 class RequestDefinition(BaseModel):
     method: str
+    # Text, as a header is: an API file's are read as written (data_reader.load_api_yaml), so 1.10 stays 1.10.
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
@@ -307,7 +210,9 @@ class RequestDefinition(BaseModel):
 
 class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
-    json_schema: Optional[Dict[str, Any]] = None
+    # Strict, so `"800"` and `true` are refused instead of read as numbers.
+    max_ms: Optional[int] = Field(default=None, gt=0, strict=True)
+    json_schema: Optional[Annotated[Dict[str, Any], AfterValidator(checked_schema)]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None
 
@@ -334,27 +239,10 @@ class ApiCollection(BaseModel):
     def add_api(self, api: ApiDefinition):
         self.apis[api.name] = api
 
-    def remove_api(self, api_name: str):
-        if api_name in self.apis:
-            del self.apis[api_name]
-
-    def get_api(self, api_name: str) -> Optional[ApiDefinition]:
-        return self.apis.get(api_name)
-
 
 class ApiData(BaseModel):
     global_defaults: Dict[str, Any] = Field(default_factory=dict)
     collections: Dict[str, ApiCollection] = Field(default_factory=dict)
-
-    def add_collection(self, collection: ApiCollection):
-        self.collections[collection.name] = collection
-
-    def remove_collection(self, collection_name: str):
-        if collection_name in self.collections:
-            del self.collections[collection_name]
-
-    def get_collection(self, collection_name: str) -> Optional[ApiCollection]:
-        return self.collections.get(collection_name)
 
 
 class TemplateData(BaseModel):
@@ -364,10 +252,6 @@ class TemplateData(BaseModel):
     def add_template(self, name: str, path: str):
         self.templates[name] = path
 
-    def remove_template(self, name: str):
-        if name in self.templates:
-            del self.templates[name]
-
     def get_template_path(self, name: str) -> Optional[str]:
         return self.templates.get(name)
 
@@ -375,15 +259,22 @@ class TemplateData(BaseModel):
 class ErrorDefinitions(BaseModel):
     """Stores user-defined error strings for end-of-run screen detection.
 
-    ``match_string`` is matched against on-screen text as a case-insensitive
-    substring (not a regex). See ``error_detection.detect_errors_in_text``.
+    ``match_string`` is matched against each on-screen text by its whole words,
+    in any case (not a regex). See ``error_detection.detect_errors_in_text``.
+    A code can have several match strings, one per definition.
     """
-    errors: Dict[str, Dict[str, str]] = Field(default_factory=dict)
+    errors: Dict[str, List[Dict[str, str]]] = Field(default_factory=dict)
 
     def add_error(self, code: str, match_string: str, description: str = "", severity: str = ""):
-        self.errors[code] = {"match_string": match_string, "description": description, "severity": severity}
+        """Define ``code`` by this match string alone, replacing its earlier definitions."""
+        self.errors[code] = [{"match_string": match_string, "description": description, "severity": severity}]
 
-    def get_all(self) -> Dict[str, Dict[str, str]]:
+    def add_match(self, code: str, match_string: str, description: str = "", severity: str = ""):
+        """Add a definition for ``code`` beside its earlier ones."""
+        self.errors.setdefault(code, []).append(
+            {"match_string": match_string, "description": description, "severity": severity})
+
+    def get_all(self) -> Dict[str, List[Dict[str, str]]]:
         return self.errors
 
 
@@ -501,3 +392,12 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+def parse_api_data(content: Any, source: str, hint: Optional[str] = None) -> ApiData:
+    """API definitions from ``content``; an invalid one raises E0501 naming ``source`` and the field."""
+    try:
+        return ApiData.model_validate(content)
+    except ValidationError as e:
+        # Not chained: pydantic's error repeats every field's value, headers included.
+        raise OpticsError(Code.E0501, message=f"{source}: {invalid_fields(e, content)}", hint=hint) from None

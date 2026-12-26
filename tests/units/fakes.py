@@ -1,6 +1,7 @@
 """Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone and a model."""
 import json
 import os
+import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -9,13 +10,15 @@ import cv2
 import numpy as np
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.decision_model import Decider, DecisionModel
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
+from optics_framework.common.optics_builder import session_decider
 from optics_framework.common.error import ElementNotFound
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
@@ -36,21 +39,18 @@ class FakeSession:
         self.test_cases = build_linked_list(test_cases, self.modules)
         self.elements = elements if elements is not None else ElementData()
         self.apis = ApiData()
-        self.config = Config(save_captures=False, halt_duration=0)
+        self.config = Config(save_captures=False)
         self.driver = None
 
 
 class RecordingEvents:
-    """An event manager that keeps what is published and never sends a command."""
+    """An event manager that keeps what is published."""
 
     def __init__(self):
         self.events = []
 
     async def publish_event(self, event):
         self.events.append(event)
-
-    async def get_command(self):
-        return None
 
     def records(self):
         """Each event without its ids and times, which a test cannot know."""
@@ -94,11 +94,13 @@ class Node:
 
 @dataclass
 class Layer:
-    """A popup over the app. A tap on one of its closing nodes removes it and brings up ``then``."""
+    """A popup over the app. A tap on one of its closing nodes removes it and brings up ``then``. A ``dialog`` is declared
+    as one in the page source."""
 
     nodes: list[Node]
     hides: bool = True
     then: "Layer | None" = None
+    dialog: bool = False
 
 
 class SessionGone(Exception):
@@ -112,11 +114,12 @@ class Phone:
     On a web page that ``scrolls``, a ``web`` node's ``at`` is on the page, and finding it brings it to the middle of the
     100-high screen, as a phone's browser does, unless the view is held."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False, platform="android"):
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
-        self.holds, self.drags = [], []
+        self.holds, self.drags, self.scripts = [], [], []
+        self.alert, self.answered, self.platform = None, [], platform
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -169,10 +172,23 @@ class Phone:
     def page_source(self):
         self.source_reads += 1
         nodes = [node for node in [*self.app, *(n for layer in self.layers for n in layer.nodes)] if not node.ocr]
-        return "<hierarchy>" + "".join(
-            f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
-            f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes
-        ) + "</hierarchy>"
+        if self.platform == "ios":
+            return '<AppiumAUT><XCUIElementTypeApplication name="App">' + "".join(
+                f'<XCUIElementTypeStaticText label={_attr(n.text)} name={_attr(n.resource_id or n.text)} '
+                f'x="{n.at[0] - 5}" y="{n.at[1] - 5}" width="10" height="10"/>' for n in nodes
+            ) + "</XCUIElementTypeApplication></AppiumAUT>"
+        parts = [_android_nodes(self.app)]
+        for layer in self.layers:
+            nodes = _android_nodes(layer.nodes)
+            parts.append(f'<n resource-id="in.app:id/parentPanel" package="in.app">{nodes}</n>' if layer.dialog else nodes)
+        return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+
+
+def _android_nodes(nodes):
+    return "".join(
+        f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
+        f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes if not n.ocr
+    )
 
 
 def _attr(value):
@@ -235,6 +251,10 @@ class PhoneDriver(DriverInterface):
             raise RuntimeError("stale element")
         return element.value or element.text
 
+    def execute_script(self, script, *args, event_name=None):
+        self._name(event_name)
+        self.phone.scripts.append((script, list(args)))
+
     def get_clipboard_text(self):
         return self.phone.clipboard
 
@@ -248,11 +268,31 @@ class PhoneDriver(DriverInterface):
     def get_window_size(self):
         return {"width": 100, "height": 100}
 
+    def device_platform(self):
+        return self.phone.platform
+
+    def supports(self, capability):
+        if capability in ("read_alert", "answer_alert"):
+            return self.phone.platform == "ios"
+        return super().supports(capability)
+
     def popup_screen(self, source):
         return AppiumScreen(source)
 
     def read_alert(self):
-        return None
+        if self.phone.platform != "ios":
+            self._unsupported("read_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        return self.phone.alert
+
+    def answer_alert(self, button):
+        if self.phone.platform != "ios":
+            self._unsupported("answer_alert")
+        if self.phone.gone:
+            raise SessionGone("the session was ended by the server")
+        self.phone.answered.append(button)
+        self.phone.alert = None
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
@@ -351,23 +391,44 @@ class PhoneImages(ImageInterface):
 
 class ScriptedModel(LLMInterface):
     """A self-heal model that sends ``replies`` in turn (raising one that is an exception), then gives up, and keeps
-    each prompt it was sent."""
+    each prompt it was sent and the reply schema it was given."""
 
     def __init__(self, *replies):
-        self.replies, self.prompts = list(replies), []
+        self.replies, self.prompts, self.schemas = list(replies), [], []
 
     def generate(self, prompt, images=None, system=None, response_schema=None, *, temperature=None):
         self.prompts.append(prompt)
+        self.schemas.append(response_schema)
         reply = self.replies.pop(0) if self.replies else {"reason": "Nothing on the screen fits.", "action": "give_up"}
         return json.dumps(given(reply))
+
+
+class ScriptedDecisionModel(DecisionModel):
+    """Returns ``replies`` in turn (raising one that is an exception, sleeping on ``delay_s``) and keeps each
+    (situation, options) it was shown. ``release()`` ends every sleep, so a test needs no fixed delay."""
+
+    name = "fake"
+
+    def __init__(self, *replies, delay_s=0.0):
+        self.replies, self.delay_s, self.shown = list(replies), delay_s, []
+        self._released = threading.Event()
+
+    def decide(self, situation, options):
+        self.shown.append((situation, tuple(options)))
+        self._released.wait(self.delay_s)
+        return given(self.replies.pop(0))
+
+    def release(self):
+        self._released.set()
 
 
 class PhoneBuilder:
     """The builder a session gives the API classes, over ``phone``'s driver and element source, and a ``second``
     phone's after them, as a session with two drivers enabled. An ``llm`` that is an exception is what building the LLM
-    raises."""
+    raises. ``decisions`` is the session's Decider, or the decision model of each feature; without it the Decider
+    comes from the config, as a session's does."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, second=None):
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, second=None, decisions=None):
         drivers = [PhoneDriver(each) for each in (phone, *([second] if second else []))]
         self.session_config, self.event_sdk, self.session = config, None, None
         self._driver = InstanceFallback(drivers)
@@ -375,6 +436,7 @@ class PhoneBuilder:
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None
         self._images = InstanceFallback([PhoneImages(phone)]) if images else None
+        self._decider = decisions if decisions is None or isinstance(decisions, Decider) else Decider(decisions)
 
     def get_driver(self):
         return self._driver
@@ -391,6 +453,11 @@ class PhoneBuilder:
     def get_llm(self):
         return given(self._llm)
 
+    def get_decider(self):
+        if self._decider is None:
+            self._decider = session_decider(self.session_config)
+        return self._decider
+
     def build(self, cls):
         return cls(self)
 
@@ -404,15 +471,16 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None, popups=None,
+                   decisions=None, heals=None):
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second)
+    optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second, decisions)
     session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     optics.session = session
-    return build_keywords(session)
+    return build_keywords(session, popups=popups, heals=heals)
 
 
 def optics_over(**keyword_objects):

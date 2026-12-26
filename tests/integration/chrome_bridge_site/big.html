@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Big Page</title></head>
+<body><h1>Big Page</h1><div id="rows"></div>
+<script>
+const rows = [];
+for (let i = 0; i < 4000; i++) rows.push(`<div class="row"><span>Row ${i} lorem ipsum dolor sit amet</span><button>Act ${i}</button><input placeholder="field ${i}"></div>`);
+document.getElementById("rows").innerHTML = rows.join("");
+</script></body></html>

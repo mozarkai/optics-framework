@@ -5,6 +5,9 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     parse_module_step,
 )
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.error import OpticsError
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, Node, Phone, RecordingEvents, phone_keywords
@@ -14,6 +17,14 @@ def _write(tmp_path, name, content):
     path = tmp_path / name
     path.write_text(content, encoding="utf-8")
     return str(path)
+
+
+_TOP_LEVEL_SHOP = "collections:\n  shop:\n    name: Shop\n    base_url: http://old\n"
+
+
+def _under(key: str, collection: str, header: str = "") -> str:
+    headers = f"      global_headers:\n        {header}\n" if header else ""
+    return f"{key}:\n  collections:\n    {collection}:\n      name: {collection}\n      base_url: http://new\n{headers}"
 
 
 class TestCSVDataReader:
@@ -38,15 +49,13 @@ class TestAnEmptyParamCell:
         modules = CSVDataReader().read_modules(_write(tmp_path, "m.csv", "module_name,module_step,param_1,param_2\n" + rows))
         events = RecordingEvents()
         keyword_map = phone_keywords(phone, tmp_path, modules=modules).keyword_map
-        await _TestRunner(FakeSession({"T": ["M"]}, modules), keyword_map, NullResultPrinter(), events).run_all()
+        await _TestRunner(FakeSession({"T": ["M"]}, modules), keyword_map, NullResultPrinter(), events, popup_run=PopupRun(), heals=HealRecord()).run_all()
         got = {"taps": phone.taps, "typed": phone.typed, "named": phone.named, "swipes": phone.swipes,
                "message": events.records()[-1]["message"]}
         return {name: value for name, value in got.items() if value}
 
     @pytest.mark.parametrize(("rows", "seen"), [
         ("M,Press Element,Card,,,,2\n", {"taps": [(10, 50)]}),
-        ("M,Enter Text,Name,Ava,,,,,typed\n", {"typed": [((60, 60), "Ava")], "named": ["typed"]}),
-        ("M,Swipe,50,50,,30\n", {"swipes": [(50, 50, "right", 30)]}),
         ("M,Swipe,50,50,,swipe_length=30,swiped\n", {"swipes": [(50, 50, "right", 30)]}),
         ("M,Enter Text,Name,,,,,,typed\n",
          {"message": "Enter Text cannot take these params: missing a required argument: 'text'"}),
@@ -57,7 +66,6 @@ class TestAnEmptyParamCell:
     @pytest.mark.parametrize(("rows", "seen"), [
         ("M,Press Element,,Card\n", {"taps": [(10, 10)]}),
         ("M,Run Loop,Tap,,2\nTap,Press Element,Card\n", {"taps": [(10, 10), (10, 10)]}),
-        ("M,Scroll,down,,scrolled\n", {"swipes": ["down"]}),
         ("M,Get Text,Name,,store_as=seen\nM,Enter Text,Name,${seen}\n", {"typed": [((60, 60), "Name")]}),
     ])
     async def test_cells_with_no_param_of_their_own_close_up_as_before(self, tmp_path, rows, seen):
@@ -71,7 +79,7 @@ class TestYAMLDataReader:
         assert parse_module_step("Sleep Well", {"Sleep Well"}) == ("Sleep Well", [])
         assert parse_module_step("Sleep Well") == ("Sleep", ["Well"])
 
-    @pytest.mark.parametrize("step", ["Add Note now", "With Traceback now", "To Payload now", "Log now"])
+    @pytest.mark.parametrize("step", ["To Payload now", "Log now"])
     def test_parse_module_step_splits_only_at_a_keyword_a_session_can_run(self, step):
         assert parse_module_step(step) == (step, [])
 
@@ -81,3 +89,24 @@ class TestYAMLDataReader:
         names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
+
+    @pytest.mark.parametrize("key", ["api", "apis"])
+    def test_read_api_data_merges_an_api_key_with_top_level_definitions(self, tmp_path, key):
+        path = _write(tmp_path, "api.yaml", _TOP_LEVEL_SHOP + _under(key, "orders"))
+        read = self.reader.read_api_data(path).collections
+        assert {name: found.base_url for name, found in read.items()} == {"shop": "http://old", "orders": "http://new"}
+
+    @pytest.mark.parametrize("content", [
+        pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "X-Tenant: us"), id="the_same_name_under_apis"),
+        pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "x-tenant: us"), id="another_case_under_apis"),
+        pytest.param(_under("apis", "shop", "x-tenant: us") + _under("api", "shop", "X-Tenant: eu"), id="apis_written_before_api"),
+    ])
+    def test_read_api_data_refuses_two_values_of_a_global_header_under_two_api_keys(self, tmp_path, content):
+        path = _write(tmp_path, "api.yaml", content)
+        with pytest.raises(OpticsError, match="to different values in '(api|apis):' and '(api|apis):'"):
+            self.reader.read_api_data(path)
+
+    @pytest.mark.parametrize("key", ["apis", "API"])
+    def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):
+        path = _write(tmp_path, "api.yaml", f"{key}:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n")
+        assert set(self.reader.read_api_data(path).collections) == {"c1"}

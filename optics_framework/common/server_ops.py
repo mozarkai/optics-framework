@@ -7,13 +7,16 @@ from types import FrameType
 from typing import Callable, Literal, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from optics_framework.common.logging_config import internal_logger
 
 ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
 ENV_DRAIN_TIMEOUT_S = "OPTICS_DRAIN_TIMEOUT_S"
+ENV_KEEP_ALIVE_S = "OPTICS_KEEP_ALIVE_S"
+UVICORN_KEEP_ALIVE_S = 5
 RETRY_AFTER_S = 5
 
 Readiness = Literal["ready", "full", "draining"]
@@ -41,6 +44,11 @@ def max_sessions() -> int:
 def drain_timeout_s() -> float:
     """Seconds a SIGTERM waits for open sessions to end, from ``OPTICS_DRAIN_TIMEOUT_S``; 0 (the default) stops at once."""
     return _env_number(ENV_DRAIN_TIMEOUT_S, float)
+
+
+def keep_alive_s() -> float:
+    """Seconds an idle kept-alive connection stays open, from ``OPTICS_KEEP_ALIVE_S``; 0 or unset is uvicorn's 5."""
+    return _env_number(ENV_KEEP_ALIVE_S, float) or UVICORN_KEEP_ALIVE_S
 
 
 class ServerState:
@@ -92,22 +100,43 @@ def add_probes(app: FastAPI, state: ServerState) -> None:
 
     @app.get(
         "/readyz",
-        response_model=ReadinessResponse,
         responses={503: {"model": ReadinessResponse, "description": "Full or draining: send new sessions elsewhere"}},
         tags=["probes"],
     )
     async def readyz(response: Response) -> ReadinessResponse:
         readiness = state.readiness()
-        if readiness != "ready":
-            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        response.status_code = _readiness_status(readiness)
         return ReadinessResponse(status=readiness)
+
+
+def probe_endpoints(state: ServerState) -> dict[str, Callable[[Request], Response]]:
+    """The probes of ``add_probes`` by path, as plain Starlette endpoints for an app that is not FastAPI (HTTP MCP)."""
+
+    def livez(_request: Request) -> Response:
+        return JSONResponse(Liveness().model_dump())
+
+    def readyz(_request: Request) -> Response:
+        readiness = state.readiness()
+        return JSONResponse(ReadinessResponse(status=readiness).model_dump(), status_code=_readiness_status(readiness))
+
+    return {"/livez": livez, "/readyz": readyz}
+
+
+def _readiness_status(readiness: Readiness) -> int:
+    return status.HTTP_200_OK if readiness == "ready" else status.HTTP_503_SERVICE_UNAVAILABLE
+
+
+# How long a drained server lets running requests finish, such as the stop of its last session or a probe.
+DRAINED_GRACE_S = 5.0
 
 
 class DrainingServer(uvicorn.Server):
     """A uvicorn server whose first SIGTERM drains: it keeps serving open sessions until they end or the timeout.
 
-    A second SIGTERM, or Ctrl-C, stops at once, as plain uvicorn does. However a drain ends, the requests still
-    running are cancelled, since an event stream never ends by itself, and the sessions are ended as at any shutdown.
+    A second signal during a drain, or its timeout, stops at once and cancels the requests still running; a Ctrl-C
+    with no drain stops as plain uvicorn does. A drain that ends with every session ended lets running requests
+    finish for up to ``DRAINED_GRACE_S``, since the event stream of an ended session ends by itself. The sessions are
+    ended as at any shutdown.
     """
 
     def __init__(self, config: uvicorn.Config, state: ServerState, timeout_s: float) -> None:
@@ -137,7 +166,7 @@ class DrainingServer(uvicorn.Server):
             if not active:
                 if self._drain_logged:
                     internal_logger.info("Drained: every session has ended; stopping.")
-                self._stop_now()
+                self.config.timeout_graceful_shutdown = DRAINED_GRACE_S
                 self.should_exit = True
             elif time.monotonic() >= self._deadline:
                 internal_logger.warning("Drain timed out with %d open session(s); ending them.", active)

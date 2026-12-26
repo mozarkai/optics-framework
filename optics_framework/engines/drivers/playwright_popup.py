@@ -1,113 +1,20 @@
+from collections import Counter
 from copy import deepcopy
 from functools import cached_property
+from pathlib import Path
 
 from lxml import etree, html  # type: ignore[import-untyped]
 
-from optics_framework.common.models import PopupDetect
-from optics_framework.common.popup_screen import BlankScreen
+from optics_framework.common.models import PopupAction, PopupDetect
+from optics_framework.common.popup_screen import BlankScreen, WayOut, taps, way
+from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
 
 
 _VISIBLE = "data-optics-popup-visible"
-
-# Keep the DOM structure for XPath, but mark what actually rendered before the snapshot left the browser.
-# Using a separate document keeps the snapshot inert, including any custom elements on the page.
-READ_POPUP_DOM = """marker => {
-    const body = document.body;
-    if (!body) return null;
-    const root = document.documentElement;
-    const snapshot = document.implementation.createHTMLDocument().importNode(root, true);
-    const snapshotBody = snapshot.querySelector('body');
-    snapshot.querySelector('head')?.replaceChildren();
-    const elements = [body, ...body.querySelectorAll('*')];
-    const copies = [snapshotBody, ...snapshotBody.querySelectorAll('*')];
-    const observed = new Map(elements.map((element, index) => [element, copies[index]]));
-    const styles = new Map([root, ...elements].map(element => [element, getComputedStyle(element)]));
-    const topLayerSelector = CSS.supports('selector(:popover-open)') ? ':modal, :popover-open' : ':modal';
-    const clipParent = element => {
-        // The top layer escapes ancestor overflow, and fixed content uses its containing block.
-        if (element.matches(topLayerSelector)) return null;
-        return styles.get(element).position === 'fixed' ? element.offsetParent : element.parentElement;
-    };
-    const shows = (rect, parent) => {
-        let {left, right, top, bottom} = rect;
-        for (; parent && left < right && top < bottom; parent = clipParent(parent)) {
-            const {display, overflowX, overflowY} = styles.get(parent);
-            if (display !== 'contents' && display !== 'inline' && (overflowX !== 'visible' || overflowY !== 'visible')) {
-                const clip = parent.getBoundingClientRect();
-                if (overflowX !== 'visible') {
-                    left = Math.max(left, clip.left);
-                    right = Math.min(right, clip.right);
-                }
-                if (overflowY !== 'visible') {
-                    top = Math.max(top, clip.top);
-                    bottom = Math.min(bottom, clip.bottom);
-                }
-            }
-        }
-        return left < right && top < bottom;
-    };
-    const transparent = new Set();
-    if (styles.get(root).opacity === '0') transparent.add(root);
-    const rendered = new Set();
-    for (const element of elements) {
-        const style = styles.get(element);
-        if (style.opacity === '0' || (!element.matches(topLayerSelector) && transparent.has(element.parentElement))) transparent.add(element);
-        const visible = !transparent.has(element) && style.visibility === 'visible' && shows(element.getBoundingClientRect(), clipParent(element));
-        observed.get(element).setAttribute(marker, visible ? '1' : '0');
-        if (visible) rendered.add(element);
-    }
-
-    // Range measures text even when its parent has no box, and lets both rule types use the same rendered text.
-    const range = document.createRange();
-    const nodes = NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT;
-    const sourceTree = document.createTreeWalker(body, nodes);
-    const copiedTree = snapshot.ownerDocument.createTreeWalker(snapshotBody, nodes);
-    const textBlock = element => {
-        for (; element; element = element.parentElement) {
-            const {display} = styles.get(element);
-            if (display !== 'contents' && !display.startsWith('inline')) return element;
-        }
-        return null;
-    };
-    const text = [];
-    let previousBlock;
-    for (let node; (node = sourceTree.nextNode());) {
-        const copy = copiedTree.nextNode();
-        if (node.nodeType === Node.ELEMENT_NODE) {
-            if (node.tagName === 'BR' && !transparent.has(node) && styles.get(node).visibility === 'visible' && node.getClientRects().length) text.push(' ');
-            continue;
-        }
-        const parent = node.parentElement;
-        range.selectNodeContents(node);
-        const visible = !transparent.has(parent) && styles.get(parent).visibility === 'visible'
-            && Array.from(range.getClientRects()).some(rect => shows(rect, parent));
-        if (!visible) {
-            copy.data = '';
-            continue;
-        }
-        const block = textBlock(parent);
-        if (previousBlock && block !== previousBlock) text.push(' ');
-        text.push(node.data);
-        rendered.add(parent);
-        previousBlock = block;
-    }
-    for (const template of snapshot.querySelectorAll('template')) template.content.replaceChildren();
-    let dialog = null;
-    for (const element of elements.reverse()) {
-        if (!rendered.has(element)) continue;
-        rendered.add(element.parentElement);
-        if (!transparent.has(element) && element.matches('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
-            observed.get(element).setAttribute(marker, '1');
-            dialog ??= element;
-        }
-    }
-    const textOf = element => observed.get(element)?.textContent.trim() || '';
-    const labels = (dialog?.getAttribute('aria-labelledby') || '').trim().split(/\\s+/);
-    const title = dialog?.getAttribute('aria-label')?.trim()
-        || labels.map(id => textOf(document.getElementById(id))).filter(Boolean).join(' ')
-        || (dialog && Array.from(dialog.querySelectorAll('h1, h2, h3, h4, h5, h6')).map(textOf).find(Boolean));
-    return [snapshot.outerHTML, text.join(''), dialog ? textOf(dialog) : null, title || ''];
-}"""
+_DIALOG = "self::dialog[@open] or @role='dialog' or @role='alertdialog' or @aria-modal='true'"
+_CONTROL = "self::button or self::a or @role='button' or self::input[@type='button' or @type='submit']"
+_POPUP_DOM_JS = (Path(__file__).resolve().with_name("chrome_extension") / "popup-dom.js").read_text(encoding="utf-8")
+READ_POPUP_DOM = f"marker => {{\n{_POPUP_DOM_JS}\n{VISIBILITY_RULE_JS}\nreturn opticsReadPopupDom(marker);\n}}"
 
 
 def _visible(node) -> bool:
@@ -180,3 +87,51 @@ class PlaywrightPopupScreen(BlankScreen):
 
     def popup_title(self) -> str:
         return " ".join(self.title.split())[:200] or self.popup_text()
+
+    def texts(self) -> list[str]:
+        return [text for _, text in self._text_nodes(self.root)] if self.readable else []
+
+    @cached_property
+    def _places(self) -> dict:
+        """The XPath of each element by its place among those of its tag. A browser keeps what <noscript> holds as text, so
+        that is left out, and finds an <svg> only by its local name."""
+        counts, places = Counter(), {}
+        for node in self.root.xpath("//*[not(ancestor::noscript)]"):
+            counts[node.tag] += 1
+            places[node] = f"(//*[local-name()='{node.tag}'][not(ancestor::noscript)])[{counts[node.tag]}]"
+        return places
+
+    def ways_out(self) -> list[WayOut]:
+        """The controls first, one named only by its ``aria-label``, such as a close icon, by that; then the other elements with a short text."""
+        if not self.readable:
+            return []
+        dialogs = self.root.xpath(f"//*[@{_VISIBLE} = '1'][{_DIALOG}]") if self.dialog is not None else []
+        scope = dialogs[-1] if dialogs else self.root
+        controls, icons = [], {}
+        for control in scope.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"):
+            shown = " ".join((control.get("value") or "").split()) if control.tag == "input" else self._shown_in(control)
+            if shown:
+                controls.append((shown, self._places[control]))
+            elif name := control.get("aria-label"):
+                icons.setdefault(f"{name} (icon)", self._places[control])
+        labels = {shown for shown, _ in controls}
+        # A text beside others in its element is offered as the whole of it, which is what a tap on the element hits; not
+        # with a control inside, which could get that tap.
+        holders = dict.fromkeys(node.getparent() if node.is_text else node.getparent().getparent() for node, _ in self._text_nodes(scope))
+        plain = (holder for holder in holders if holder in self._places and not holder.xpath(f".//*[@{_VISIBLE} = '1'][{_CONTROL}]"))
+        texts = [(text, self._places[holder]) for holder in plain if (text := self._shown_in(holder)) not in labels]
+        return [
+            *taps(controls),
+            *(WayOut(f"tap {label}", PopupAction(type="tap", target=place)) for label, place in icons.items() if label not in labels),
+            *taps(texts), way("key", "Escape"),
+        ]
+
+    @staticmethod
+    def _shown_in(element) -> str:
+        return " ".join("".join(element.itertext()).split())
+
+    @staticmethod
+    def _text_nodes(scope) -> list[tuple]:
+        # The browser snapshot emptied each text node that is not rendered.
+        nodes = scope.xpath(".//body//text() | self::*[not(self::html)]//text()")
+        return [(node, text) for node in nodes if (text := " ".join(node.split()))]

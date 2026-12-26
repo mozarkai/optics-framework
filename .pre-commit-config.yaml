@@ -18,6 +18,12 @@ repos:
         entry: python scripts/check_tests.py
         language: python
         files: ^tests/
+      - id: check-claude-md
+        name: agent map
+        entry: python scripts/check_claude_md.py
+        language: python
+        files: ^CLAUDE\.md$
+        pass_filenames: false
       - id: check-layers
         name: layer order
         entry: python scripts/check_layers.py
