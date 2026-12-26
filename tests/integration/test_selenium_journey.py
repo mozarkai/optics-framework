@@ -137,6 +137,21 @@ def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize(("step", "passes"), [
+    pytest.param("Press Element,Save", True, id="a-word-of-save-changes"),
+    pytest.param("Assert Presence,4041 placed,1", True, id="words-side-by-side"),
+    pytest.param("Press Element,Pin", False, id="pin-in-unpin"),
+    pytest.param("Press Element,PIN", False, id="pin-in-unpin-shown-in-capitals"),
+    pytest.param("Assert Presence,successful,1", False, id="successful-in-unsuccessful"),
+    pytest.param("Assert Presence,404,1", False, id="404-in-4041"),
+])
+def test_unquoted_text_matches_whole_words_only(tmp_path, server_url, step, passes):
+    # The rows that must miss wait out the element timeout, 10 s by default.
+    config = CONFIG.replace("        browserName: chrome\n", "        browserName: chrome\n        element_timeout_ms: 2000\n")
+    project = _project(tmp_path, server_url, [f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}", step], config=config)
+    assert run_project(project, use_printer=False) is passes
+
+
 def test_actions_skip_a_hidden_match_of_their_element(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",

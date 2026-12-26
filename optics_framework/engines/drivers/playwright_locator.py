@@ -3,6 +3,7 @@
 import contextlib
 import json
 import math
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -41,21 +42,36 @@ _FRAME_BOX_JS = """el => {
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
 _POLL_INTERVAL_S = 0.25
+# The characters that continue a word. They are listed because Playwright sends the browser a regex without the u
+# flag that \p{L} needs, so a letter outside ASCII next to the value does not stop a match.
+_WORD_CHAR = "[0-9A-Za-z_]"
+
+
+def _whole_words(value: str) -> re.Pattern[str]:
+    """A regex for the browser that finds the words of ``value`` whole and side by side, in any case and spacing, so
+    ``Pin`` is not in ``Unpin``."""
+    words = value.split()
+    pattern = r"\s+".join(map(re.escape, words))
+    if words and re.fullmatch(_WORD_CHAR, words[0][0]):
+        pattern = f"(?<!{_WORD_CHAR}){pattern}"
+    if words and re.fullmatch(_WORD_CHAR, words[-1][-1]):
+        pattern = f"{pattern}(?!{_WORD_CHAR})"
+    return re.compile(pattern, re.IGNORECASE)
 
 
 def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
-    # Exact matches of every kind come before partial ones.
+    # Exact matches of every kind come before partial ones, which need whole words.
     builders = {
-        "text": lambda e: page.get_by_text(value, exact=e),
-        "label": lambda e: page.get_by_label(value, exact=e),
-        "placeholder": lambda e: page.get_by_placeholder(value, exact=e),
-        "alt": lambda e: page.get_by_alt_text(value, exact=e),
-        "title": lambda e: page.get_by_title(value, exact=e),
-        "button": lambda e: page.get_by_role("button", name=value, exact=e),
-        "link": lambda e: page.get_by_role("link", name=value, exact=e),
+        "text": lambda text, e: page.get_by_text(text, exact=e),
+        "label": lambda text, e: page.get_by_label(text, exact=e),
+        "placeholder": lambda text, e: page.get_by_placeholder(text, exact=e),
+        "alt": lambda text, e: page.get_by_alt_text(text, exact=e),
+        "title": lambda text, e: page.get_by_title(text, exact=e),
+        "button": lambda text, e: page.get_by_role("button", name=text, exact=e),
+        "link": lambda text, e: page.get_by_role("link", name=text, exact=e),
     }
-    passes = (True,) if exact else (True, False)
-    return [builders[kind](e) for e in passes for kind in kinds]
+    passes = ((value, True),) if exact else ((value, True), (_whole_words(value), False))
+    return [builders[kind](text, e) for text, e in passes for kind in kinds]
 
 
 def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
