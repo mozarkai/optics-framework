@@ -206,7 +206,7 @@ class WebcamReader:
             command += ["--width", str(width), "--height", str(height)]
         try:
             self._launch(command)
-            self.sock = self._connect(socket_path)
+            self._connect(socket_path)
         except BaseException:
             self.release()
             raise
@@ -231,7 +231,7 @@ class WebcamReader:
         if done.returncode != 0:
             raise _closed(f"launchd did not start the camera reader: {done.stderr.strip() or done.returncode}")
 
-    def _connect(self, socket_path: str) -> socket.socket:
+    def _connect(self, socket_path: str) -> None:
         error_path = socket_path + ".error"
         deadline = time.monotonic() + ANSWER_SECONDS + OPEN_SECONDS
         while time.monotonic() < deadline:
@@ -239,9 +239,9 @@ class WebcamReader:
                 cause, _, hint = Path(error_path).read_text().partition("\n")
                 raise _closed(cause, hint or None)
             if os.path.exists(socket_path):
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.connect(socket_path)
-                return sock
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.connect(socket_path)
+                return
             time.sleep(POLL_SECONDS)
         raise _closed(
             f"macOS did not answer for the camera in {ANSWER_SECONDS:.0f}s",
