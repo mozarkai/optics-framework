@@ -71,7 +71,7 @@ SAMPLES = {
         [
             (_sent(("call", "dial", "5550100")), "Welcome to the test line."),
             (_sent(("call", "tones", "1")), "Press two for the next menu."),
-            (_spoke_to(), "Here is help."),
+            (_spoke_to(), "How can I help you today?"),
         ],
         [("call", "dial", "5550100"), ("call", "tones", "1"), ("call", "end")],
     ),
