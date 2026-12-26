@@ -113,3 +113,33 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize("name,body", [
+    ("flows/smoke.csv", "test_case,test_step\nLogin,Check\n"),
+    ("flows/smoke.yaml", "test_cases:\n  Login:\n    - Check\n"),
+])
+def test_a_test_case_another_file_defines_is_not_saved_again(c, name, body):
+    path = os.path.join(c.folder_path, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save("Login", "mod", allow_append=True)
+    assert exc.value.code == Code.E0503
+    assert exc.value.message == f"Test case 'Login' is defined in {name}; saving it to test_cases/test_cases.csv would define it twice."
+    assert c.recorded == [("launch_app", [])]
+    assert not os.path.exists(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))
+    c.save("Login again", "mod")
+    assert [row["test_case"] for row in _rows(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))] == ["Login again"]
+
+
+def test_a_file_the_run_refuses_fails_the_save_and_keeps_the_session(c):
+    with open(os.path.join(c.folder_path, "elements.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Element_Name,Element_Locator\nlogin,//button\n")
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save("TC", "mod")
+    assert exc.value.code == Code.E0503
+    assert c.recorded == [("launch_app", [])]
