@@ -70,10 +70,14 @@ def _listens(session: Session) -> bool:
     return any(getattr(part, "audio", None) is not None for part in parts)
 
 
-def keyword_shapes() -> Dict[str, Callable[..., Any]]:
-    """Every keyword with the signature a session gives it and no session behind it, for a dry run, which calls none."""
+def keyword_shapes(session: Optional[Session] = None) -> Dict[str, Callable[..., Any]]:
+    """Every keyword with the signature a session gives it and no device behind it, for a dry run, which calls none.
+
+    With ``session``, the checks of the audio keywords read its project and config.
+    """
+    owners: Dict[type, Any] = {} if session is None else {AudioKeyword: AudioKeyword._without_device(session)}
     return {
-        name: MethodType(function, source)
+        name: MethodType(function, owners.get(source, source))
         for source in KEYWORD_SOURCES
         for name, function in inspect.getmembers(source, inspect.isfunction)
         if not name.startswith("_")
