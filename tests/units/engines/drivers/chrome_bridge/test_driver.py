@@ -55,11 +55,11 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
             assert "lock-" not in locked.value.message
             # Another run can neither take the tab nor reset, read or mutate its capture or holds, even with a string or omitted tabId.
             refused = []
-            for method in ("tabs.disown", "network.arm", "network.take", "network.body", "cdp.hold", "cdp.release"):
+            for method in ("page.logs", "tabs.disown", "network.arm", "network.take", "network.body", "cdp.hold", "cdp.release"):
                 with pytest.raises(BridgeError) as taken:
                     client.request(method, {"tabId": TAB["tab"]["id"]})
                 refused.append(taken.value.code)
-            assert refused == ["locked"] * 6
+            assert refused == ["locked"] * 7
             string_tab_id = str(TAB["tab"]["id"])
             with pytest.raises(BridgeError) as string_id:
                 client.request("network.take", {"tabId": string_tab_id})
@@ -67,6 +67,10 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
             with pytest.raises(BridgeError) as missing_id:
                 client.request("cdp.hold", {"key": "network", "commands": []})
             assert missing_id.value.code == "locked"
+            for params in ({}, {"tabId": string_tab_id}):
+                with pytest.raises(BridgeError) as invalid:
+                    client.request("page.logs", params)
+                assert invalid.value.code == "bad_request"
         finally:
             if owner:
                 kill_pid(owner)
@@ -272,11 +276,12 @@ def test_zero_size_element_has_no_box():
     assert ChromeElement.from_bridge({"ref": "r1", "rect": {"x": 5, "y": 5, "width": 0, "height": 20}}).bbox() is None
 
 
-def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path):
+@pytest.mark.parametrize("inspect_first", [False, True])
+def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path, inspect_first):
     def handler(method: str, params: dict[str, Any]) -> Any:
         if method == "page.logs":
-            entries = [] if params.get("sinceSeq") is None else [{"source": "console", "level": "error", "message": "checkout failed"}]
-            return {"entries": entries, "nextSeq": 1}
+            entries = [{"source": "console", "level": "error", "message": "checkout failed"}] if params["sinceSeq"] == 1 else []
+            return {"entries": entries, "nextSeq": 1 if params["sinceSeq"] is None else 2}
         return tab_handler(method, params)
 
     with FakeExtensionHost(label="Work", handler=handler):
@@ -288,7 +293,26 @@ def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path):
         })
         try:
             optics.launch_app()
+            if inspect_first:
+                assert optics.get_logs(level="all")[0]["message"] == "checkout failed"
+            optics.close_and_terminate_app()
             logs = optics.get_logs(level="all")
         finally:
             optics.quit()
     assert [(r["level"], r["message"]) for r in logs] == [("error", "checkout failed")]
+
+
+def test_refused_handback_does_not_add_logs_to_the_session(broker):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "page.logs" and params["sinceSeq"] is not None:
+            return {"entries": [{"message": "other session"}]}
+        if method == "tabs.disown":
+            raise FakeError("locked", "tab changed hands")
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        with pytest.raises(OpticsError):
+            driver.terminate()
+        assert driver.read_logs() == []

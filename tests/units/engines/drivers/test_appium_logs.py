@@ -100,14 +100,24 @@ def test_logcat_keeps_the_apps_lines_so_other_apps_cannot_push_its_crash_out(mon
     ]
 
 
-def test_a_crash_report_names_the_apps_process_when_no_start_was_seen(monkeypatch, tmp_path):
+@pytest.mark.parametrize("inspect_first", [None, "false", "true"])
+def test_a_crash_report_names_the_apps_process_when_no_start_was_seen(monkeypatch, tmp_path, inspect_first):
     logs = DeviceLogs()
     optics = session(monkeypatch, tmp_path, ANDROID, logs)
     logs.arrive("logcat",
                 "12-04 10:52:22.000  1859  2455 W GoogleApp: unrelated",
-                "12-04 10:52:23.639  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main",
+                "12-04 10:52:23.639  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main")
+    if inspect_first is not None:
+        assert len(optics.get_logs(level="all", since_last_call=inspect_first)) == 2
+        # A quoted start or crash in a server reply must not discard the real crash header.
+        logs.arrive("logcat", "I/appium(900): Start proc 999:in.app/u0a190", "I/appium(900): Process: in.app, PID: 999")
+        assert any("FATAL EXCEPTION" in r["message"] for r in optics.get_logs(level="all"))
+    logs.arrive("logcat",
                 "12-04 10:52:23.639  4321  4321 E AndroidRuntime: Process: in.app, PID: 4321",
                 "12-04 10:52:23.640  1859  2455 W GoogleApp: unrelated again")
+    if inspect_first == "true":
+        recent = optics.get_logs(level="all", since_last_call="true")
+        assert [r["message"].split(": ", 1)[1] for r in recent] == ["Process: in.app, PID: 4321"]
     assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all")] == [
         "FATAL EXCEPTION: main", "Process: in.app, PID: 4321",
     ]
