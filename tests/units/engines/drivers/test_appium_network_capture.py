@@ -314,6 +314,28 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
     assert "empty-204" not in fetched_ids
 
 
+@pytest.mark.parametrize(("header", "value"), [("If-None-Match", '"v1"'), ("If-Modified-Since", "Wed, 23 Dec 2026 00:00:00 GMT")])
+def test_a_304_that_the_page_asked_for_is_reported_as_the_304(monkeypatch, tmp_path, header, value):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    optics.press_by_coordinates("50", "50")
+    url, etag = "http://127.0.0.1/api/profile", '"v1"'
+    fake.bodies["first"] = {"body": '{"name": "ravi"}', "base64Encoded": False}
+    fake.push_events(
+        *_fetch_events("first", url, method="GET", headers={"Content-Type": "application/json", "ETag": etag}),
+        ("Network.requestWillBeSent", {
+            "requestId": "asked", "type": "Fetch", "timestamp": 101.1,
+            "request": {"method": "GET", "headers": {header: value}},
+        }),
+        ("Network.responseReceived", {"requestId": "asked", "response": {"url": url, "status": 304, "headers": {"ETag": etag}}}),
+        ("Network.loadingFailed", {"requestId": "asked", "errorText": "net::ERR_ABORTED", "canceled": True}),
+    )
+
+    assert optics.wait_for_response("/api/profile", status="200", timeout="1")["body"] == {"name": "ravi"}
+    asked = optics.wait_for_response("/api/profile", status="304", timeout="1")
+    assert (asked["status"], asked["body"]) == (304, None)
+
+
 def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})

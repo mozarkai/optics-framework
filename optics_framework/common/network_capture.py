@@ -1,12 +1,13 @@
 """Capture policy for sources that report request starts and completed responses."""
 
 import asyncio
+import inspect
 from contextlib import suppress
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Hashable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Hashable, Iterable
+from dataclasses import dataclass, replace
 from functools import wraps
 from threading import Lock
 from typing import Any
@@ -22,11 +23,13 @@ BODY_LIMIT = 1_000_000
 # The method a wait names to claim a server-sent event instead of a fetch or XHR response.
 EVENT = "EVENT"
 _TOO_LARGE = "too large"
+_VALIDATORS = ("etag", "last-modified")
 _BUFFER_BYTES = 20_000_000
 _BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
+_KEPT_BYTES = 20_000_000
 
 
 def network_action(method):
@@ -55,6 +58,81 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
+    # The page's own request asked whether the response changed, so a 304 is what the page got; see asks_if_changed.
+    page_asked_if_changed: bool = False
+
+
+@dataclass(frozen=True)
+class _KeptResponse:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+    def as_the_page_got(self, raw: RawResponse, body: bytes | None) -> RawResponse:
+        """``raw``, a response that revalidates this one, as the page got it; ``body`` is what ``raw`` itself carried."""
+        # Chromium's 200 carries the 304's headers and the kept body; other bytes, or none, are the response's own.
+        if raw.status == 200 and body != self.body:
+            return replace(raw, read_body=lambda: body)  # NOSONAR - replace returns the type it is given
+        updates = {key: value for key, value in raw.headers.items() if key not in ("content-type", "content-length")}
+        return replace(  # NOSONAR - as above
+            raw, status=self.status, headers={**self.headers, **updates}, read_body=lambda: self.body,
+            body_size=len(self.body))
+
+
+def asks_if_changed(header_names: Iterable[str]) -> bool:
+    """Whether the headers a page set on its request ask the server if the response changed.
+
+    Fetch hands the page a 304 for such a request as it is. A browser that revalidates what it kept adds the header
+    itself, after the page's own headers are reported.
+    """
+    return any(str(name).lower() in ("if-none-match", "if-modified-since") for name in header_names)
+
+
+def _names_another_version(kept: dict[str, str], revalidation: dict[str, str]) -> bool:
+    """Whether the first validator that both name differs. A 304 need not repeat one, and an ETag is compared weakly (RFC 9110, 13.1.2)."""
+    for name in _VALIDATORS:
+        if name in kept and name in revalidation:
+            return kept[name].removeprefix("W/") != revalidation[name].removeprefix("W/")
+    return False
+
+
+class _Revalidations:
+    """The last 200 of each GET that a browser can revalidate, so a revalidated response reports what the page got.
+
+    A browser that kept a response asks the server whether it changed; on a 304 the page gets the kept response, with
+    the 304's headers merged in. Drivers report that differently: the 304 itself (Firefox, Selenium), or a 200 that
+    carries the 304's headers, so no Content-Type, and the kept body (Chromium).
+    """
+
+    def __init__(self, size: int) -> None:
+        self._kept: dict[str, _KeptResponse] = {}
+        self._size, self._used = size, 0
+
+    def kept_for(self, raw: RawResponse) -> _KeptResponse | None:
+        """The kept response that ``raw`` may revalidate, else None."""
+        kept = self._kept.get(raw.url) if raw.method == "GET" and not raw.page_asked_if_changed else None
+        if kept is None or _names_another_version(kept.headers, raw.headers):
+            return None
+        if raw.status == 304:
+            return kept
+        # Otherwise only Chromium's 200 that names no type may be one; a body over the limit cannot be the kept one.
+        untyped_200 = raw.status == 200 and not raw.headers.get("content-type")
+        return kept if untyped_200 and _body_skip_reason(raw) != _TOO_LARGE else None
+
+    def keep(self, raw: RawResponse, payload: bytes | None) -> None:
+        revalidates = any(raw.headers.get(name) for name in _VALIDATORS)
+        if raw.method != "GET" or raw.status != 200 or not revalidates or not payload or len(payload) > BODY_LIMIT:
+            return
+        if (old := self._kept.pop(raw.url, None)) is not None:
+            self._used -= len(old.body)
+        self._kept[raw.url] = _KeptResponse(raw.status, dict(raw.headers), payload)
+        self._used += len(payload)
+        while self._used > self._size:
+            self._used -= len(self._kept.pop(next(iter(self._kept))).body)
+
+    def clear(self) -> None:
+        self._kept.clear()
+        self._used = 0
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -222,6 +300,7 @@ class NetworkCapture:
         # Events have a buffer of their own, so a busy stream never pushes a response out.
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         self._records_events = False
+        self._revalidations = _Revalidations(_KEPT_BYTES)
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
         self._completion_lock = asyncio.Lock()
@@ -238,6 +317,7 @@ class NetworkCapture:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._revalidations.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -273,12 +353,25 @@ class NetworkCapture:
         """Store a completed response from a synchronous source using the shared policy."""
         if start.scope not in self._scopes:
             return
+        if (kept := self._revalidations.kept_for(raw)) is not None:
+            raw = kept.as_the_page_got(raw, raw.read_body() if raw.status == 200 else None)  # type: ignore[arg-type]
         skip = _body_skip_reason(raw)
-        self._finish_capture(start, raw, None if skip else raw.read_body(), skip)  # type: ignore[arg-type]
+        payload = None if skip else raw.read_body()
+        self._revalidations.keep(raw, payload)  # type: ignore[arg-type]
+        self._finish_capture(start, raw, payload, skip)  # type: ignore[arg-type]
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
+        if (kept := self._revalidations.kept_for(raw)) is not None:
+            body = raw.read_body() if raw.status == 200 else None
+            if inspect.isawaitable(body):
+                body = await body
+            raw = kept.as_the_page_got(raw, body)
         skip = _body_skip_reason(raw)
-        self._finish_capture(start, raw, None if skip else await raw.read_body(), skip)  # type: ignore[misc]
+        payload = None if skip else raw.read_body()
+        if inspect.isawaitable(payload):
+            payload = await payload
+        self._revalidations.keep(raw, payload)
+        self._finish_capture(start, raw, payload, skip)
 
     def _finish_capture(
         self, start: RequestStart, raw: RawResponse, payload: bytes | None, skip: str | None,

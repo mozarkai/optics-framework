@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, asks_if_changed
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
@@ -52,6 +52,7 @@ def _positive_int(value: Any) -> int:
 class _Pending:
     start: RequestStart
     method: str
+    page_asked_if_changed: bool = False
     response: dict[str, Any] | None = None
     decoded_bytes: int = 0
 
@@ -101,7 +102,10 @@ class CdpResponses:
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
-        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
+        # requestWillBeSent names the headers the page set; a header the browser adds for its cache comes only later.
+        headers = params["request"].get("headers")
+        asked = isinstance(headers, dict) and asks_if_changed(headers)
+        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method, asked)
 
     def _update(
         self, request_id: str, pending: _Pending, method: str, params: dict[str, Any], read_body: ReadBody,
@@ -127,6 +131,6 @@ class CdpResponses:
         body_size = 0 if pending.empty_body else pending.decoded_bytes or None
         raw = RawResponse(
             url, pending.method, int(status), headers,
-            lambda: read_body(request_id), redirected, body_size,
+            lambda: read_body(request_id), redirected, body_size, pending.page_asked_if_changed,
         )
         self._capture.record_response(pending.start, raw)

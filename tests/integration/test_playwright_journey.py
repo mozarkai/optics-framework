@@ -2431,6 +2431,17 @@ def test_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, 
     network_checks.check_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code)
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_revalidated_response_is_what_the_page_got(tmp_path, shop, engine):
+    sdk = Optics()
+    sdk.setup(config=_browser_config(engine), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app(f"{shop}/network.html")
+        network_checks.check_a_revalidated_response_is_what_the_page_got(sdk)
+    finally:
+        sdk.quit()
+
+
 def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
