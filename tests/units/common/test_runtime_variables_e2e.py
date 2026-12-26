@@ -487,6 +487,17 @@ def test_distinct_loop_variables_reach_each_body_iteration(run, device):
 
 
 @pytest.mark.parametrize("dry", [False, True])
+def test_a_variable_can_supply_a_named_argument(run, device, dry):
+    results = run(
+        {"M": [("Date Evaluate", "${out}", "${format_arg}", "param2=2025-04-25", "param3=+1 day"),
+               ("Press Element", "${out}")]},
+        {"TC": ["M"]}, elements={"format_arg": "param4=%Y-%m-%d"}, dry=dry,
+    )
+    assert results["TC"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "2025-04-26")])
+
+
+@pytest.mark.parametrize("dry", [False, True])
 def test_run_loop_binds_the_ninth_pair(run, device, dry):
     pairs = [param for i in range(1, 10) for param in (f"${{v{i}}}", "${values}")]
     results = run(

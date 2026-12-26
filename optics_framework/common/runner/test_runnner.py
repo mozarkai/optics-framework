@@ -12,6 +12,7 @@ import shutil
 import sys
 import logging
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
@@ -317,12 +318,17 @@ class SetupGuard:
             self._blocked[CaseKind.TEST] = f"Setup failed: {failure}"
 
 
-def _check_raw_positions(name: str, method: Callable, written: list[str]) -> None:
-    """A named argument can shift a raw position. Reject a collision before looking up a variable as an element."""
-    if utils.raw_param_indices(method):
-        positional, named = split_params_by_signature(method, written)
-        if positional and named:
-            bind_params(name, method, positional, named)
+@contextlib.contextmanager
+def _check_failed_expansion(name: str, method: Callable | None, written: list[str]) -> Iterator[None]:
+    """A variable can supply a named argument. Only check the written call if an element lookup fails."""
+    try:
+        yield
+    except OpticsError as error:
+        if error.code == Code.E0201 and method is not None and utils.raw_param_indices(method):
+            positional, named = split_params_by_signature(method, written)
+            if positional and named:
+                bind_params(name, method, positional, named)
+        raise
 
 
 def run_step(name: str, method: Callable, candidates: list[list[Any]], elements: ElementData, store_as: str | None) -> dict[str, str]:
@@ -675,8 +681,8 @@ class TestRunner(Runner):
 
     async def _build_param_candidates(self, keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler):
         try:
-            _check_raw_positions(keyword_node.name, method, params)
-            return step_candidates(method, params, self.elements)
+            with _check_failed_expansion(keyword_node.name, method, params):
+                return step_candidates(method, params, self.elements)
         except OpticsError as error:
             await self._handle_param_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler)
             return None
@@ -1107,14 +1113,13 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
-        if method is not None:
-            _check_raw_positions(keyword_node.name, method, written)
         # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
         self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
-        resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        with _check_failed_expansion(keyword_node.name, method, written):
+            resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+            value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
