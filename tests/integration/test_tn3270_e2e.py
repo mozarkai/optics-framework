@@ -307,6 +307,53 @@ def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
             driver.terminate()
 
 
+_LOGON_SCREEN = ("Assert Presence,FIRST NATIONAL BANK,10",)
+_LOGON_ERROR = ("Enter Text,label=USERID,WRONG", "Press Keycode,ENTER", "Assert Presence,INVALID USERID OR PASSWORD,10")
+_MENU = (
+    "Enter Text,label=USERID,IBMUSER", "Enter Text,label=PASSWORD,@:SYS1", "Press Keycode,ENTER",
+    "Assert Presence,SIMBANK MAIN MENU,10",
+)
+_INQUIRY = (*_MENU, "Press Keycode,PF1", "Assert Presence,ACCOUNT BALANCE INQUIRY,10")
+_BALANCE = (*_INQUIRY, "Enter Text,field=ACCOUNT NUMBER,1001", "Press Keycode,ENTER", "Assert Presence,1250.00,10")
+
+
+@pytest.mark.parametrize(("steps", "passes"), [
+    pytest.param((*_LOGON_ERROR, "Assert Presence,INVALID,1"), True, id="a-word-of-a-field"),
+    pytest.param((*_BALANCE, "Assert Presence,BALANCE: 1250.00,1"), True, id="a-phrase-across-two-fields"),
+    pytest.param(
+        (*_INQUIRY, "Press Element,key=Main", "Assert Presence,SIMBANK MAIN MENU,10"), True, id="a-word-of-a-pf-key-label"
+    ),
+    pytest.param((*_LOGON_ERROR, "Assert Presence,VALID,1"), False, id="valid-in-invalid"),
+    pytest.param((*_LOGON_SCREEN, "Assert Presence,MAIN,1"), False, id="main-in-mainframe"),
+    pytest.param((*_BALANCE, "Assert Presence,BALANCE: 125,1"), False, id="125-in-1250-across-two-fields"),
+    pytest.param((*_MENU, "Press Element,key=Inq"), False, id="inq-in-the-inquiry-key"),
+    pytest.param(("Enter Text,label=USERID,ALICE", "Assert Presence,value=LIC,1"), False, id="lic-in-alice"),
+])
+def test_text_key_and_value_locators_match_whole_words_only(tmp_path: Path, steps: tuple[str, ...], passes: bool) -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        files = {
+            "config.yaml": "\n".join([
+                "driver_sources:",
+                "  - tn3270:",
+                "      enabled: true",
+                f"      url: {server.url}",
+                "      capabilities:",
+                "        settle_quiet_ms: 40",
+                "elements_sources:",
+                "  - tn3270_screen:",
+                "      enabled: true",
+            ]),
+            "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Sign On\nWords,Journey\nSuite Teardown,Sign Off\n",
+            "modules/modules.csv": "module_name,module_step,param_1,param_2\nSign On,Launch App\n"
+            + "".join(f"Journey,{step}\n" for step in steps)
+            + "Sign Off,Close And Terminate App\n",
+        }
+        for name, content in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(content, encoding="utf-8")
+        assert run_project(str(tmp_path), use_printer=False) is passes
+
+
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
     # Real TnzTransport unlock-timeout raises E0405 (non-retryable) and cleans up cleanly.
     with MockTn3270Server(tn3270e=True) as server:
