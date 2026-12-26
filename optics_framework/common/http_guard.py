@@ -1,5 +1,6 @@
 """HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
 import hmac
+import json
 import ipaddress
 import os
 from contextlib import contextmanager
@@ -10,11 +11,12 @@ from typing import Any, Iterator, Optional
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.rate_limit import AuthThrottle, RateLimit, validate as validate_rate_limits
+from optics_framework.common.utils import parse_json
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
@@ -283,6 +285,54 @@ class BodySizeGuard:
             await _too_large_response(limit)(scope, receive, send)
 
 
+def _repeated_key(body: bytes) -> Optional[OpticsError]:
+    """The refusal of a JSON body that writes a key twice in one object; None for any other body, JSON or not."""
+    try:
+        # Decoded as json.loads decodes bytes, which is how FastAPI and MCP read the body: a BOM or UTF-16 body too.
+        parse_json(body.decode(json.detect_encoding(body), "surrogatepass"), "The request body", code=Code.E0403)
+    except OpticsError as error:
+        return error
+    except (ValueError, RecursionError):
+        return None
+    return None
+
+
+class RepeatedKeyGuard:
+    """Refuse a JSON request body that writes a key twice in one object, which FastAPI and MCP would read as its last.
+
+    Runs inside ``BodySizeGuard``, so the body it reads whole is bounded. A body that is not JSON goes on to the app,
+    which answers it as before, and so does a request to an open path, which reads no body and needs no token.
+    """
+
+    def __init__(self, app: Any, open_paths: frozenset[str] = OPEN_PATHS) -> None:
+        self.app = app
+        self.open_paths = open_paths
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        content_type = Headers(scope=scope).get("content-type", "") if scope["type"] == "http" else ""
+        json_body = content_type.split(";")[0].strip().lower().endswith(("/json", "+json"))
+        if not json_body or scope["path"] in self.open_paths:
+            await self.app(scope, receive, send)
+            return
+        messages = []
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message.get("type") != "http.request" or not message.get("more_body"):
+                break
+        error = _repeated_key(b"".join(m.get("body", b"") for m in messages))
+        if error:
+            # ASCII-escaped: the repeated key can hold a lone surrogate, which UTF-8 cannot encode.
+            refusal = json.dumps({"detail": error.to_payload(include_status=True)})
+            await Response(refusal, status_code=error.status_code, media_type="application/json")(scope, receive, send)
+            return
+
+        async def replay() -> dict[str, Any]:
+            return messages.pop(0) if messages else await receive()
+
+        await self.app(scope, replay, send)
+
+
 class CorsGuard:
     """The ``OPTICS_CORS_ORIGINS`` allowlist, read at the app's first request, after its lifespan has checked it.
 
@@ -318,7 +368,8 @@ def check_http_guards() -> None:
 
 
 def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist, the bearer token, the rate limits and the body size limit, outermost first.
+    """The Host check, the CORS allowlist, the bearer token, the rate limits, the body size limit and the repeated-key
+    check, outermost first.
 
     Building the list reads no variable: other commands import the app of ``optics serve``. The guards read them when
     the app runs, and a server calls ``check_http_guards`` as it starts.
@@ -332,6 +383,7 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
         Middleware(TokenGuard, open_paths=open_paths),
         Middleware(RateLimit, caller=current_caller, open_paths=open_paths),
         Middleware(BodySizeGuard),
+        Middleware(RepeatedKeyGuard, open_paths=open_paths),
     ]
 
 
