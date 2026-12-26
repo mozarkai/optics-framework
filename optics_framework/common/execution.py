@@ -413,5 +413,7 @@ class ExecutionEngine:
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
         finally:
             internal_logger.debug("Stopping result printer live display")
-            runner.result_printer.stop_live()
-            await self._drain_events_and_shutdown(event_manager)
+            try:
+                runner.result_printer.stop_live()
+            finally:
+                await self._drain_events_and_shutdown(event_manager)
