@@ -29,10 +29,13 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    ProjectYamlError,
     config_from,
     expand_env,
+    is_config_file,
     is_devices_block,
     load_project_yaml,
+    parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.error import OpticsError
@@ -449,7 +452,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
         return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
     try:
         data = load_project_yaml(path) or {}
-    except (yaml.YAMLError, OSError) as exc:
+    except (yaml.YAMLError, OSError, ValueError) as exc:
         return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
     if not isinstance(data, dict):
         return None, Check(_CONFIG_FILE, "fail", "config.yaml is not a mapping", recreate)
@@ -458,6 +461,9 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
     except OpticsError as exc:
         return None, Check("config: references", "fail", exc.message,
                            "Set the variable or add the file, then re-run.")
+    except Exception as exc:
+        return None, Check(_CONFIG_FILE, "fail", f"could not read config.yaml, so a run uses the default settings: {exc}",
+                           "Correct config.yaml, then re-run.")
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
@@ -488,25 +494,56 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     data, problem = _load_project_yaml(folder)
     if problem:
         return {}, [problem]
-    if not is_devices_block(data.get("devices")):
-        ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
-                         "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
-        return {"": data}, ignored if "devices" in data else []
+    devices = is_devices_block(data.get("devices"))
+    ignored = [] if devices or "devices" not in data else [
+        Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
+              "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
+    if not is_config_file(data):
+        return {"": data}, ignored
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml."), *ignored]
+    if not devices:
+        return {"": data}, ignored
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
+def _refused_files(folder: str) -> list[Check]:
+    """A failing row for each YAML file besides ``config.yaml`` that stops a run, which reads every one in the project."""
+    main = os.path.join(folder, "config.yaml")
+    paths = [os.path.join(root, name) for root, _, names in walk_project(folder) for name in names
+             if name.lower().endswith((".yml", ".yaml"))]
+    shown = {path: Path(os.path.relpath(path, folder)).as_posix() for path in paths if path != main}
+    return [Check(_CONFIG_FILE, "fail", problem, f"Correct {name}, then re-run.")
+            for path, name in shown.items() if (problem := _refusal(path, name, folder))]
+
+
+def _refusal(path: str, name: str, folder: str) -> str | None:
+    """Why a run stops at this YAML file; None when it reads the file, or logs that it cannot and goes on."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = parse_yaml(stream, name)
+        if is_config_file(data):
+            config_from(resolve_config_file(data, folder))
+    except ProjectYamlError as exc:
+        return exc.message
+    except OpticsError as exc:
+        return f"{name}: {exc.message}"
+    except Exception:
+        return None
+    return None
+
+
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
+    """Lint ``<folder>/config.yaml`` structurally, and name each other YAML file a run refuses; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
     stacks, shared = _project(folder)
     rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
-    if stacks and all(row.status == "ok" for row in rows):
+    refused = _refused_files(folder)
+    if stacks and not refused and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    return rows + shared + refused
 
 
 def _named(identifier: str, row: Check) -> Check:
