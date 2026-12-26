@@ -35,6 +35,7 @@ from optics_framework.common.server_ops import ServerState, add_probes, max_sess
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import api_schema, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
+from optics_framework.common.runner.step_params import bind_params
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -1047,6 +1048,17 @@ def _one_device(session: Session) -> None:
             "send this to the session of one of them, as the start call listed them."))
 
 
+def _refuse_unknown_named_params(keyword: str, method: Callable[..., Any], params: Dict[str, Any]) -> None:
+    """Refuse a named param the keyword cannot take, as the CSV runner does (E0403)."""
+    # store_as is the runner's own, and a variadic param takes whatever name it is sent under.
+    variadic = {
+        p.name for p in inspect.signature(method).parameters.values()
+        if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    }
+    named = {name: None for name in params if name != "store_as" and name not in variadic}
+    bind_params(keyword, method, [], named)
+
+
 async def _setup_request_template_overrides(
     session: Session, template_images: Optional[Dict[str, str]]
 ) -> List[str]:
@@ -1127,6 +1139,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
+            if isinstance(params, dict):
+                _refuse_unknown_named_params(request.keyword, method, params)
             with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
