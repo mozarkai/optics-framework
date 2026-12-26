@@ -151,3 +151,23 @@ def test_tree_lists_what_a_dry_run_warns_of_on_a_step_that_passed(manual_tree, c
     assert "Buy a ticket › Checkout on phone › Press Element" in output
     assert step.warning in output
     assert "Failures" not in output
+
+
+@pytest.mark.parametrize(("columns", "shown"), [
+    (80, "...  [Text 0.412s, OCR 1.020s, Image 0.123s] | "),
+    (77, "  [Text 0.412s, OCR 1.020s, Image 0.123s] | "),
+    (60, "Press Element (//andr... | "),  # the timings are wider than the name column
+])
+def test_a_narrow_tree_cuts_the_name_before_the_lookup_times(manual_tree, checkout_case, columns, shown):
+    printer, width, refresh, _ = manual_tree
+    case, _, step = checkout_case
+    step.resolved_name = "Press Element (//android.widget.Button[@content-desc='Confirm and pay'])"
+    step.lookup_s = {"Text": 0.412, "OCR": 1.02, "Image": 0.123}
+    width.width = columns
+    printer.test_state = {case.name: case}
+    printer.start_run(1)
+    printer.start_live()
+
+    rows = refresh().splitlines()
+
+    assert any(shown in row and "NOT_RUN" in row for row in rows), rows

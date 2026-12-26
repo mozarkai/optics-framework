@@ -182,7 +182,7 @@ class TreeResultPrinter(IResultPrinter):
     def create_label(
         self, display_name: str, elapsed: str, status: str, level: int, suffix: str = "", *, width: int | None = None
     ) -> Text:
-        """One row of the tree; a name too long for the row is cut, and its suffix stays when the row has room for it."""
+        """One row of the tree; a name too long for the row is cut, and its suffix stays when the column can hold it."""
         if width is None:
             width = self.terminal_width_provider.get_terminal_width()
         ELAPSED_WIDTH, STATUS_WIDTH = 10, 10
@@ -192,11 +192,11 @@ class TreeResultPrinter(IResultPrinter):
         name_width = width - indentation_width - FIXED_FIELDS_WIDTH - 2
 
         label = display_name + suffix
-        room = name_width - 3 - len(suffix)
+        room = name_width - len(suffix)
         if len(label) <= name_width:
             name_part = label.ljust(name_width)
-        elif room > 0:
-            name_part = display_name[:room] + "..." + suffix
+        elif room >= 0:
+            name_part = display_name[:max(room - 3, 0)] + "..."[:room] + suffix
         else:
             name_part = label[:max(name_width - 3, 0)] + "..."
         elapsed_part = "..." + \
