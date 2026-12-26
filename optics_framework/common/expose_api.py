@@ -1012,12 +1012,6 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
 
 
-def _raw_places(method: Callable[..., Any]) -> set[int | str]:
-    """The params a keyword reads as written: their positions, and their names for a params map."""
-    raw = utils.raw_param_indices(method)
-    return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
-
-
 def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
     found = utils.with_known_values(elements, value if isinstance(value, list) else [value])
     return found if isinstance(value, list) or len(found) != 1 else found[0]
@@ -1028,9 +1022,11 @@ def _with_held_values(session: Session, method: Callable[..., Any], params: Keyw
     elements = session.elements
     if getattr(method, "_substitutes_own_vars", False):
         return params
-    raw = _raw_places(method)
+    raw = utils.raw_param_indices(method)
     if isinstance(params, dict):
-        return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
+        names = {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+        names.add(utils.STORE_AS)
+        return {name: value if name in names else _held(elements, value) for name, value in params.items()}
     return [value if place in raw else _held(elements, value) for place, value in enumerate(params)]
 
 

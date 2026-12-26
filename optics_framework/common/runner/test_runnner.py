@@ -12,6 +12,7 @@ import shutil
 import sys
 import logging
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
@@ -315,6 +316,19 @@ class SetupGuard:
             self._blocked.update(dict.fromkeys((CaseKind.SETUP, CaseKind.TEST, CaseKind.TEARDOWN), reason))
         elif kind is CaseKind.SETUP:
             self._blocked[CaseKind.TEST] = f"Setup failed: {failure}"
+
+
+@contextlib.contextmanager
+def _check_failed_expansion(name: str, method: Callable | None, written: list[str]) -> Iterator[None]:
+    """A variable can supply a named argument. Only check the written call if an element lookup fails."""
+    try:
+        yield
+    except OpticsError as error:
+        if error.code == Code.E0201 and method is not None and utils.raw_param_indices(method):
+            positional, named = split_params_by_signature(method, written)
+            if positional and named:
+                bind_params(name, method, positional, named)
+        raise
 
 
 def run_step(name: str, method: Callable, candidates: list[list[Any]], elements: ElementData, store_as: str | None) -> dict[str, str]:
@@ -667,15 +681,16 @@ class TestRunner(Runner):
 
     async def _build_param_candidates(self, keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler):
         try:
-            return step_candidates(method, params, self.elements)
+            with _check_failed_expansion(keyword_node.name, method, params):
+                return step_candidates(method, params, self.elements)
         except OpticsError as error:
-            await self._handle_element_not_found(keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler)
+            await self._handle_param_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler)
             return None
 
-    async def _handle_element_not_found(self, keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler):
+    async def _handle_param_failure(self, keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler):
         keyword_node.state = State.COMPLETED_FAILED
         reason = error.summary
-        self._note_failure(reason, Code.E0201, hint=error.own_hint)
+        self._note_failure(reason, error.code, hint=error.own_hint)
         keyword_result.reason = reason
         keyword_result.hint = self._last_failure_hint or ""
         await self._send_event(
@@ -683,7 +698,7 @@ class TestRunner(Runner):
             keyword_node,
             EventStatus.FAIL,
             reason,
-            code=Code.E0201,
+            code=error.code,
             parent_id=module_node.id,
             start_time=start_time,
             end_time=time.time(),
@@ -1102,8 +1117,9 @@ class TestRunner(Runner):
         self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
-        resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        with _check_failed_expansion(keyword_node.name, method, written):
+            resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+            value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
