@@ -17,6 +17,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -71,6 +72,7 @@ from optics_framework.common.nl_agent import (
 from optics_framework.api import ActionKeyword
 from optics_framework.api.flow_control import loop_values
 from optics_framework.api.keywords import build_keywords
+from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -372,7 +374,7 @@ class LiveController:
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(module_files),
+            load_modules(module_files, self.folder_path),
             ElementData(),
             read_api_files(api_files, self.folder_path),
             self.templates,
@@ -505,7 +507,7 @@ class LiveController:
                 parts.append(f"[{name}]")
         return " ".join(parts)
 
-    def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
+    def _iter_project_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
@@ -533,7 +535,7 @@ class LiveController:
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
         reads: List[Dict[str, List[str]]] = []
-        for path, lname in self._iter_element_files():
+        for path, lname in self._iter_project_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
@@ -966,6 +968,7 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
+        self._refuse_module_defined_elsewhere(mod, modules_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -1011,6 +1014,24 @@ class LiveController:
         value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
         self._use_session_secrets()
         self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
+
+    def _refuse_module_defined_elsewhere(self, mod: str, modules_path: str) -> None:
+        """E0503 when another project file defines ``mod``: saving it would make the next run refuse the project.
+
+        Only the module names are read, so a step that calls a module of another file reads nothing else; a file the
+        run refuses raises its OpticsError, which /save shows while the session goes on.
+        """
+        for path, lname in self._iter_project_files():
+            if os.path.abspath(path) == os.path.abspath(modules_path) or "modules" not in identify_file_content(path):
+                continue
+            reader = CSVDataReader() if lname.endswith(".csv") else YAMLDataReader()
+            if mod in reader.read_module_names(path):
+                where = Path(os.path.relpath(path, self.folder_path)).as_posix()
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"Module '{mod}' is defined in {where}; saving it to modules/modules.csv would define it twice.",
+                    hint="Save under another module name.",
+                )
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:
@@ -1737,8 +1758,7 @@ def live_main(folder_path: Optional[str] = None) -> None:
     try:
         controller = LiveController(folder_path)
     except OpticsError as exc:
-        print(f"Error: {exc.message}", file=sys.stderr)
-        sys.exit(1)
+        abort_with_panel([exc.message, *(["", exc.hint] if exc.hint else [])], exc.code.value)
     except Exception as exc:  # noqa: BLE001 - surface setup failures cleanly
         print(f"Error: failed to start live session: {exc}", file=sys.stderr)
         sys.exit(1)
