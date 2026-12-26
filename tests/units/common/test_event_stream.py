@@ -32,6 +32,17 @@ def test_a_name_the_stream_cannot_encode_gets_a_replacement():
     assert 'keyword "Tap ?"' in stream.getvalue()
 
 
+def test_a_non_breaking_space_in_a_failure_stays_visible(monkeypatch):
+    stream = _Stream()
+    printer = EventStreamPrinter(OutputMode.PLAIN, stream)
+    failure = Event(
+        entity_type="keyword", entity_id="k", name="Assert Text", status=EventStatus.FAIL,
+        message="shows 'Price:\u00a0\u20b91,299.00' but expected 'Price: \u20b91,299.00'.", code="E0401",
+    )
+    asyncio.run(printer.on_event(failure))
+    assert "Price:\\u00a0" in stream.getvalue()
+
+
 def test_plain_stream_appends_fallback_rescue_details():
     stream = _Stream()
     printer = EventStreamPrinter(OutputMode.PLAIN, stream)
