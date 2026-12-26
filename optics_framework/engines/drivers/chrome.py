@@ -50,6 +50,7 @@ _MATCHES = 50
 
 _TABS_CLOSE = "tabs.close"
 _BRIDGE_INFO = "bridge.info"
+_CDP_CLICK = "cdp.click"
 _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
@@ -205,6 +206,7 @@ def _network_action(method):
             return method(self, *args, **kwargs)
         network = self._network
         self._network_action_active = True
+        self._popup_watch_started = False
         try:
             if network is not None:
                 self._arm_network()
@@ -215,8 +217,8 @@ def _network_action(method):
             return result
         finally:
             self._network_action_active = False
-            if self.capabilities.background:
-                # The window can come to the front after the call returns, before a notice of its tab reaches the driver.
+            if self.capabilities.background and not self._popup_watch_started:
+                # Watch for a late popup, but never race a watcher that already knows the front app.
                 mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
 
     return marked
@@ -260,6 +262,7 @@ class Chrome(DriverInterface):
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
+        self._popup_watch_started = False
         self._held: dict[str, dict[str, Any]] = {}
         self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
 
@@ -301,14 +304,24 @@ class Chrome(DriverInterface):
         return payload
 
     def _request(self, method: str, params: dict[str, Any] | None, timeout_ms: int) -> Any:
+        # Once a click opens a window, the window stack cannot identify a front app that had no visible windows.
+        front = None
+
+        def remember_front() -> None:
+            nonlocal front
+            front = mac_front.front_pid()
+
+        # A user can switch apps while a disconnected extension is coming back.
+        watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
         result = self._client.request(
             method,
             self._payload(params, timeout_ms),
             timeout_s=timeout_ms / 1000.0 + 2.0,
             target=self._instance_id,
             reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
+            before_send=remember_front if watch_click else None,
         )
-        self._record_notices(result)
+        self._record_notices(result, front if front != self._browser_pid else None)
         return result
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout_ms: int | None = None) -> Any:
@@ -493,16 +506,16 @@ class Chrome(DriverInterface):
         self._forget_tab(closed, _tab_ref(exc.data.get("openerTabId")))
         return self._tab_id is not None
 
-    def _on_notice(self, notice: dict[str, Any]) -> None:
+    def _on_notice(self, notice: dict[str, Any], front: int | None) -> None:
         kind, tab_id, opener = notice.get("kind"), _tab_ref(notice.get("tabId")), _tab_ref(notice.get("openerTabId"))
         if kind == "dialog" and notice.get("message") is not None:
             self._last_dialog_message = str(notice["message"])
         elif kind == "popup" and tab_id is not None and tab_id not in self._tabs:
-            self._adopt_popup(tab_id, opener)
+            self._adopt_popup(tab_id, opener, front)
         elif kind == "closed" and tab_id in self._tabs:
             self._forget_tab(tab_id, opener)
 
-    def _adopt_popup(self, tab_id: int, opener: int | None) -> None:
+    def _adopt_popup(self, tab_id: int, opener: int | None, front: int | None) -> None:
         """Act on a popup from now on; one that closed before the run could take it is let go, and the run stays where it is."""
         try:
             self._take_tab(tab_id, owned=True, opener=opener)
@@ -514,14 +527,15 @@ class Chrome(DriverInterface):
             self._forget_tab(tab_id)
         finally:
             if self.capabilities.background:
-                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
+                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front, owner=self)
+                self._popup_watch_started = True
 
-    def _record_notices(self, result: Any) -> None:
+    def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):
             return
         for notice in result.get("notices") or ():
             if isinstance(notice, dict):
-                self._on_notice(notice)
+                self._on_notice(notice, front)
         dialog = result.get("dialog")
         if isinstance(dialog, dict) and dialog.get("dialogMessage") is not None:
             self._last_dialog_message = str(dialog["dialogMessage"])
@@ -826,7 +840,7 @@ class Chrome(DriverInterface):
 
     @_network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
-        self._page_rpc("cdp.click", {"x": coor_x, "y": coor_y, "clickCount": 1})
+        self._page_rpc(_CDP_CLICK, {"x": coor_x, "y": coor_y, "clickCount": 1})
         self._capture_event(event_name)
 
     def _at_percentage(self, percentage_x: float, percentage_y: float, size: dict[str, int] | None = None) -> tuple[int, int]:
@@ -842,7 +856,7 @@ class Chrome(DriverInterface):
         event_name: str | None = None,
     ) -> None:
         x, y = self._at_percentage(percentage_x, percentage_y)
-        self._page_rpc("cdp.click", {"x": x, "y": y, "clickCount": int(repeat or 1)})
+        self._page_rpc(_CDP_CLICK, {"x": x, "y": y, "clickCount": int(repeat or 1)})
         self._capture_event(event_name)
 
     def _gesture_point(self, located: Any, *, scroll: bool = True, to_file_field: bool = False) -> tuple[int, int, int | None]:

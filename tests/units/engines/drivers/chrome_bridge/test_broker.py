@@ -7,6 +7,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import time
+from contextlib import ExitStack
 
 import pytest
 
@@ -134,6 +135,22 @@ def _answering_pid(client: BridgeClient) -> int | None:
         return client.health(timeout_s=1.0)["pid"]
     except BridgeError:
         return None
+
+
+def test_before_send_runs_again_when_the_target_reconnects(broker, client):
+    host = FakeExtensionHost()
+    attempts = 0
+    with ExitStack() as stack:
+        def before_send():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 2:
+                stack.enter_context(host)
+
+        result = client.request("page.click", target=host.instance_id, reconnect_timeout_s=3, before_send=before_send)
+        assert result == {"echo": "page.click"}
+        assert attempts == 2
+        assert len(host.received) == 1
 
 
 def test_default_survives_reconnect(broker, client, cli):

@@ -4,12 +4,14 @@ from __future__ import annotations
 import io
 import subprocess  # nosec B404
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.processes import pid_alive
+from optics_framework.engines.drivers import chrome, mac_front
 from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
@@ -38,6 +40,62 @@ class _Terminal(io.StringIO):
 
 def tab_handler(method: str, params: dict[str, Any]) -> Any:
     return TAB if method == "tabs.active" else {}
+
+
+@pytest.mark.parametrize("method", ["page.click", "cdp.click"])
+def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monkeypatch, method):
+    browser, windowless_app, visible_app = 101, 202, 303
+    front = visible_app
+
+    def handler(name, params):
+        nonlocal front
+        if name == "bridge.info":
+            return {"background": True}
+        if name == method and params.get("tabId") == 7:
+            front = browser
+            return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+        return tab_handler(name, params)
+
+    watches = []
+
+    def give_back(pid, watch_s, to_pid=None, *, owner):
+        watches.append((pid, to_pid))
+
+    def run_watches():
+        nonlocal front
+        # The last watcher launched can run first. Only visible apps appear in the fallback window stack.
+        while watches:
+            pid, target = watches.pop()
+            if front == pid:
+                front = target or visible_app
+
+    monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "front_pid", lambda: front)
+    monkeypatch.setattr(mac_front, "give_front_back", give_back)
+    host = FakeExtensionHost(handler=handler)
+    greeting = host.hello()
+    monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": browser})
+    with host:
+        driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+        try:
+            driver.launch_app()
+            run_watches()
+            front = windowless_app
+            if method == "page.click":
+                driver.press_element(ChromeElement.from_bridge({"ref": "r1", "selector": "#go"}))
+            else:
+                driver.press_coordinates(10, 20)
+            assert any(request["method"] == method for request in host.received)
+            run_watches()
+            assert front == windowless_app
+
+            # The next click has no popup notice. Its window can still take focus after the reply.
+            driver.press_coordinates(20, 30)
+            front = browser
+            run_watches()
+            assert front == visible_app
+        finally:
+            driver.terminate()
 
 
 def test_tab_lock_contention_and_dead_owner(broker, client):
