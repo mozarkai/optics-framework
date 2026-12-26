@@ -1241,10 +1241,10 @@ class FlowControl:
         self._get_or_create_session_elements().store(var_name, result)
         return result
 
-    def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:
+    def _api_named(self, identifier: str, api_data: ApiData | None = None) -> tuple[ApiCollection, ApiDefinition]:
         """The collection and the definition ``collection.api_name`` names."""
         collection_name, api_name = self._parse_api_identifier(identifier)
-        collection = self._get_api_collection(collection_name)
+        collection = self._get_api_collection(collection_name, api_data)
         return collection, self._get_api_definition(collection, api_name, collection_name)
 
     def _api_extracts(self, identifier: str | None, deferred: frozenset[str]) -> list[str]:
@@ -1303,17 +1303,19 @@ class FlowControl:
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
-        collection, api_def = self._api_named(api_identifier)
+        api_data = self.session.apis
+        collection, api_def = self._api_named(api_identifier, api_data)
         literals = _escaped_literals([api_def.endpoint, collection.global_headers, api_def.request.headers, api_def.request.body])
 
         try:
+            default_max_ms = self._default_api_max_ms(api_data)
             url, headers, payload = self._prepare_request_details(collection, api_def, literals)
         finally:
             self._forget_extracts(api_def)
         response, elapsed_ms = self._execute_request(url, headers, payload, api_def.request.method, api_def.request.timeout, literals)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
-            self._process_response(response, api_def, elapsed_ms)
+            self._process_response(response, api_def, elapsed_ms, default_max_ms)
         except Exception:
             self._forget_extracts(api_def)
             raise
@@ -1346,15 +1348,16 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Invalid API identifier format: '{identifier}'. Expected 'collection.api_name'.")
         return parts[0], parts[1]
 
-    def _get_api_collection(self, name: str) -> ApiCollection:
+    def _get_api_collection(self, name: str, api_data: ApiData | None = None) -> ApiCollection:
         """Retrieves an API collection from the session."""
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
-        if not isinstance(self.session.apis, ApiData):
+        api_data = self.session.apis if api_data is None else api_data
+        if not isinstance(api_data, ApiData):
             raise OpticsError(Code.E0702, message="session instance does not have a valid 'apis' attribute.")
-        collection = self.session.apis.collections.get(name)
+        collection = api_data.collections.get(name)
         if not collection:
-            collections = self.session.apis.collections
+            collections = api_data.collections
             more = utils.did_you_mean(name, list(collections)) if collections else " The project defines no API collections."
             raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{more}")
         return collection
@@ -1645,27 +1648,45 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
-        """Checks the response against its definition, then saves what it extracts to session elements."""
-        if not api_def.expected_result:
-            internal_logger.debug("No expected_result defined in API definition.")
-            return
+    def _default_api_max_ms(self, api_data: ApiData) -> int | None:
+        """Read the deadline from the same configuration as the API definition."""
+        try:
+            return api_data.default_max_ms
+        except ValueError as error:
+            raise OpticsError(Code.E0503, message=str(error)) from None
 
-        expected_status = api_def.expected_result.expected_status
-        if expected_status is not None and response.status_code != expected_status:
-            raise OpticsError(
-                Code.E0410,
-                message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
-            )
-        max_ms = api_def.expected_result.max_ms
+    @staticmethod
+    def _check_api_elapsed_limit(
+        api_def: ApiDefinition, elapsed_ms: float, default_max_ms: int | None,
+    ) -> None:
+        expected = api_def.expected_result
+        max_ms = expected.max_ms if expected is not None and expected.max_ms is not None else default_max_ms
         if max_ms is not None and elapsed_ms > max_ms:
             raise OpticsError(
                 Code.E0410,
                 message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
-        schema = api_def.expected_result.json_schema
-        if schema is None and not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+    def _process_response(
+        self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float,
+        default_max_ms: int | None = None,
+    ) -> None:
+        """Checks the response against its definition, then saves what it extracts to session elements."""
+        expected = api_def.expected_result
+        if expected is None and default_max_ms is None:
+            internal_logger.debug("No expected_result defined in API definition.")
+            return
+
+        expected_status = expected.expected_status if expected is not None else None
+        if expected_status is not None and response.status_code != expected_status:
+            raise OpticsError(
+                Code.E0410,
+                message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
+            )
+        self._check_api_elapsed_limit(api_def, elapsed_ms, default_max_ms)
+
+        schema = expected.json_schema if expected is not None else None
+        if expected is None or (schema is None and not (expected.extract or expected.jsonpath_assertions)):
             return
         response_data = self._parse_response_json(response, api_def.name)
         # Before the schema check, whose reason can quote a value an extract would store under a secret name.
