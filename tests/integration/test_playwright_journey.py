@@ -10,7 +10,6 @@ import json
 import os
 import pathlib
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -90,21 +89,6 @@ def _require_chromium():
         if os.environ.get("CI"):
             raise
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
-
-
-@pytest.fixture(scope="module")
-def full_chromium():
-    """Skip where only the headless shell is installed: it names itself HeadlessChrome in its client hints."""
-    async def launch():
-        async with playwright_api.async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True, channel="chromium")
-            await browser.close()
-    try:
-        asyncio.run(launch())
-    except Exception as e:
-        if os.environ.get("CI"):
-            raise
-        pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
 
 
 def _project(tmp_path, steps, config=CONFIG, launch_url=STORE_URL):
@@ -852,41 +836,6 @@ def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cann
     assert run_project(project, use_printer=False) is True
     assert launched == ["chromium", None]
     assert "headless" not in received[-1]["user-agent"].lower()
-
-
-@pytest.fixture
-def remote_headless_chromium(tmp_path, full_chromium):
-    """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
-    async def executable():
-        async with playwright_api.async_playwright() as pw:
-            return pw.chromium.executable_path
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    browser = subprocess.Popen(
-        [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
-         f"--user-data-dir={tmp_path / 'remote-profile'}", "--use-mock-keychain", "--password-store=basic", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.1)
-        else:
-            if os.environ.get("CI"):
-                pytest.fail("a headless Chromium would not open its debugging port")
-            pytest.skip("a headless Chromium would not open its debugging port")
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        browser.terminate()
-        try:
-            browser.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            browser.kill()
-            browser.wait()
 
 
 def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, site_headers, remote_headless_chromium):
