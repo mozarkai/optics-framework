@@ -408,13 +408,13 @@ class SessionManager(SessionHandler):
                 raise SessionLimitReached(self.limit)
             self._opening += 1
             ended = self._ended
-        session_id = str(uuid.uuid4())
-        store = ElementData() if devices and elements is None else elements
-        shared = (modules, store, apis, templates, error_definitions, open_devices)
-        # The session that holds a run's devices drives none itself, so it records none.
-        own_config = config.model_copy(update={"devices": {}, "audio_sources": []}) if devices else config
         session: Optional[Session] = None
         try:
+            session_id = str(uuid.uuid4())
+            store = ElementData() if devices and elements is None else elements
+            shared = (modules, store, apis, templates, error_definitions, open_devices)
+            # The session that holds a run's devices drives none itself, so it records none.
+            own_config = config.model_copy(update={"devices": {}, "audio_sources": []}) if devices else config
             session = Session(session_id, own_config, test_cases, *shared)
             for identifier in devices:
                 session.devices[identifier] = _device_session(session, identifier, config, shared)
