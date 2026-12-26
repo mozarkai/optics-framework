@@ -384,12 +384,9 @@ class ExecutionEngine:
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")
 
-        event_manager.start()
         output = resolve_output_mode(params.output)
         use_printer = output is OutputMode.TREE
         internal_logger.debug("Using output: %s for runner: %s", output.value, params.runner_type)
-        if prints_lines(output):
-            event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
         runner = RunnerFactory.create_runner(
             session, params.runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
         )
@@ -398,6 +395,9 @@ class ExecutionEngine:
             runner.result_printer.start_live()
 
         try:
+            event_manager.start()
+            if prints_lines(output):
+                event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
             await event_manager.publish_event(
                 _execution_event(params.session_id, EventStatus.RUNNING, f"Starting {params.mode} execution")
             )
