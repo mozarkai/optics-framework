@@ -206,6 +206,7 @@ def _network_action(method):
             return method(self, *args, **kwargs)
         network = self._network
         self._network_action_active = True
+        self._popup_watch_started = False
         try:
             if network is not None:
                 self._arm_network()
@@ -216,8 +217,8 @@ def _network_action(method):
             return result
         finally:
             self._network_action_active = False
-            if self.capabilities.background:
-                # The window can come to the front after the call returns, before a notice of its tab reaches the driver.
+            if self.capabilities.background and not self._popup_watch_started:
+                # Watch for a late popup, but never race a watcher that already knows the front app.
                 mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
 
     return marked
@@ -261,6 +262,7 @@ class Chrome(DriverInterface):
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
+        self._popup_watch_started = False
         self._held: dict[str, dict[str, Any]] = {}
         self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
 
@@ -526,6 +528,7 @@ class Chrome(DriverInterface):
         finally:
             if self.capabilities.background:
                 mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front, owner=self)
+                self._popup_watch_started = True
 
     def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):

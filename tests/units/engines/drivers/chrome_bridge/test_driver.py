@@ -51,16 +51,23 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         nonlocal front
         if name == "bridge.info":
             return {"background": True}
-        if name == method:
+        if name == method and params.get("tabId") == 7:
             front = browser
             return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
         return tab_handler(name, params)
 
+    watches = []
+
     def give_back(pid, watch_s, to_pid=None, *, owner):
+        watches.append((pid, to_pid))
+
+    def run_watches():
         nonlocal front
-        if front == pid:
-            # A windowless app never appears in the fallback window stack.
-            front = to_pid or visible_app
+        # The last watcher launched can run first. Only visible apps appear in the fallback window stack.
+        while watches:
+            pid, target = watches.pop()
+            if front == pid:
+                front = target or visible_app
 
     monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(mac_front, "front_pid", lambda: front)
@@ -72,13 +79,21 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         driver = Chrome({"capabilities": {**ATTACH, "background": True}})
         try:
             driver.launch_app()
+            run_watches()
             front = windowless_app
             if method == "page.click":
                 driver.press_element(ChromeElement.from_bridge({"ref": "r1", "selector": "#go"}))
             else:
                 driver.press_coordinates(10, 20)
             assert any(request["method"] == method for request in host.received)
+            run_watches()
             assert front == windowless_app
+
+            # The next click has no popup notice. Its window can still take focus after the reply.
+            driver.press_coordinates(20, 30)
+            front = browser
+            run_watches()
+            assert front == visible_app
         finally:
             driver.terminate()
 
