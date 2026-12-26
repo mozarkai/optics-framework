@@ -506,6 +506,89 @@ def test_a_secret_reaches_the_steps_and_the_saved_file_only_as_a_variable(deskto
     assert not any(reply.is_error for reply in replies)
 
 
+@pytest.mark.parametrize("token", ["session-fixture-2330", "session-fixture-${unknown}-2330"])
+def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatch, token):
+    from optics_framework.common.logging_config import mask_secrets
+    from optics_framework.common.models import ElementData
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
+    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Search"))
+    written = f"Bearer {token}"
+    logs = []
+    desktop.effect = lambda: logs.append(mask_secrets(written))
+
+    first, = _calls(_answer(written))
+    assert not first.is_error
+    assert written.replace("$", "$$") in _steps_of(S1)["modules_csv"]
+
+    elements.secrets.add(token)
+    batch = ("batch", {"steps": [{"tool": "type_text", "target": "Search", "text": written}]})
+    replies = _calls(batch, _answer("ordinary answer"), _answer(token))
+    assert not any(reply.is_error for reply in replies)
+    steps = _steps_of(S1)
+    saved = (pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps" / f"{S1}.json").read_text()
+    ended, = _calls(("terminate_session", {}))
+    assert not ended.is_error
+    assert "session-fixture-" not in json.dumps(steps) + saved + _shown(ended)
+    assert steps["modules_csv"].count("${secret_value_2}") == 2
+    assert "${secret_value}" in steps["modules_csv"]
+    assert "ordinary answer" in steps["modules_csv"]
+    assert "secret_value_2,<redacted>" in steps["elements_csv"]
+    assert _steps_of(S1) == steps
+    assert logs == [written, "Bearer ****", "Bearer ****", "Bearer ****"]
+    assert mask_secrets(written) == written
+
+
+def test_steps_identify_locators_that_need_repair_without_masking_replay_names(desktop, monkeypatch):
+    from optics_framework.common import logging_config
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    label = "privatecredential"
+    desktop.rows.append(_row(label, "button"))
+    replies = _calls(("tap", {"target": label}), _answer("@:private-answer"))
+    assert not any(reply.is_error for reply in replies)
+    elements.secrets.update({label, "v1"})
+    monkeypatch.setattr(logging_config, "_process_order", ("secret_value",))
+    steps = _steps_of(S1)
+    assert label not in json.dumps(steps)
+    assert "${v2}" in steps["modules_csv"]
+    assert "v2,<redacted>" in steps["elements_csv"]
+    assert any("v2" in note and "locator" in note for note in steps["notes"])
+    assert "privatecredential_button" in mcp_server._STATES[S1].session.recorder.elements
+    assert any("${secret_value}" in note for note in steps["notes"])
+
+
+@pytest.mark.parametrize("locator", ["css=.save", "/hierarchy/save"])
+def test_a_literal_locator_fallback_is_not_a_module_reference(desktop, monkeypatch, locator):
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    label = "${unknown}"
+    token = "session\"fixture-token'abc"
+    button = _row(label, "Button")
+    button["loc"] = locator if locator.startswith("css=") else ""
+    button["locators"] = [locator]
+    button["extra"]["resource-id"] = f"prefix-{token}-suffix"
+    desktop.rows.append(button)
+    reply, = _calls(("tap", {"target": label}))
+    assert not reply.is_error
+    before = _steps_of(S1)["elements_csv"]
+    assert label in before
+    assert "fixture-token" in before
+    elements.secrets.update({label, token})
+    steps = _steps_of(S1)
+    assert label not in json.dumps(steps)
+    assert "fixture-token" not in json.dumps(steps)
+    assert locator in steps["elements_csv"]
+    assert any("locator" in note for note in steps["notes"])
+
+
 def _trajectory_of(sid):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
@@ -733,3 +816,18 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def test_recording_avoids_references_that_are_themselves_session_secrets(desktop, monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    answer, = _calls(_answer("Bearer session-fixture-2330"))
+    assert not answer.is_error
+    elements.secrets.update({"session-fixture-2330", "${secret_value}", "${v1}"})
+    steps = _steps_of(S1)
+    assert all(secret not in json.dumps(steps) for secret in elements.secrets)
+    assert "${v2}" in steps["modules_csv"]
+    assert "v2,<redacted>" in steps["elements_csv"]
+    assert any("${v2}" in note for note in steps["notes"])

@@ -380,7 +380,12 @@ def xpath_literal(text: str) -> str:
         return f'"{text}"'
     if "'" not in text:
         return f"'{text}'"
-    return "concat(" + ", '\"', ".join(f'"{p}"' for p in text.split('"')) + ")"
+    return f'concat("{xpath_concat_value(text)}")'
+
+
+def xpath_concat_value(text: str) -> str:
+    """A fragment inside the double-quoted arguments of an XPath concat literal."""
+    return text.replace('"', '", \'"\', "')
 
 
 def dom_text_xpath(text: str) -> str:
