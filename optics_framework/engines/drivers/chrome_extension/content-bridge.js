@@ -44,11 +44,31 @@
     return String(text || '').replace(/\s+/g, ' ').trim();
   }
 
+  // Scripts written without spaces between words (Thai, Lao, Myanmar, Khmer, kana, CJK), as in text_match.py: each of
+  // their characters is a word of its own, so it carries no other word on.
+  const UNSPACED = /[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F\u{20000}-\u{3FFFF}]/u;
+  const JOINS_WORD = `(?!${UNSPACED.source})[\\p{L}\\p{N}\\p{M}_]`;
+  const STARTS_IN_WORD = new RegExp(`^${JOINS_WORD}`, 'u');
+  const ENDS_IN_WORD = new RegExp(`${JOINS_WORD}$`, 'u');
+  let lastWords = null;
+
+  // The words of `needle` whole and side by side, in any case, so Pin is not in Unpin. Only a side where the needle
+  // starts or ends inside a word is guarded, so C++ and (beta) still match. A lookup tests one needle against every
+  // element, so its pattern is kept.
+  function wholeWords(needle) {
+    if (lastWords?.needle !== needle) {
+      const before = STARTS_IN_WORD.test(needle) ? `(?<!${JOINS_WORD})` : '';
+      const after = ENDS_IN_WORD.test(needle) ? `(?!${JOINS_WORD})` : '';
+      lastWords = { needle, pattern: new RegExp(before + needle.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&') + after, 'iu') };
+    }
+    return lastWords.pattern;
+  }
+
   function matchText(haystack, needle, exact) {
     const left = normalizeSpace(haystack);
     const right = normalizeSpace(needle);
     if (!right) return false;
-    return exact ? left === right : left.toLowerCase().includes(right.toLowerCase());
+    return exact ? left === right : wholeWords(right).test(left);
   }
 
   const MAX_SHADOW_STEPS = 4;
@@ -495,7 +515,7 @@
     if (kind === 'label') return labelMatches(all, value, exact, keep);
     const passes = exact ? [true] : [true, false];
     if (kind === 'text') return firstNonEmpty(passes.map((isExact) => () => keep(mostSpecificTextMatches(all, value, isExact))));
-    // Auto / bare text: exact match first, then substring (unless exact=true).
+    // Auto / bare text: exact match first, then whole words (unless exact=true).
     return firstNonEmpty(passes.flatMap((isExact) => autoPasses(all, value, isExact, keep)));
   }
 

@@ -1041,6 +1041,34 @@ def test_run_project_with_chrome_and_chrome_screen(bridge, tmp_path):
     assert run_project(str(project), use_printer=False) is True
 
 
+@pytest.mark.parametrize(("step", "passes"), [
+    pytest.param("Press Element,Save", True, id="a-word-of-save-changes"),
+    pytest.param("Assert Presence,4041 placed,1", True, id="words-side-by-side"),
+    pytest.param("Press Element,Pin", False, id="pin-in-unpin"),
+    pytest.param("Press Element,PIN", False, id="pin-in-unpin-shown-in-capitals"),
+    pytest.param("Assert Presence,successful,1", False, id="successful-in-unsuccessful"),
+    pytest.param("Assert Presence,404,1", False, id="404-in-4041"),
+])
+def test_unquoted_text_matches_whole_words_only(bridge, tmp_path, step, passes):
+    url, _ = bridge.url("words.html")
+    # The rows that must miss wait out the element timeout, 10 s by default.
+    caps = {**CAPS, "element_timeout_ms": 2000}
+    files = {
+        "config.yaml": json.dumps({
+            "driver_sources": [{"chrome": {"enabled": True, "capabilities": caps}}],
+            "elements_sources": [{"chrome_screen": {"enabled": True}}],
+        }),
+        "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Page\nWords,Journey\nSuite Teardown,Close Page\n",
+        "modules/modules.csv": (
+            f"module_name,module_step,param_1,param_2\nOpen Page,Launch App,{url}\nJourney,{step}\nClose Page,Close And Terminate App\n"
+        ),
+    }
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    assert run_project(str(tmp_path), use_printer=False) is passes
+
+
 # Wait For Response reads the shop's network page, which the Playwright and Selenium journeys read too, through the
 # extension's debugger session on the tab.
 NETWORK_CAPS = {**CAPS, "capture_responses": True}
