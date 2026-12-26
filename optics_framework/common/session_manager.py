@@ -279,7 +279,25 @@ class Session:
                 finalizers.append(finish)
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
-        await asyncio.to_thread(self._start_driver_artifacts, finalizers)
+        acquired: list[Callable[[bool], list[Path]]] = []
+        starting = asyncio.create_task(asyncio.to_thread(self._start_driver_artifacts, acquired))
+
+        async def finish_abandoned() -> None:
+            try:
+                await starting
+            finally:
+                await self.finish_run_artifacts(acquired, failed=True)
+
+        try:
+            await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            # Cancelling the await does not stop the thread from acquiring artifacts.
+            await asyncio.shield(finish_abandoned())
+            raise
+        except BaseException:
+            finalizers.extend(acquired)
+            raise
+        finalizers.extend(acquired)
 
     def start_run_artifacts_sync(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         self._start_driver_artifacts(finalizers)
