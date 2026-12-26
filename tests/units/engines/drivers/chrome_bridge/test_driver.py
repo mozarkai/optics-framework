@@ -4,13 +4,14 @@ from __future__ import annotations
 import io
 import subprocess  # nosec B404
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.processes import pid_alive
-from optics_framework.engines.drivers import mac_front
+from optics_framework.engines.drivers import chrome, mac_front
 from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
@@ -61,6 +62,7 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             # A windowless app never appears in the fallback window stack.
             front = to_pid or visible_app
 
+    monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(mac_front, "front_pid", lambda: front)
     monkeypatch.setattr(mac_front, "give_front_back", give_back)
     host = FakeExtensionHost(handler=handler)

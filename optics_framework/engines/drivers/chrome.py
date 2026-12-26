@@ -50,6 +50,7 @@ _MATCHES = 50
 
 _TABS_CLOSE = "tabs.close"
 _BRIDGE_INFO = "bridge.info"
+_CDP_CLICK = "cdp.click"
 _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
@@ -309,7 +310,7 @@ class Chrome(DriverInterface):
             front = mac_front.front_pid()
 
         # A user can switch apps while a disconnected extension is coming back.
-        watch_click = self._browser_pid is not None and method in {"page.click", "cdp.click"}
+        watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
         result = self._client.request(
             method,
             self._payload(params, timeout_ms),
@@ -836,7 +837,7 @@ class Chrome(DriverInterface):
 
     @_network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
-        self._page_rpc("cdp.click", {"x": coor_x, "y": coor_y, "clickCount": 1})
+        self._page_rpc(_CDP_CLICK, {"x": coor_x, "y": coor_y, "clickCount": 1})
         self._capture_event(event_name)
 
     def _at_percentage(self, percentage_x: float, percentage_y: float, size: dict[str, int] | None = None) -> tuple[int, int]:
@@ -852,7 +853,7 @@ class Chrome(DriverInterface):
         event_name: str | None = None,
     ) -> None:
         x, y = self._at_percentage(percentage_x, percentage_y)
-        self._page_rpc("cdp.click", {"x": x, "y": y, "clickCount": int(repeat or 1)})
+        self._page_rpc(_CDP_CLICK, {"x": x, "y": y, "clickCount": int(repeat or 1)})
         self._capture_event(event_name)
 
     def _gesture_point(self, located: Any, *, scroll: bool = True, to_file_field: bool = False) -> tuple[int, int, int | None]:
