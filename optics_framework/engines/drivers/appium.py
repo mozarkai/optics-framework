@@ -42,7 +42,7 @@ from optics_framework.common.driver_interface import DriverInterface, StepObserv
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
-from optics_framework.common import test_context, utils
+from optics_framework.common import accessibility, test_context, utils
 from optics_framework.common.utils import (
     DEFAULT_APPIUM_URL,
     SESSION_ID_CAPS,
@@ -2572,6 +2572,11 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    @supported_on(ANDROID, TIZEN, WEBOS)
+    def audit_accessibility(self, label: str = "") -> dict[str, Any]:
+        """Audit the current TV tree without sending keys; a TV web app's DOM arrives as XML from ``page_source``."""
+        return accessibility.audit_tv_screen(self.page_source(), self._active_platform(), self.is_web_ui(), label)
 
     @supported_on(*MOBILE)
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:

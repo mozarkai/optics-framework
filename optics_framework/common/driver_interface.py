@@ -302,6 +302,10 @@ class DriverInterface(ABC):
         """Choose ``option`` in a native list, or raise if selection fails. Return False for other controls."""
         return False
 
+    def audit_accessibility(self, label: str = "") -> dict[str, Any]:
+        """Check the current screen for accessibility problems and return the shared check result."""
+        self._unsupported("audit_accessibility")
+
     def supports(self, capability: str) -> bool:
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
         return not _only_refuses(getattr(type(self), capability))
