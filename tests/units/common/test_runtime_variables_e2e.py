@@ -501,6 +501,7 @@ def test_run_loop_binds_the_ninth_pair(run, device, dry):
 @pytest.mark.parametrize("step, message", [
     (("Run Loop", "Body"), "requires a count or at least one variable-iterable pair"),
     (("Run Loop", "target=Body", "${user}", "a|b"), "multiple values for argument 'target'"),
+    (("Run Loop", "${user}", "a|b", "target=Body"), "multiple values for argument 'target'"),
     (("Invoke API", "${api}", "api_identifier=x.y"), "Invoke API cannot take these params"),
 ])
 def test_invalid_keyword_arguments_fail_before_execution(run, device, tmp_path, dry, step, message):

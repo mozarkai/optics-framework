@@ -317,6 +317,14 @@ class SetupGuard:
             self._blocked[CaseKind.TEST] = f"Setup failed: {failure}"
 
 
+def _check_raw_positions(name: str, method: Callable, written: list[str]) -> None:
+    """A named argument can shift a raw position. Reject a collision before looking up a variable as an element."""
+    if utils.raw_param_indices(method):
+        positional, named = split_params_by_signature(method, written)
+        if positional and named:
+            bind_params(name, method, positional, named)
+
+
 def run_step(name: str, method: Callable, candidates: list[list[Any]], elements: ElementData, store_as: str | None) -> dict[str, str]:
     def attempt(combo: fallback.Combo) -> dict[str, str]:
         positional, keywords = step_arguments(method, combo, elements)
@@ -667,15 +675,16 @@ class TestRunner(Runner):
 
     async def _build_param_candidates(self, keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler):
         try:
+            _check_raw_positions(keyword_node.name, method, params)
             return step_candidates(method, params, self.elements)
         except OpticsError as error:
-            await self._handle_element_not_found(keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler)
+            await self._handle_param_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler)
             return None
 
-    async def _handle_element_not_found(self, keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler):
+    async def _handle_param_failure(self, keyword_node, module_node, keyword_result, start_time, test_case_result, error, capture_handler):
         keyword_node.state = State.COMPLETED_FAILED
         reason = error.summary
-        self._note_failure(reason, Code.E0201, hint=error.own_hint)
+        self._note_failure(reason, error.code, hint=error.own_hint)
         keyword_result.reason = reason
         keyword_result.hint = self._last_failure_hint or ""
         await self._send_event(
@@ -683,7 +692,7 @@ class TestRunner(Runner):
             keyword_node,
             EventStatus.FAIL,
             reason,
-            code=Code.E0201,
+            code=error.code,
             parent_id=module_node.id,
             start_time=start_time,
             end_time=time.time(),
@@ -1098,6 +1107,8 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        if method is not None:
+            _check_raw_positions(keyword_node.name, method, written)
         # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
         self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
