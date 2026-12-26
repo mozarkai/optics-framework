@@ -1,7 +1,6 @@
 import itertools
 import re
 import threading
-from functools import partial
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
@@ -11,7 +10,7 @@ from optics_framework.common.logging_config import execution_logger, internal_lo
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
-from optics_framework.common.text_match import close_label, holds_phrase, same_label
+from optics_framework.common.text_match import holds_phrase, same_label
 from optics_framework.common.xpath_index import XPathIndex
 
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
@@ -120,14 +119,6 @@ _QUOTED_LITERAL_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
 _SIBLING_PLACE_RE = re.compile(r"\[\s*\d+\s*\]")
 _MATCH_PLACE_RE = re.compile(r"\(//(?P<step>[^/()]+)\)\[\d+\]")
 _EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:\[[^\[\]]*\])*/")
-
-
-_POSITION_RE = re.compile(r"\[\s*\d|\b(?:last|position)\s*\(")
-
-
-def _is_positional(xpath: str) -> bool:
-    """True when the XPath picks by position, as ``(//x[@text="a"])[2]`` or ``[position()=2]``: the attribute step would drop it."""
-    return bool(_POSITION_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
 
 
 def _is_exact_only_xpath(xpath: str) -> bool:
@@ -408,12 +399,8 @@ def _same_attribute(attr: str, have: str, wanted: str) -> bool:
     return name == have_name and _same_app(package, have_package)
 
 
-def _close_attribute(attr: str, have: str, wanted: str) -> bool:
-    return attr != "resource-id" and utils.close_text(have, wanted)
-
-
 # A press that finds no label as written tries these in order, the closest first.
-_NEAR_RULES: tuple[Callable[[str, str], bool], ...] = (same_label, close_label, holds_phrase)
+_NEAR_RULES: tuple[Callable[[str, str], bool], ...] = (same_label, holds_phrase)
 
 
 def _press_rules(element: str, strict: bool) -> list[Callable[[str, str], bool]]:
@@ -427,12 +414,7 @@ def _warn_replaced(element: str, locator: str) -> None:
     execution_logger.warning(f"'{element}' is not on the screen as written; using '{locator}'.")
 
 
-def _holds(attr: str, have: str, wanted: str) -> bool:
-    """A resource-id holds ``wanted`` anywhere, as ``btn_login`` in ``btn_login2``; a label holds a phrase of its words."""
-    return wanted in have if attr == "resource-id" else holds_phrase(have, wanted, ignore_case=False)
-
-
-# The namespace of the functions a loosened XPath calls.
+# The namespace of the function a normalized XPath calls.
 _OPTICS_NS = "urn:optics"
 
 
@@ -521,49 +503,23 @@ class UIHelper:
             raise OpticsError(Code.E0403, message="The page source is empty.")
         return tree, page_source
 
-    def _xpath_match_steps(self, xpath: str, strict: bool) -> list[tuple[str, Callable[[str], str | None]]]:
-        steps = [("exact", self.find_exact)]
-        if _is_exact_only_xpath(xpath):
-            return steps
-        steps.append(("relative", self.find_relative))
-        if strict:
-            return steps
-        loosened = (("normalized", _same_attribute), ("typo", _close_attribute), ("partial", _holds))
-        steps += [(name, partial(self._find_loosened, test=test)) for name, test in loosened]
-        if not _is_positional(xpath):
-            steps.append(("attribute", self.find_attribute_match))
-        return steps
-
-    @staticmethod
-    def _try_xpath_match(name: str, matcher: Callable[[str], str | None], xpath: str) -> str | None:
-        try:
-            found = matcher(xpath)
-        except Exception as e:
-            internal_logger.debug(f"Error in {name} match for XPath '{xpath}': {e}")
-            return None
-        if found and name != "exact":
-            execution_logger.warning(f"XPath '{xpath}' is not on the screen as written; using '{found}' ({name} match).")
-        return found or None
-
     def find_xpath(self, xpath, strict: bool = False):
-        internal_logger.debug(f"Finding Xpath {xpath}...")
-        _, time_stamp = (
-            self.get_page_source()
-        )
+        """``xpath`` and the read's time stamp when the page has it as written, else, unless ``strict``, an XPath of the
+        element whose attributes read the same once normalized; ``(None, None)`` when there is neither."""
+        _, time_stamp = self.get_page_source()
+        if self.find_exact(xpath):
+            return xpath, time_stamp
+        if strict or _is_exact_only_xpath(xpath):
+            return None, None
         try:
-            for name, matcher in self._xpath_match_steps(xpath, strict):
-                found_xpath = self._try_xpath_match(name, matcher, xpath)
-                if found_xpath:
-                    return found_xpath, time_stamp
-            internal_logger.debug(
-                f"No match found for XPath '{xpath}' after applying all strategies."
-            )
+            found = self._find_normalized(xpath)
+        except etree.XPathError as e:
+            internal_logger.debug(f"Cannot normalize XPath '{xpath}': {e}")
             return None, None
-        except Exception as e:
-            internal_logger.debug(
-                f"Unexpected error in find_xpath for XPath '{xpath}': {str(e)}"
-            )
+        if found is None:
             return None, None
+        _warn_replaced(xpath, found)
+        return found, time_stamp
 
     def find_exact(self, xpath):
         try:
@@ -575,72 +531,24 @@ class UIHelper:
             internal_logger.debug(f"Exact match error: {e}")
         return None
 
-    def find_relative(self, xpath):
-        relative_xpath = self.make_relative(xpath)
-        internal_logger.debug(f"Relative XPath: {relative_xpath}")
-        try:
-            elements = self.root.xpath(relative_xpath)
-            if elements:
-                internal_logger.debug(
-                    f"Relative match found, element type: {type(elements[0])}"
-                )
-                return self.simplify_xpath(elements[0])
-        except Exception as e:
-            internal_logger.debug(f"Relative match error: {e}")
-        return None
-
-    def make_relative(self, xpath):
-        """Collapse intermediate elements into a relative Android/iOS XPath without redundant ``//``."""
-        parts = xpath.split("/")
-        simplified = []
-
-        for part in parts:
-            if not part:
-                continue
-
-            if part.startswith(("android.widget", "XCUIElementType")):
-                if simplified and simplified[-1].startswith("//"):
-                    simplified.append(part)
-                else:
-                    simplified.append("//" + part)
-            else:
-                simplified.append(part)
-
-        return "/".join(simplified)
-
-    def _find_loosened(self, xpath: str, test: Callable[[str, str, str], bool]) -> str | None:
-        """The XPath with each ``@attr="value"`` it names loosened to ``test(attr, have, value)``. The test runs inside the
-        XPath, so ``or`` and a position such as ``[2]`` keep their meaning."""
+    def _find_normalized(self, xpath: str) -> str | None:
+        """The element ``xpath`` finds with each ``@attr="value"`` it names compared by ``_same_attribute``. The comparison
+        runs inside the XPath, so ``or`` and a position such as ``[2]`` keep their meaning."""
         loose = xpath
         for attribute in ("content-desc", "resource-id", "name", "value", "label", "text"):
             value = self.extract_attribute(xpath, attribute)
             if not value:
                 continue
             for quote in "\"'":
-                loose = loose.replace(f"@{attribute}={quote}{value}{quote}", f"o:test(@{attribute}, {quote}{value}{quote}, '{attribute}')")
+                loose = loose.replace(f"@{attribute}={quote}{value}{quote}", f"o:same(@{attribute}, {quote}{value}{quote}, '{attribute}')")
         if loose == xpath:
             return None
         found = self.root.xpath(loose, namespaces={"o": _OPTICS_NS}, extensions={
-            (_OPTICS_NS, "test"): lambda _, values, wanted, attr: any(test(attr, str(have), wanted) for have in values)
+            (_OPTICS_NS, "same"): lambda _, values, wanted, attr: any(_same_attribute(attr, str(have), wanted) for have in values)
         })
-        element = next((node for node in found if isinstance(node, etree._Element)), None)
+        nodes = found if isinstance(found, list) else []  # count() and the like return a number
+        element = next((node for node in nodes if isinstance(node, etree._Element)), None)
         return None if element is None else self.simplify_xpath(element)
-
-    def find_attribute_match(self, xpath):
-        """The first element with an attribute of the XPath that reads the same, a resource-id in another build of the app
-        included, else the first with typos."""
-        wanted = {
-            attr: value
-            for attr in ("resource-id", "content-desc", "text", "value", "name", "label")
-            if (value := self.extract_attribute(xpath, attr))
-        }
-        if not wanted or self.root is None:
-            return None
-        for test in (_same_attribute, _close_attribute):
-            for element in self.root.findall(".//*"):
-                if any((have := element.get(attr)) and test(attr, have, value) for attr, value in wanted.items()):
-                    return self.simplify_xpath(element)
-        return None
 
     def extract_attribute(self, xpath, attribute):
         marker = f"@{attribute}="
@@ -691,7 +599,7 @@ class UIHelper:
         return None
 
     def get_locator_and_strategy(self, element, strict: bool = False):
-        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized, with typos, or
+        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized or
         holding ``element`` as a phrase of two or more words."""
         _, time_stamp = self.get_page_source()
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]

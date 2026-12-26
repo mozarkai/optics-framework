@@ -123,10 +123,6 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
     assert (caught.value.code, caught.value.message) == (Code.E0401, f"Element '{text}' is visible but expected invisible.")
 
 
-def test_a_presence_check_still_finds_a_close_text(account_screen):
-    assert account_screen.assert_presence("Account Not Fund", "0") is True
-
-
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):
     phone = Phone([Node("Groceries", (50, 20)), Node("Groceries", (50, 40)), Node("Done", (50, 60)), Node("Done", (50, 80))])
     optics = optics_over(action_keyword=phone_keywords(phone, tmp_path).action_keyword)

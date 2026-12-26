@@ -15,8 +15,9 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
-    one_capture_per_source, read_again,
+    including_alerts, one_capture_per_source, read_again,
 )
+from optics_framework.common.driver_interface import AlertButton, nth_press
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, trajectory, utils
@@ -312,7 +313,7 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source, self.text_detection, self.image_detection, driver=self.driver
         )
         session_config = builder.session_config
         self._event_sdk = builder.event_sdk
@@ -322,16 +323,15 @@ class ActionKeyword:
         self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
-        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
+        self._decider: Decider = builder.get_decider()
+        self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run, decider=self._decider)
         # AI self-heal (last-resort fallback). Inert unless explicitly toggled on AND an
         # llm_models entry is enabled. Fetching the LLM is guarded: a misconfiguration
         # (e.g. the engine's optional extra missing) must disable the feature, not
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
-        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
-            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -360,7 +360,7 @@ class ActionKeyword:
         self._recent_steps.append((func_name, [str(element), *map(str, args), *typed]))
 
     def _ai_self_heal(
-        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None, act_ran: bool = False
     ) -> bool:
         """Last-resort AI recovery after every locate strategy failed. Returns True if healed.
 
@@ -387,6 +387,7 @@ class ActionKeyword:
             failed_strategies=sorted(
                 {type(s).__name__ for s in self.strategy_manager.locator_strategies}
             ),
+            act_ran=act_ran,
         )
         if self._ai_healer is None:
             self._ai_healer = AISelfHealHandler(
@@ -399,7 +400,7 @@ class ActionKeyword:
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         started = time.time()
-        with changing_screen(), keyword_outcome.apart():
+        with changing_screen(), keyword_outcome.apart(), including_alerts(False):
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
@@ -539,6 +540,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -552,6 +554,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        ``heal=False`` is for a keyword that no self-heal keyword can redo, so a heal never reports it done.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -572,7 +575,8 @@ class ActionKeyword:
                     later=() if is_aoi_used else fallback.later_values(element),
                 )
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
+                    value=value, heal=heal,
                 )
 
         return self._popup_step(func_name, element, attempt)
@@ -691,8 +695,7 @@ class ActionKeyword:
         value: str | None = None,
         heal: bool = True,
     ) -> Any:
-        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure. ``heal=False`` is for a
-        keyword that self-heal cannot redo, so a heal never reports it done."""
+        """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -744,7 +747,7 @@ class ActionKeyword:
         if not heal:
             return False
         seed = self._fresh_screenshot() if dismissed else screenshot_np
-        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value)
+        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value, act_ran=act_ran)
 
     @staticmethod
     def _after_failed_acts(
@@ -809,18 +812,30 @@ class ActionKeyword:
     def _popup_run_module(self, name: str) -> None:
         if self._module_runner is None:
             raise OpticsError(Code.E0601, message=f"Module '{name}' cannot run: these keywords were not built with build_keywords.")
-        self._module_runner(name)
+        with including_alerts(False):
+            self._module_runner(name)
+
+    def _answer_alert(self, label: str, count: int = 1, event_name: Optional[str] = None) -> None:
+        """Press ``label`` on the open system alert through the routed driver."""
+        internal_logger.info(f"Pressing '{label}' on the system alert")
+        for done in range(count):
+            with nth_press(done, count):
+                self.driver.answer_alert(label)
+        if event_name and self._event_sdk is not None:
+            self._event_sdk.capture_event(event_name)
 
     def _popup_tap(self, target: str) -> bool:
         """Tap ``target`` through the locate ladder and the driver. Not through press_element, which would ask the guard again."""
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label)
+            elif isinstance(located, tuple):
                 self.driver.press_coordinates(*located)
             else:
                 self.driver.press_element(located, 1)
 
         # The popup's target is not the step's element, so its lookups and errors belong to no step.
-        with keyword_outcome.apart():
+        with keyword_outcome.apart(), including_alerts():
             try:
                 for result in self.strategy_manager.locate(target):
                     if self._act_on(result, act, target, "popup", False)[1] is None:
@@ -848,7 +863,7 @@ class ActionKeyword:
         return check
 
     def _popup_before_self_heal(self, retry: bool = True) -> bool:
-        """A popup may be why nothing was found: retry the step once a rule has dismissed it, or fail the step here
+        """A popup may be why nothing was found: retry the step once a rule or the model has dismissed it, or fail the step here
         rather than let self-heal guess at a screen nobody planned for. With ``retry`` off, because an act ran and
         failed and a retry could repeat it, True says a popup was dismissed."""
         if not self._popup.active:
@@ -887,7 +902,9 @@ class ActionKeyword:
         count, dx, dy = _repeat(repeat), _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
 
         def act(located: Any) -> None:
-            if isinstance(located, tuple):
+            if isinstance(located, AlertButton):
+                self._answer_alert(located.label, count, event_name=event_name)
+            elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
                 self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
@@ -895,10 +912,11 @@ class ActionKeyword:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
 
-        self._locate_and_act(
-            element, "press_element", act, (repeat, offset_x, offset_y),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
-        )
+        with including_alerts():
+            self._locate_and_act(
+                element, "press_element", act, (repeat, offset_x, offset_y),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            )
 
     def long_press_element(
         self, element: str, duration: str = "1", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -947,7 +965,7 @@ class ActionKeyword:
             if event_name:
                 self._event_sdk.capture_event(event_name)
 
-        self._locate_and_act(element, "upload_file", act, (paths,), index=index)
+        self._locate_and_act(element, "upload_file", act, (paths,), index=index, heal=False)
 
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """
@@ -1764,7 +1782,7 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "clear_element_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), heal=False,
         )
 
     def get_text(self, element: str, index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
@@ -1793,7 +1811,7 @@ class ActionKeyword:
 
         return self._locate_and_act(
             element, "get_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=False,
         )
 
     def sleep(self, duration: str) -> None:

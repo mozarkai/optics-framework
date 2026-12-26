@@ -42,7 +42,7 @@ ai_self_heal: false
 # self-heal or an optics live instruction needs; any failure keeps every step.
 # decision_models:
 #   timeout_s: 10            # per decision; a later reply is dropped
-#   max_decisions: 50        # per run; an identical situation reuses its answer and costs nothing
+#   max_decisions: 50        # per feature and run; an identical situation reuses its answer and costs nothing
 #   max_context_chars: 20000 # what a model reads is cut to this, after secret values are masked
 #   features:
 #     recording_cleanup:

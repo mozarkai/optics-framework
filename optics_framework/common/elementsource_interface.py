@@ -92,6 +92,11 @@ class ElementSourceInterface(ABC):
         """Return ``(page_source, timestamp)`` for the current screen."""
         raise NotImplementedError(f"{self.__class__.__name__} does not support get_page_source")
 
+    def get_shown_text(self) -> Optional[str]:
+        """The text the screen shows, one line for each separate text, from a source that can ask what is hidden;
+        ``None`` when only the page source can tell."""
+        return None
+
     def assert_elements_visible(self, elements: Any, timeout: int = 30, rule: str = 'any') -> Any:
         """Assert that elements are currently rendered/visible on screen."""
         raise NotImplementedError(f"{self.__class__.__name__} does not support assert_elements_visible")

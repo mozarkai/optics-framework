@@ -173,7 +173,7 @@ Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.
 - **Screenshots** of each step that finds an element, with a box around what Optics found.
-- **Detected errors.** Put an `error_definitions.csv` in the project and Optics reads the last screen for crash dialogs, `Session expired` and other messages. A match adds a failure to the JUnit report, with no assertion. See [error detection](https://optics-framework.org/docs/run/error-detection?ref=readme).
+- **Detected errors.** Put an `error_definitions.csv` in the project and Optics reads the last screen for crash dialogs, `Session expired` and other messages. A match string counts only as whole words of one text that shows, in any case; a web page's hidden text does not count. A match adds a failure to the JUnit report, with no assertion. See [error detection](https://optics-framework.org/docs/run/error-detection?ref=readme).
 
 `optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
 
@@ -203,9 +203,9 @@ BLE sessions with OCR can also dismiss known popups through `popup_rules`. Match
 `detect.text_contains` and tap the text in
 `action.target`. Each dismissal check captures a new screen; failed OCR reads cannot
 confirm dismissal. Low-confidence OCR noise is filtered out as an empty screen.
-Resource-ID and XPath rules do not match on BLE. Unknown-popup detection recognizes only separated top
-banners with an isolated Dismiss, Close, Not now or Maybe later control; use a named rule for
-sheets and other overlays.
+Resource-ID and XPath rules do not match on BLE. Text alone does not show what is a popup, so on
+BLE only a named rule or the `popup_handling` model (`decision_models` in the
+[configuration reference](https://optics-framework.org/docs/reference/config?ref=readme)) handles one.
 
 `config.yaml` sets the driver and how to find elements. Each section is a list in order of priority, and each entry has an `enabled` flag. Enable a second driver and it becomes a fallback.
 

@@ -7,8 +7,6 @@ from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
 
-from rapidfuzz import fuzz
-
 # Scripts written without spaces between words: each character is a token there.
 _UNSPACED = (
     (0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x31F0, 0x31FF),
@@ -68,8 +66,6 @@ _LOOK_ALIKES = str.maketrans(
     | dict.fromkeys("‐‑‒–—−", "-")
 )
 _JOINING_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
-# A word with one of these in front reads as its opposite, though it is only a few letters away.
-_OPPOSING_PREFIXES = ("un", "dis", "de", "in", "im", "ir", "il", "non", "mis", "re")
 
 
 def _visible(text: str) -> str:
@@ -104,34 +100,6 @@ def holds_phrase(have: str, wanted: str, ignore_case: bool = True) -> bool:
     such as ``Login, it appears you already have an account``."""
     words = _label_words(wanted, ignore_case)
     return sum(_in_word(word[0]) for word in words) >= 2 and holds_words(have, wanted, ignore_case)
-
-
-def close_label(have: str, wanted: str) -> bool:
-    """Whether ``have`` is ``wanted`` with typos: the same words in order, where each word that differs has four or more
-    letters, scores 80 against its pair and is not its pair with a prefix such as ``un``. Numbers and signs must be equal."""
-    have_words, wanted_words = _typo_words(have), _typo_words(wanted)
-    return bool(wanted_words) and len(have_words) == len(wanted_words) and all(map(_typo, have_words, wanted_words))
-
-
-def _typo_words(text: str) -> list[str]:
-    key = _label_key(text)
-    return [key[start:end] for start, end in token_spans(key) if not _droppable(key, start, end)]
-
-
-def _droppable(key: str, start: int, end: int) -> bool:
-    """A mark between words, such as a comma; a sign and a mark beside a digit, as in ``1.5`` or ``10:30``, are kept."""
-    piece, beside = key[start:end], key[start - 1:start] + key[end:end + 1]
-    return piece not in "%-" and all(unicodedata.category(char)[0] == "P" for char in piece) and not any(c.isdigit() for c in beside)
-
-
-def _typo(have: str, wanted: str) -> bool:
-    if have == wanted:
-        return True
-    if not (have.isalpha() and wanted.isalpha()) or min(len(have), len(wanted)) < 4:
-        return False
-    if any(have == prefix + wanted or wanted == prefix + have for prefix in _OPPOSING_PREFIXES):
-        return False
-    return round(fuzz.ratio(have, wanted)) >= 80
 
 
 def _label_words(text: str, ignore_case: bool) -> list[str]:

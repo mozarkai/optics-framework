@@ -658,8 +658,8 @@ class CSVDataReader(DataReader):
     def read_error_definitions(self, file_path: str) -> dict:
         """Read error_code, match_string, description, severity columns from a CSV file.
 
-        ``match_string`` is matched as a case-insensitive substring against
-        on-screen text (not a regex). Each row is one definition, so rows that
+        ``match_string`` is matched against each on-screen text by its whole
+        words, in any case (not a regex). Each row is one definition, so rows that
         share a code give that code several match strings.
         """
         result: dict[str, list[dict[str, str]]] = {}

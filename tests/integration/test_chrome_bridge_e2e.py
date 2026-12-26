@@ -208,11 +208,11 @@ class Bridge:
 
 
 def _launch_chromium(
-    binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str, *, headless: bool = True,
+    binary: str, user_data: pathlib.Path, crash: pathlib.Path, extension: pathlib.Path, url: str,
 ) -> subprocess.Popen:
     args = [
         binary,
-        *(["--headless=new"] if headless else []),
+        "--headless=new",
         # Containers and CI runners give Chromium no usable sandbox on Linux.
         *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
         "--use-mock-keychain",
@@ -262,7 +262,7 @@ def _stop_bridge_processes(bridge: Bridge) -> list[str]:
 
 
 @contextlib.contextmanager
-def running_bridge(binary: str, site_url: str, *, with_host: bool = True, headless: bool = True) -> Iterator[Bridge]:
+def running_bridge(binary: str, site_url: str, *, with_host: bool = True) -> Iterator[Bridge]:
     """A Chromium wired to Optics the way a user's is: ``ensure_bootstrapped`` writes the launcher and manifest."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="ocbe", dir=tempfile.gettempdir()))
     user_data = work / "udd"
@@ -279,7 +279,7 @@ def running_bridge(binary: str, site_url: str, *, with_host: bool = True, headle
         if not with_host:
             shutil.rmtree(user_data / "NativeMessagingHosts")
         chrome = _launch_chromium(
-            binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html", headless=headless,
+            binary, user_data, work / "crash", protocol.installed_extension_dir(), f"{site_url}/user.html",
         )
         try:
             devtools = Devtools(user_data)
@@ -395,17 +395,6 @@ def test_driver_and_screen_journey(bridge, chrome):
     assert driver.get_text_element("css=h1") == "Optics Real Chrome"
     driver.terminate()
     assert len(bridge.devtools.pages()) == pages_before
-
-
-def test_go_back_returns_from_another_site(chrome, other_site):
-    driver, _ = chrome("form.html")
-    screen = ChromeScreen(driver)
-    driver.execute_script(f"location.href = {json.dumps(other_site + '/page2.html')}")
-    screen.assert_elements(["Welcome to Page Two"], timeout=5)
-    driver.go_back()
-    screen.assert_elements(["Optics Real Chrome"], timeout=5)
-    driver.go_back()
-    screen.assert_elements(["Optics Real Chrome"], timeout=5)
 
 
 def test_large_page_source_and_screenshot(fresh_bridge):

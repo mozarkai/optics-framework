@@ -12,7 +12,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
-from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
+from optics_framework.engines.drivers.web_visibility import SHOWN_TEXT_JS, VISIBILITY_RULE_JS
 
 # Compact web inspector (get_interactive_elements(compact=True)). HTML carries no
 # clickable/editable attributes, so actionable nodes are inferred from tag/role/type.
@@ -381,6 +381,22 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
         if tree is not None:
             read.append((shown, tree))
     return read
+
+
+def shown_text(driver: Any, page: Any) -> Optional[str]:
+    """The text of ``page`` and of each frame that shows, one line for each separate text; ``None`` from a page that is going away."""
+    from playwright.async_api import Error as PlaywrightError  # here, so AppiumWeb can import this module without playwright
+    from optics_framework.engines.drivers import playwright_locator
+    texts: List[Optional[str]] = []
+    for document in (page, *(shown.frame for shown in driver.run(playwright_locator.shown_frames(page)))):
+        try:
+            texts.append(driver.run(document.evaluate(SHOWN_TEXT_JS)))
+        except PlaywrightError as e:
+            if playwright_locator.Playwright.is_dead_session_error(e):
+                raise
+            internal_logger.debug("[PlaywrightPageSource] Skipping a document that went away: %s", e)
+            texts.append(None)
+    return None if texts[0] is None else "\n".join(filter(None, texts))
 
 
 def _on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
@@ -1094,6 +1110,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         if self._frames:
             html = html_with_frames(page, self.tree, self._frames)
         return html, str(timestamp)
+
+    def get_shown_text(self) -> Optional[str]:
+        return shown_text(self.driver, self._require_page())
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """Extract page elements as dicts with ``text``, ``bounds``, ``xpath``, and ``extra`` keys (plus optional ``loc``/``offscreen``).

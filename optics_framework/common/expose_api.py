@@ -502,6 +502,7 @@ class SessionConfig(BaseModel):
     appium_url: Optional[str] = None
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
+    strict_xpath_match: Optional[bool] = None
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
@@ -864,6 +865,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "log_level": LOG_LEVEL_DEBUG,
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
+            "strict_xpath_match": bool(config.strict_xpath_match),
             "ocr_while_waiting": config.ocr_while_waiting is not False,
             "fallbacks_while_waiting": config.fallbacks_while_waiting is not False,
             "popup_rules": parse_popup_rules(config.popup_rules),

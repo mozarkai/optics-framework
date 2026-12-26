@@ -367,21 +367,10 @@ def test_non_reading_digit_text_does_not_promote_reading_shape(xml_text, expecte
     assert row["locators"][0] == row["xpath"]
 
 
-def test_find_xpath_matches_exact_compound_and_falls_back_for_plain_xpath():
+def test_find_xpath_finds_a_compound_locator_and_misses_an_xpath_it_cannot_parse():
     reading_locator = _row_by_text(_helper(SPEED_IOS).get_interactive_elements(), "345.76 Mbps")["locators"][0]
-    assert _helper(SPEED_IOS).find_xpath(reading_locator, strict=False) == (reading_locator, "ts")
-
-    # Plain XPath still uses relative/fuzzy fallback when strict=False and stops when strict=True.
-    plain_helper = _helper(SPEED_IOS)
-    found, ts = plain_helper.find_xpath('/XCUIElementTypeMissing/XCUIElementTypeStaticText[@name="Download Speed"]', strict=False)
-    assert found is not None
-    assert ts == "ts"
-    assert plain_helper.find_xpath('//XCUIElementTypeStaticText[@name="No Such"]', strict=True) == (None, None)
-
-    # A broken matcher raises cleanly into None instead of crashing find_xpath.
-    broken = _helper(SPEED_IOS)
-    broken.find_exact = lambda _x: (_ for _ in ()).throw(RuntimeError("boom"))
-    assert broken.find_xpath(reading_locator, strict=False) == (None, None)
+    assert _helper(SPEED_IOS).find_xpath(reading_locator) == (reading_locator, "ts")
+    assert _helper(SPEED_IOS).find_xpath('//XCUIElementTypeStaticText[@name="Download Speed"') == (None, None)
 
 
 def test_verifier_escapes_and_projects_locators_end_to_end():

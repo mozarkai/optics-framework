@@ -195,24 +195,29 @@ def _tab_ref(value: Any) -> int | None:
 
 
 def _network_action(method):
-    """An action that may send requests: with capture on, a wait after it counts only the requests that start from it
-    on, on the tab the run is on once it is done. A nested action does not arm the tab again."""
+    """An action that may send requests or open a window: with capture on, a wait after it counts only the requests that
+    start from it on, on the tab the run is on once it is done; in background mode, a window it opens gives the front
+    back. A nested action does neither again."""
 
     @wraps(method)
     def marked(self: Chrome, *args: Any, **kwargs: Any) -> Any:
-        network = self._network
-        if network is None or self._network_action_active:
+        if self._network_action_active:
             return method(self, *args, **kwargs)
+        network = self._network
         self._network_action_active = True
         try:
-            self._arm_network()
+            if network is not None:
+                self._arm_network()
             result = method(self, *args, **kwargs)
-            if self._tab_id != network.tab:
+            if network is not None and self._tab_id != network.tab:
                 # The action moved the run to another tab, whose requests count from here on.
                 self._arm_network()
             return result
         finally:
             self._network_action_active = False
+            if self.capabilities.background:
+                # The window can come to the front after the call returns, before a notice of its tab reaches the driver.
+                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
 
     return marked
 

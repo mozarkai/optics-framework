@@ -16,8 +16,11 @@ from airhand import _dongle  # noqa: E402
 from airhand.testing import FakeDongle  # noqa: E402
 
 from optics_framework.common.error import OpticsError  # noqa: E402
+from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
+from optics_framework.common.optics_builder import OpticsBuilder  # noqa: E402
 from optics_framework.common.speech_match import holds  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
+from tests.units.fakes import ScriptedModel  # noqa: E402
 
 RATE = 16000
 VOICE = "system_voice" if shutil.which("say") else "kokoro"
@@ -138,6 +141,52 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
         fake.unplug()
 
     assert (passed, failed_steps(tmp_path), sent) == (not failed, failed, calls)
+
+
+PHRASE = "Listen,Assert Speech,balance is five hundred rupees,timeout=1,{or_means}\n"
+SAME = {"verdict": "true", "reason": "500 rupees is the balance."}
+
+
+class Recogniser:
+    def __init__(self, text):
+        self.instances, self.text = [self], text
+
+    def transcribe(self, samples, rate):
+        return self.text
+
+
+@pytest.mark.parametrize("said, or_means, replies, failed, asked", [
+    ("There are 500 rupees in your account.", "or_means=true", [SAME], {}, 1),
+    ("Your balance is 500 rupees.", "or_means=true", [SAME], {}, 0),
+    ("There are 900 rupees in your account.", "or_means=true", [{"verdict": "false", "reason": "It is 900."}], {"Assert Speech": "E0207"}, 1),
+    ("Please hold.", "or_means=true", [{"verdict": "cannot_judge", "reason": "No balance."}], {"Assert Speech": "E0207"}, 1),
+    ("There are 500 rupees in your account.", "or_means=true", [RuntimeError("503")], {"Assert Speech": "E0207"}, 1),
+    ("There are 500 rupees in your account.", "", [SAME], {"Assert Speech": "E0207"}, 0),
+    ("There are 500 rupees in your account.", "or_means=true", None, {"Assert Speech": "E0207"}, 0),
+    ("Your balance is 500 rupees.", "or_means=true", None, {}, 0),
+], ids=["same meaning", "same words", "another amount", "cannot judge", "no answer", "not asked for", "no llm", "same words, no llm"])
+def test_a_suite_can_accept_the_same_meaning_in_other_words(monkeypatch, tmp_path, said, or_means, replies, failed, asked):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    monkeypatch.setattr("optics_framework.api.audio_keyword.SpeechToTextFactory.get_driver", lambda config: Recogniser(said))
+    llm = ScriptedModel(*replies or [])
+    monkeypatch.setattr(OpticsBuilder, "get_llm", lambda self: InstanceFallback([llm]) if replies else None)
+    fake = FakeDongle(hfp_state="audio")
+
+    def device() -> None:
+        while TAP not in fake.commands and fake.plugged:
+            time.sleep(0.02)
+        play(fake, noise(0.3))
+
+    threading.Thread(target=device, daemon=True).start()
+    try:
+        passed = run_project(project(tmp_path, fake.port, "Listen,Press By Percentage,50,50,\n" + PHRASE.format(or_means=or_means)), use_printer=False)
+    finally:
+        fake.unplug()
+
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+    assert (passed, failed_steps(tmp_path), len(llm.prompts)) == (not failed, failed, asked)
+    assert ("Passed by meaning, not by words" in report) is (passed and asked == 1)
+    assert ("Assert Speech needs an LLM" in report) is (replies is None and not passed)
 
 
 TALK = (

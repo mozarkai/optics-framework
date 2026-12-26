@@ -3,10 +3,11 @@ import os
 
 import pytest
 
-from optics_framework.common import keyword_outcome
+from optics_framework.common import keyword_outcome, test_context
+from optics_framework.common.decision_model import POPUP_HANDLING, Decision
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_guard import PopupRun
-from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, ScriptedDecisionModel, ScriptedModel, phone_keywords
 from tests.units.popup_helpers import rule
 
 CARD, MAYBE_LATER, MINIMISE, SAVINGS = (1, 2), (10, 20), (30, 40), (70, 80)
@@ -242,6 +243,287 @@ class TestAssertions:
         assert caught.value.code == Code.E0401
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
+
+
+def promotion(offer="Try Gold for a month", then=None):
+    """A popup the platform does not declare as one."""
+    return Layer([Node(offer, (50, 50)), Node("Start trial", (60, 60)), Node("Maybe Later", MAYBE_LATER, closes=True)], then=then)
+
+
+class PopupModel(ScriptedDecisionModel):
+    """Answers with the option that ``label`` names, or with an id such as ``stop`` as it is; an exception is raised."""
+
+    def __init__(self, label, reason="it closes the offer"):
+        super().__init__()
+        self.label, self.reason = label, reason
+
+    def decide(self, situation, options):
+        self.shown.append((situation, tuple(options)))
+        if isinstance(self.label, Exception):
+            raise self.label
+        chosen = next((option.id for option in options if option.text == self.label), self.label)
+        return Decision((chosen,), self.reason, "fake")
+
+
+class ClosesDialogs(PopupModel):
+    """Closes a popup that has a Close button, and sees none on any other screen."""
+
+    def __init__(self):
+        super().__init__("")
+
+    def decide(self, situation, options):
+        self.label = "tap Close" if any(option.text == "tap Close" for option in options) else "none"
+        return super().decide(situation, options)
+
+
+def rate_us_dialog():
+    return Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER, closes=True)], dialog=True)
+
+
+class TestAPopupNoRuleCovers:
+    """The session's ``popup_handling`` model decides, with no rule and no self-heal."""
+
+    @pytest.fixture
+    def decided(self, tmp_path, fake_time, run):
+        def build(phone, model, *rules, llm=None):
+            return phone_keywords(phone, tmp_path, rules, llm=llm, popups=run, decisions={POPUP_HANDLING: model})
+        return build
+
+    def test_the_model_closes_it_and_the_step_goes_on(self, decided, run):
+        phone, model = Phone(app(), promotion()), PopupModel("tap Maybe Later")
+        named = test_context.element_names.set({"Balance card": "balance_card"})
+        try:
+            decided(phone, model).action_keyword.press_element("Balance card")
+        finally:
+            test_context.element_names.reset(named)
+
+        assert phone.taps == [MAYBE_LATER, CARD]
+        assert seen(run.drain(), "rule", "verdict", "action", "popup_gone", "decided_by", "reason") == [
+            (None, "handled", "tap Maybe Later", True, "fake", "it closes the offer")]
+        [(situation, options)] = model.shown
+        assert situation.context.splitlines()[0] == "STEP: press_element balance_card"
+        assert [option.text for option in options[:-1]] == ["tap Try Gold for a month", "tap Start trial", "tap Maybe Later", "back"]
+
+    def test_a_waiting_assertion_asks_only_after_its_wait(self, decided, fake_time):
+        phone, model = Phone(app(), promotion()), PopupModel("tap Maybe Later")
+        decided(phone, model).verifier.assert_presence("Balance card", "10")
+        assert (phone.taps, len(model.shown)) == ([MAYBE_LATER], 1)
+        assert fake_time.now >= 10
+
+    def test_an_ios_alert_is_answered_through_the_driver(self, decided):
+        phone = Phone(app(), platform="ios")
+        phone.app, waiting = [], phone.app
+        phone.alert = ("Allow notifications?", ["Allow", "Don't Allow"])
+
+        class Answers(PopupModel):
+            def decide(self, situation, options):
+                phone.app = waiting
+                return super().decide(situation, options)
+
+        model = Answers("alert Don't Allow")
+        decided(phone, model).action_keyword.press_element("Balance card")
+        assert (phone.answered, phone.taps) == (["Don't Allow"], [CARD])
+        assert [option.text for option in model.shown[0][1][:-1]] == ["alert Allow", "alert Don't Allow"]
+
+    @pytest.mark.parametrize(("layer", "answer", "code", "asked_to_heal"), [
+        pytest.param(promotion, "stop", Code.E0206, False, id="nothing closes it safely"),
+        pytest.param(promotion, "none", Code.E0201, True, id="no popup"),
+        pytest.param(rate_us, "none", Code.E0201, True, id="a dialog that belongs to the test"),
+        pytest.param(promotion, RuntimeError("503"), Code.E0201, True, id="no decision"),
+        pytest.param(rate_us, RuntimeError("503"), Code.E0206, False, id="no decision about a declared dialog"),
+        pytest.param(promotion, "tap Start trial", Code.E0408, False, id="the tap changes nothing"),
+    ])
+    def test_the_step_fails_with_what_was_decided(self, decided, layer, answer, code, asked_to_heal):
+        phone, llm = Phone(app(), layer()), ScriptedModel({"action": "give_up", "reason": "it is not here"})
+        action = decided(phone, PopupModel(answer, "both buttons start a trial"), llm=llm).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert caught.value.code == code
+        assert CARD not in phone.taps
+        assert bool(llm.prompts) is asked_to_heal
+        if answer == "stop":
+            assert "both buttons start a trial" in caught.value.message
+
+    def test_a_popup_that_keeps_coming_back_ends_the_step(self, decided):
+        phone = Phone(app(), promotion("Gold", then=promotion("Silver", then=promotion("Bronze"))))
+        action = decided(phone, PopupModel("tap Maybe Later")).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps) == (Code.E0407, [MAYBE_LATER, MAYBE_LATER])
+
+    def test_a_model_that_taps_its_way_through_the_app_is_stopped_in_the_same_step(self, decided):
+        class Wanders(PopupModel):
+            def decide(self, situation, options):
+                self.label = f"tap Page {len(self.shown) + 1}"
+                return super().decide(situation, options)
+
+        spots, page = [(100, 100 * n) for n in range(1, 6)], None
+        for n, spot in reversed(list(enumerate(spots, 1))):
+            page = Layer([Node(f"Page {n}", spot, closes=True)], then=page)
+        phone = Phone([], page)
+        action = decided(phone, Wanders("")).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps) == (Code.E0407, spots[:2])
+
+    @pytest.mark.parametrize(("dialogs", "questions", "taps"), [
+        pytest.param([], 1, [], id="once"),
+        pytest.param([rate_us_dialog()], 2, [MAYBE_LATER], id="again about a dialog that comes up"),
+    ])
+    def test_a_wait_for_an_element_to_go_asks(self, tmp_path, fake_time, dialogs, questions, taps):
+        phone, model = Phone([Node("Loading", CARD), Node("0%", SAVINGS)]), ClosesDialogs()
+        original = phone.find
+
+        def progresses(text, index=0):
+            phone.app[1] = Node(f"{len(phone.lookups)}%", SAVINGS)
+            if model.shown and dialogs:
+                phone.layers.append(dialogs.pop())
+            return original(text, index)
+
+        phone.find = progresses
+        keywords = phone_keywords(phone, tmp_path, modules={"check": [("Is Element", ["${busy}", "invisible", "3"])]},
+                                  decisions={POPUP_HANDLING: model})
+        for locator in ("Spinner", "Loading"):
+            keywords.flow_control.session.elements.add_element("busy", locator)
+        with pytest.raises(OpticsError) as caught:
+            keywords.flow_control.execute_module("check")
+        assert "visible but expected invisible" in caught.value.message
+        assert (len(model.shown), phone.taps) == (questions, taps)
+
+    def test_the_tap_goes_to_the_dialogs_own_control(self, decided):
+        close = Node("Close", MAYBE_LATER, closes=True)
+        phone = Phone([Node("Close", SAVINGS), *app()], Layer([Node("Rate Us", (50, 50)), close], dialog=True))
+        decided(phone, PopupModel("tap Close")).action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
+
+    @pytest.mark.parametrize(("page", "popup", "label"), [
+        pytest.param([], promotion, "tap Maybe Later", id="a popup"),
+        pytest.param([Node("Close", SAVINGS)], lambda: Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER)], dialog=True),
+                     "tap Close", id="a dialog over a page with the same control"),
+    ])
+    def test_a_popup_that_closes_while_the_model_decides_is_not_tapped(self, decided, run, page, popup, label):
+        phone = Phone([*page, *app()], popup())
+
+        class Slow(PopupModel):
+            def decide(self, situation, options):
+                phone.layers.clear()
+                return super().decide(situation, options)
+
+        decided(phone, Slow(label)).action_keyword.press_element("Balance card")
+        assert phone.taps == [CARD]
+        assert seen(run.drain(), "verdict", "action") == [("handled", "nothing: the popup went away by itself")]
+
+    @pytest.mark.parametrize("answer", ["tap Maybe Later", "none", "stop", RuntimeError("503")], ids=str)
+    def test_a_sensitive_rule_that_matches_only_once_the_model_has_decided_still_holds(self, decided, run, answer):
+        phone, llm = Phone(app(), promotion()), ScriptedModel({"action": "give_up", "reason": "it is not here"})
+
+        class Slow(PopupModel):
+            def decide(self, situation, options):
+                phone.layers[0].nodes.append(Node("Confirm with your PIN", (50, 90)))
+                return super().decide(situation, options)
+
+        pin = rule("PIN", detect={"text_contains": ["your PIN"]}, sensitive=True)
+        action = decided(phone, Slow(answer), pin, llm=llm).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps, llm.prompts, run.stop is not None) == (Code.E0408, [], [], True)
+
+    @pytest.mark.parametrize(("title", "taps"), [
+        pytest.param("Delete your account?", [SAVINGS, CARD], id="another dialog"),
+        pytest.param("Offer ends in 4 s", [MAYBE_LATER, CARD], id="the same one, counting down"),
+    ])
+    def test_a_choice_is_not_carried_over_to_a_dialog_the_model_did_not_see(self, decided, title, taps):
+        def dialog(name):
+            return Layer([Node(name, (50, 50)), Node("OK", MAYBE_LATER, closes=True), Node("Cancel", SAVINGS, closes=True)], dialog=True)
+
+        phone = Phone(app(), dialog("Offer ends in 5 s"))
+
+        class Slow(PopupModel):
+            def decide(self, situation, options):
+                self.label = "tap OK" if not self.shown else "tap Cancel"
+                phone.layers[:] = [dialog(title)]
+                return super().decide(situation, options)
+
+        decided(phone, Slow("")).action_keyword.press_element("Balance card")
+        assert phone.taps == taps
+
+    def test_a_dialog_that_comes_up_while_the_model_sees_no_popup_is_another_question(self, decided):
+        phone = Phone(app(), Layer([Node("Loading", SAVINGS)]))
+
+        class Slow(ClosesDialogs):
+            def decide(self, situation, options):
+                phone.layers[:] = [rate_us_dialog()]
+                return super().decide(situation, options)
+
+        decided(phone, Slow()).action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
+
+    def test_a_dialog_that_comes_up_while_the_model_fails_to_answer_stops_the_step(self, decided):
+        phone, llm = Phone(app(), promotion()), ScriptedModel({"action": "give_up", "reason": "it is not here"})
+
+        class Down(PopupModel):
+            def decide(self, situation, options):
+                phone.layers.append(Layer([Node("Rate Us", (50, 50))], dialog=True))
+                return super().decide(situation, options)
+
+        action = decided(phone, Down(RuntimeError("503")), llm=llm).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps, llm.prompts) == (Code.E0206, [], [])
+
+    def test_what_a_rule_does_leaves_the_model_its_own_two_actions(self, decided):
+        phone = Phone(app(), Layer(rate_us().nodes, then=promotion("Gold", then=promotion("Silver"))))
+        decided(phone, PopupModel("tap Maybe Later"), rule(POPUP_HANDLING)).action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, MAYBE_LATER, MAYBE_LATER, CARD]
+
+    def test_a_crowded_screen_still_offers_the_back_key(self, decided):
+        phone = Phone(app(), Layer([Node(f"Offer {n}", (50, 50)) for n in range(80)]))
+        model = PopupModel("none")
+        action = decided(phone, model).action_keyword
+        with pytest.raises(OpticsError):
+            action.press_element("Balance card")
+        [(_, options)] = model.shown
+        assert "back" in [option.text for option in options]
+        assert len(options) == 61
+
+    def test_a_dialog_that_stays_is_not_gone_because_the_page_behind_it_changed(self, decided, run):
+        phone = Phone([Node("0:01", SAVINGS), *app()], Layer([Node("Rate Us", (50, 50)), Node("Close", MAYBE_LATER)], dialog=True))
+
+        def ticks(x, y):
+            phone.taps.append((x, y))
+            phone.app[0] = Node("0:02", SAVINGS)
+
+        phone.tap = ticks
+        action = decided(phone, PopupModel("tap Close")).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps) == (Code.E0408, [MAYBE_LATER])
+        assert seen(run.drain(), "popup_gone") == [(False,)]
+
+    def test_a_rules_module_does_not_end_the_decisions_of_the_step_it_runs_in(self, tmp_path, run, fake_time):
+        phone = Phone(app(), rate_us())
+
+        class ThenAnOffer(PopupModel):
+            def decide(self, situation, options):
+                if "Try Gold" in situation.context:
+                    self.label = "tap Maybe Later"
+                else:
+                    phone.layers.append(promotion())
+                return super().decide(situation, options)
+
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        keywords = phone_keywords(phone, tmp_path, (close,), {"Close Rate Us": [
+            ("Press Element", ["Maybe Later"]), ("Is Element", ["Rate Us", "invisible", "0"]),
+        ]}, popups=run, decisions={POPUP_HANDLING: ThenAnOffer("none")})
+        keywords.action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, MAYBE_LATER, CARD]
+
+    def test_a_rule_that_matches_leaves_nothing_to_decide(self, decided, run):
+        phone, model = Phone(app(), rate_us()), PopupModel("tap Maybe Later")
+        action = decided(phone, model, rule(sensitive=True)).action_keyword
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Balance card")
+        assert (caught.value.code, phone.taps, model.shown) == (Code.E0408, [], [])
 
 
 class TestDragElement:
