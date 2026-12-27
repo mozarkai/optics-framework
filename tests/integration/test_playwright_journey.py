@@ -2418,6 +2418,10 @@ def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders
     network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 
 
+def test_sdk_wait_finds_a_method_the_page_sends_in_lowercase(orders_sdk):
+    network_checks.check_a_method_the_page_sends_in_lowercase_can_be_waited_for(orders_sdk)
+
+
 def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
     network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, "Search")
 

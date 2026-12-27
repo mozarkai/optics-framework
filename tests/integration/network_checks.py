@@ -40,6 +40,12 @@ def check_root_body_check_distinguishes_json_null_from_an_omitted_body(sdk):
     assert caught.value.code == Code.E0401
 
 
+def check_a_method_the_page_sends_in_lowercase_can_be_waited_for(sdk):
+    # fetch upper-cases only the common methods, so 'patch' goes out as written.
+    sdk.execute_script("fetch('/api/orders', {method: 'patch'})")
+    assert sdk.wait_for_response("/api/orders", method="PATCH")["method"] == "patch"
+
+
 def _assert_private_error(error, code, secret):
     assert error.code == code
     assert secret not in str(error)
