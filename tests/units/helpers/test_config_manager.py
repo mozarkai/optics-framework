@@ -8,6 +8,9 @@ import yaml
 from optics_framework.common.config_handler import config_from, load_project_yaml
 from optics_framework.helper import config_manager
 
+# Pydantic V3 removes model_fields on an instance: fail if the editor reads it there again.
+pytestmark = pytest.mark.filterwarnings("error::pydantic.warnings.PydanticDeprecatedSince211")
+
 BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
 FINDER = {"playwright_find_element": {"enabled": True, "capabilities": {}}}
 
