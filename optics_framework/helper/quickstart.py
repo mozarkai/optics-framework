@@ -23,7 +23,7 @@ _DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local",
 _INSTALL_TOKEN = {"desktop": "appium"}
 # A web platform installs only its own engine; the chrome driver drives an installed browser and needs none.
 _PLATFORM_ENGINE = {"web-playwright": "playwright", "web-selenium": "selenium", "web-chrome": None}
-_PLATFORM_SAMPLE = {"web-chrome": "browser_profile"}
+_PLATFORM_SAMPLE = {"ios": "ios", "web-chrome": "browser_profile"}
 
 _TEMPLATE_DOMAINS = {
     "android": "mobile",
