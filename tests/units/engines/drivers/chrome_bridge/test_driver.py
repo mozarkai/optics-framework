@@ -150,7 +150,8 @@ def test_popup_watch_checks_renewal_when_write_crosses_expiry(monkeypatch, accep
         watch.stop()
 
 
-def test_popup_watch_uses_fixed_window_on_short_write(monkeypatch):
+@pytest.mark.parametrize("sample", [None, 505])
+def test_popup_watch_uses_fixed_window_on_short_write(monkeypatch, sample):
     watches = []
     _simulate_watches(monkeypatch, watches, lambda: 202)
     watch = mac_front.PopupWatch()
@@ -159,9 +160,54 @@ def test_popup_watch_uses_fixed_window_on_short_write(monkeypatch):
         monkeypatch.setattr(mac_front.os, "pwrite", lambda *_: 0)
         watch.extend(101, 303)
         assert watches[0].updates is None
-        assert _expire_watch(watches, 101, 404) == 303
+        if sample:
+            watch.sample(sample)
+            assert watches[0].target == sample
+        watch.extend(101, None)
+        assert _expire_watch(watches, 101, 404) == (sample or 303)
     finally:
         watch.stop()
+
+
+def test_popup_retry_discards_the_undelivered_sample(monkeypatch):
+    watches = []
+    samples = iter([505, None])
+    _simulate_watches(monkeypatch, watches, lambda: next(samples))
+
+    def retry(*args, before_send, **kwargs):
+        before_send()
+        assert _updated_target(watches[0]) == 505
+        before_send()
+        return {}
+
+    driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+    driver._browser_pid = 101
+    monkeypatch.setattr(driver._client, "request", retry)
+    try:
+        driver._popup_watch.extend(101, 202)
+        driver._request("cdp.click", {}, 1000)
+        assert _expire_watch(watches, 101, 404) == 202
+    finally:
+        driver._popup_watch.stop()
+
+
+def test_popup_rechecks_sample_after_slow_tab_acquisition(monkeypatch):
+    watches = []
+    _simulate_watches(monkeypatch, watches, lambda: 202)
+    driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+    driver._browser_pid = 101
+    opener = SimpleNamespace(click_until=1, recent_front=lambda: 202 if opener.click_until else 0)
+    driver._tabs[7] = opener
+
+    def acquire(*args, **kwargs):
+        opener.click_until = 0
+
+    monkeypatch.setattr(driver, "_take_tab", acquire)
+    try:
+        driver._on_notice({"kind": "popup", "tabId": 8, "openerTabId": 7})
+        assert _expire_watch(watches, 101, 404) == 404
+    finally:
+        driver._popup_watch.stop()
 
 
 def test_popup_watch_closes_updates_on_failed_launch(monkeypatch):

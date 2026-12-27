@@ -153,6 +153,7 @@ class PopupWatch:
 
     def __init__(self) -> None:
         self._process: subprocess.Popen | None = None
+        self._browser: int | None = None
         self._updates: BinaryIO | None = None
         self._deadline = 0.0
         self._generation = 0
@@ -192,28 +193,42 @@ class PopupWatch:
             time.sleep(0.01)
         return False
 
-    def sample(self, front: int) -> None:
-        """Update a running watcher before Chrome can take focus."""
-        if self._live():
+    def _fixed(self, pid: int, target: int, deadline: float) -> None:
+        self.stop()
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            self._browser, self._target, self._deadline = pid, target, deadline
+            self._process = give_front_back(pid, remaining, target, owner=self)
+
+    def sample(self, front: int) -> int | None:
+        """Update the current watch without extending it. Return the seed for rollback."""
+        if not self._live() or self._browser is None:
+            return None
+        previous = self._target
+        if self._updates is not None:
             try:
                 self._publish(front, renew=False)
+                return previous
             except OSError as exc:
                 internal_logger.warning("Could not update popup focus: %s", exc)
+        self._fixed(self._browser, front, self._deadline)
+        return previous
 
     def extend(self, pid: int | None, front: int | None) -> None:
         if pid is None or sys.platform != "darwin":
             return
+        replacement = self._target if front is None and self._updates is None and self._live() else front
         try:
             if self._renew(front):
                 return
             self.stop()
+            self._browser = pid
             self._updates = tempfile.TemporaryFile()
-            self._publish(front)
-            self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self, updates=self._updates)
+            self._publish(replacement)
+            self._process = give_front_back(pid, WINDOW_WATCH_S, replacement, owner=self, updates=self._updates)
         except OSError as exc:
             internal_logger.warning("Using a fixed popup watch after update failure: %s", exc)
-            self.stop()
-            self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self)
+            self._fixed(pid, replacement or 0, time.monotonic() + WINDOW_WATCH_S)
         finally:
             if self._process is None and self._updates is not None:
                 self._updates.close()
@@ -222,6 +237,7 @@ class PopupWatch:
     def stop(self) -> None:
         stop_giving_back(self)
         self._process = None
+        self._browser = None
         if self._updates is not None:
             self._updates.close()
             self._updates = None

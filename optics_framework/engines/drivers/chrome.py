@@ -308,16 +308,26 @@ class Chrome(DriverInterface):
             payload.setdefault("lockId", tab.lock_id)
         return payload
 
+    def _remember_click(self, tab: _Tab, front: int | None) -> None:
+        # A later reply can drain the opener's popup queue.
+        tab.click_front = front if front != self._browser_pid else None
+        tab.click_until = time.monotonic() + mac_front.WINDOW_WATCH_S
+        if tab.click_front:
+            self._popup_watch.extend(self._browser_pid, tab.click_front)
+
     def _request(self, method: str, params: dict[str, Any] | None, timeout_ms: int) -> Any:
         # Once a click opens a window, the window stack cannot identify a front app that had no visible windows.
-        front = None
+        front = previous = None
 
         def remember_front() -> None:
-            nonlocal front
+            nonlocal front, previous
+            if previous is not None:
+                self._popup_watch.sample(previous)
+                previous = None
             front = mac_front.front_pid()
             if front and front != self._browser_pid:
                 # Keep the sample for a replacement if this watch expires before the reply.
-                self._popup_watch.sample(front)
+                previous = self._popup_watch.sample(front)
 
         # A user can switch apps while a disconnected extension is coming back.
         watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
@@ -333,15 +343,11 @@ class Chrome(DriverInterface):
                 before_send=remember_front if watch_click else None,
             )
         except BridgeError:
-            if watch_click:
-                self._popup_watch.sample(0)
+            if previous is not None:
+                self._popup_watch.sample(previous)
             raise
         if watch_click and tab is not None:
-            # A later reply can drain the opener's popup queue.
-            tab.click_front = front if front != self._browser_pid else None
-            tab.click_until = time.monotonic() + mac_front.WINDOW_WATCH_S
-            if tab.click_front:
-                self._popup_watch.extend(self._browser_pid, tab.click_front)
+            self._remember_click(tab, front)
         self._record_notices(result)
         return result
 
@@ -532,13 +538,11 @@ class Chrome(DriverInterface):
         if kind == "dialog" and notice.get("message") is not None:
             self._last_dialog_message = str(notice["message"])
         elif kind == "popup" and tab_id is not None and tab_id not in self._tabs:
-            source = self._tabs.get(opener) if opener is not None else None
-            front = source.recent_front() if source else 0
-            self._adopt_popup(tab_id, opener, front)
+            self._adopt_popup(tab_id, opener)
         elif kind == "closed" and tab_id in self._tabs:
             self._forget_tab(tab_id, opener)
 
-    def _adopt_popup(self, tab_id: int, opener: int | None, front: int | None) -> None:
+    def _adopt_popup(self, tab_id: int, opener: int | None) -> None:
         """Act on a popup from now on; one that closed before the run could take it is let go, and the run stays where it is."""
         try:
             self._take_tab(tab_id, owned=True, opener=opener)
@@ -550,7 +554,9 @@ class Chrome(DriverInterface):
             self._forget_tab(tab_id)
         finally:
             if self.capabilities.background:
-                self._popup_watch.extend(self._browser_pid, front)
+                # Taking ownership and arming capture can outlast the click sample.
+                source = self._tabs.get(opener) if opener is not None else None
+                self._popup_watch.extend(self._browser_pid, source.recent_front() if source else 0)
 
     def _record_notices(self, result: Any) -> None:
         if not isinstance(result, dict):
