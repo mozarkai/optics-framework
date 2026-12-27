@@ -57,8 +57,53 @@ def _updated_target(watch):
     return int(target) if int(generation) else watch.target
 
 
+def _expire_watch(watches, front, visible_app):
+    # A competing fallback could win the race and pick an unrelated visible window.
+    assert len(watches) == 1
+    watch = watches.pop()
+    watch.returncode = 0
+    return (_updated_target(watch) or visible_app) if front == watch.pid else front
+
+
+def _simulate_watches(monkeypatch, watches, read_front):
+    def give_back(pid, watch_s, to_pid=None, *, owner, updates=None):
+        watch = SimpleNamespace(pid=pid, target=to_pid, updates=updates, owner=owner, returncode=None)
+        watch.poll = lambda: watch.returncode
+        watches.append(watch)
+        return watch
+
+    def stop_watching(owner):
+        watches[:] = [w for w in watches if w.owner is not owner]
+
+    monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "os", SimpleNamespace(pwrite=_write_watch_record))
+    monkeypatch.setattr(mac_front, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "WINDOW_WATCH_S", 60)  # Expire simulated processes explicitly.
+    monkeypatch.setattr(mac_front, "front_pid", read_front)
+    monkeypatch.setattr(mac_front, "give_front_back", give_back)
+    monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
+
+
+def test_pending_click_keeps_original_watch_deadline(monkeypatch):
+    monkeypatch.setattr(mac_front, "os", SimpleNamespace(pwrite=_write_watch_record))
+    monkeypatch.setattr(mac_front, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "give_front_back", lambda *args, **kwargs: SimpleNamespace(poll=lambda: None))
+    watch = mac_front.PopupWatch()
+    try:
+        watch.extend(101, 202)
+        deadline = watch._deadline
+        watch.sample(303)
+        assert watch._deadline == deadline
+        assert watch._target == 303
+        watch.extend(101, 0)
+        assert watch._target == 0
+    finally:
+        watch.stop()
+
+
+@pytest.mark.parametrize("expire_during_click", [False, True])
 @pytest.mark.parametrize("method", ["page.click", "cdp.click", "page.locate"])
-def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monkeypatch, method):
+def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monkeypatch, method, expire_during_click):
     browser, windowless_app, visible_app = 101, 202, 303
     front = visible_app
 
@@ -67,6 +112,7 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         if name == "bridge.info":
             return {"background": True}
         if name == method and params.get("tabId") == 7:
+            on_delivery()
             front = browser
             return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
         if name == "page.locate":
@@ -90,32 +136,12 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
 
     watches = []
 
-    def give_back(pid, watch_s, to_pid=None, *, owner, updates=None):
-        watch = SimpleNamespace(pid=pid, target=to_pid, updates=updates, owner=owner, returncode=None)
-        watch.poll = lambda: watch.returncode
-        watches.append(watch)
-        return watch
-
-    def stop_watching(owner):
-        watches[:] = [w for w in watches if w.owner is not owner]
-
     def run_watches():
         nonlocal front
-        # A competing fallback could win the race and pick an unrelated visible window.
-        assert len(watches) == 1
-        watch = watches.pop()
-        watch.target = _updated_target(watch)
-        watch.returncode = 0
-        if front == watch.pid:
-            front = watch.target or visible_app
+        front = _expire_watch(watches, front, visible_app)
 
-    monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(mac_front, "os", SimpleNamespace(pwrite=_write_watch_record))
-    monkeypatch.setattr(mac_front, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(mac_front, "WINDOW_WATCH_S", 60)  # Expire simulated processes explicitly.
-    monkeypatch.setattr(mac_front, "front_pid", lambda: front)
-    monkeypatch.setattr(mac_front, "give_front_back", give_back)
-    monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
+    on_delivery = run_watches if expire_during_click else lambda: None
+    _simulate_watches(monkeypatch, watches, lambda: front)
     host = FakeExtensionHost(handler=handler)
     greeting = host.hello()
     monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": browser})
@@ -123,7 +149,8 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         driver = Chrome({"capabilities": {**ATTACH, "background": True}})
         try:
             driver.launch_app()
-            run_watches()
+            if not expire_during_click:
+                run_watches()
             front = windowless_app
             expected = press(driver)
             assert any(request["method"] == method for request in host.received)

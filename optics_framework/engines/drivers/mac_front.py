@@ -146,34 +146,35 @@ class PopupWatch:
     def _live(self) -> bool:
         return self._process is not None and self._process.poll() is None and time.monotonic() < self._deadline
 
-    def _publish(self, target: int | None) -> None:
+    def _publish(self, target: int | None, *, renew: bool = True) -> None:
         # An anonymous file lets the child check its own deadline even if Python stalls.
         # pwrite leaves the child's read offset alone. Only a new sample changes the generation.
         if self._updates is None:
             raise OSError("No popup watcher")
-        deadline = time.monotonic() + WINDOW_WATCH_S
+        deadline = time.monotonic() + WINDOW_WATCH_S if renew else self._deadline
         generation = self._generation + int(target is not None)
-        record = f"{deadline} {generation} {target or self._target}".ljust(64).encode()
+        target = self._target if target is None else target
+        record = f"{deadline} {generation} {target}".ljust(64).encode()
         if os.pwrite(self._updates.fileno(), record, 0) != len(record):
             raise OSError("Incomplete popup watch update")
-        self._deadline, self._generation, self._target = deadline, generation, target or self._target
+        self._deadline, self._generation, self._target = deadline, generation, target
 
-    def sample(self, front: int) -> bool:
+    def sample(self, front: int) -> None:
         """Update a running watcher before Chrome can take focus."""
         if self._live():
             try:
-                self._publish(front)
-                return True
+                self._publish(front, renew=False)
             except OSError as exc:
                 internal_logger.warning("Could not update popup focus: %s", exc)
-        return False
 
     def extend(self, pid: int | None, front: int | None) -> None:
         if pid is None or sys.platform != "darwin":
             return
         try:
             if self._live():
-                self._publish(None)
+                # 0 explicitly requests window order. A PID only seeds a replacement,
+                # since a surviving watcher can already have observed a later switch.
+                self._publish(0 if front == 0 else None)
                 return
             self.stop()
             self._updates = tempfile.TemporaryFile()

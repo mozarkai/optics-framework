@@ -309,9 +309,9 @@ class Chrome(DriverInterface):
         def remember_front() -> None:
             nonlocal front
             front = mac_front.front_pid()
-            if front and front != self._browser_pid and self._popup_watch.sample(front):
-                # The live watcher can learn a newer target before the reply arrives.
-                front = None
+            if front and front != self._browser_pid:
+                # Keep the sample for a replacement if this watch expires before the reply.
+                self._popup_watch.sample(front)
 
         # A user can switch apps while a disconnected extension is coming back.
         watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
@@ -323,6 +323,9 @@ class Chrome(DriverInterface):
             reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
             before_send=remember_front if watch_click else None,
         )
+        # Non-click popup notices request the window-order fallback explicitly.
+        if not watch_click:
+            front = 0
         self._record_notices(result, front if front != self._browser_pid else None)
         return result
 
