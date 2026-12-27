@@ -163,6 +163,11 @@ class Action:
     present: Sequence[str] = ()
     absent: Sequence[str] = ()
 
+    @property
+    def accepts(self) -> str:
+        """What the row the target names must take: input for typed text, so a caption names its field."""
+        return "input" if self.verb == "type" else ""
+
 
 @dataclass(frozen=True)
 class Call:
@@ -483,10 +488,10 @@ def _is_locator(item: str) -> bool:
     return utils.is_terminal_locator(item) or utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
 
 
-def _target(refs: RefTable, target: str, act_only: bool = False) -> tuple[Row, Ladder] | None:
+def _target(refs: RefTable, target: str, act_only: bool = False, accepts: str = "") -> tuple[Row, Ladder] | None:
     """The row ``target`` names with its ladder, or None for a raw target; a bad ref raises Fail."""
     try:
-        row = refs.resolve(target)
+        row = refs.resolve(target, accepts)
         return None if row is None else (row, ladder(row, refs.latest, act_only))
     except TargetError as exc:
         rows = cut(refs.latest) if exc.kind == "stale_ref" and refs.latest else None
@@ -610,7 +615,7 @@ def _type_calls(action: Action, row: Row | None, element: Value, refs: RefTable)
     if not action.text:
         raise _invalid("type needs the text to enter")
     # A camera reads text, not fields, so an OCR label may be the field's caption or placeholder.
-    if row is not None and not row.ocr and "input" not in row.act:
+    if row is not None and not row.ocr and action.accepts not in row.act:
         raise _invalid(f"{row.ref} is not a text field{_input_rows(row, refs.latest)}")
     calls = [Call("clear_element_text", {"element": element})] if action.clear_first else []
     return [*calls, Call("enter_text", {"element": element, "text": action.text})]
@@ -685,7 +690,7 @@ def prepare(action: Action, refs: RefTable, keywords: Keywords, elements: Mappin
     if verb in _TARGETED:
         _check_target(verb, action.target.strip())
     _check_vars(action, elements)
-    found = _target(refs, action.target) if verb in (*_TARGETED, "keyword") else None
+    found = _target(refs, action.target, accepts=action.accepts) if verb in (*_TARGETED, "keyword") else None
     _refuse_position(verb, action.target.strip(), found)
     row = found[0] if found else None
     element: Value = list(found[1].act) if found else action.target.strip()
