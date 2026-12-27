@@ -3,7 +3,6 @@ import math
 import os
 import sys
 import wave
-from datetime import datetime
 from functools import partial
 from collections.abc import Callable
 from typing import Optional
@@ -19,6 +18,7 @@ from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.speech_interface import SpeechToTextInterface, TextToSpeechInterface
 from optics_framework.common.strategies import checked_rule
+from optics_framework.common.utils import _capture_file_path
 
 POLL_S = 0.25
 REFERENCE_S = (0.2, 30.0)
@@ -203,10 +203,11 @@ class AudioKeyword:
         folder = self.session.config.capture_dir
         if folder is None or not len(clip.samples):
             return
-        name = f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S-%f')}-{keyword}.wav"
+        path = _capture_file_path(keyword, folder, "wav")
+        name = os.path.basename(path)
         try:
             os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, name), "wb") as file:
+            with open(path, "wb") as file:
                 file.write(clip.wav())
         except OSError as error:
             internal_logger.debug("Could not write %s: %s", name, error)
