@@ -111,4 +111,4 @@ def test_a_script_with_a_top_level_return_runs_as_a_function_body(prefix):
         pw_driver.PlaywrightError(f"{prefix}SyntaxError: Illegal return statement\n    at eval (<anonymous>)"), "Orders",
     ])
 
-    assert asyncio.run(driver._execute_script_async("return document.title")) == "Orders"
+    assert driver.execute_script("return document.title") == "Orders"
