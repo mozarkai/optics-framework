@@ -1,4 +1,4 @@
-"""Long press and drag on a local page in headless Chrome, through each web driver with the same suite."""
+"""Long press, drag and scroll on local pages in headless Chrome, through each web driver with the same suite."""
 
 import asyncio
 import os
@@ -88,10 +88,10 @@ def config(request):
     return CONFIG.format(driver=driver, name=request.param)
 
 
-def _project(tmp_path, config, steps):
+def _project(tmp_path, config, steps, url=GESTURES_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Gestures,Launch App,{GESTURES_URL}",
+        f"Open Gestures,Launch App,{url}",
         *(f"Gestures,{step}" for step in steps),
         "Close Gestures,Close And Terminate App",
     ]
@@ -123,6 +123,23 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
         "Switch Window,Gestures",
         "Assert Presence,Released after opening help,5",
     ])
+    assert run_project(project, use_printer=False) is True
+
+
+# Rows 20vh tall below a 10vh header, so Row 7 is on the second screen only.
+@pytest.mark.parametrize("scrolls", [
+    pytest.param("", id="the page"),
+    pytest.param("#pane", id="a pane below a header"),
+    pytest.param("#pane-code", id="a pane under its code block"),
+    pytest.param("#slot", id="a pane in a shadow root around its rows"),
+    pytest.param("#map", id="the page under a map"),
+    pytest.param("#code", id="the page under a code block"),
+    pytest.param("#textarea", id="the page under a text area"),
+])
+def test_one_scroll_moves_the_content_one_screen(tmp_path, config, scrolls):
+    project = _project(
+        tmp_path, config, ["Scroll,down", "Assert Visibility,Row 7,2"], url=(FIXTURE / "pane_rows.html").as_uri() + scrolls,
+    )
     assert run_project(project, use_printer=False) is True
 
 

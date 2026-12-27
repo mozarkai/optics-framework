@@ -3,6 +3,12 @@
 <head><meta charset="utf-8"><title>Rows</title></head>
 <body style="margin: 0">
   <script>
+    // With #wheel the page cannot scroll and moves its rows by its own wheel handler, as full-page sliders do.
+    if (location.hash === '#wheel') {
+      let top = 0;
+      document.documentElement.style.overflow = 'hidden';
+      addEventListener('wheel', (event) => { top -= event.deltaY; document.body.style.transform = `translateY(${top}px)`; });
+    }
     for (let n = 0; n < 40; n++) {
       const row = document.createElement('div');
       row.style.height = '100px';

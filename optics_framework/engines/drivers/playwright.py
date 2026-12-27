@@ -51,6 +51,7 @@ from optics_framework.engines.drivers.playwright_background import Behind
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
+from optics_framework.engines.drivers.web_scroll import SCROLL_JS
 
 
 _FIELD_SELECTOR = (
@@ -1567,15 +1568,22 @@ class Playwright(DriverInterface):
     def scroll(self, direction: str = "down", duration: int = 1000, event_name=None):
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        self.run(self._scroll_async(direction))
+        try:
+            self.run(self._scroll_async(direction))
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"The scroll {direction} failed", cause=e) from e
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
     async def _scroll_async(self, direction: str):
-        # One viewport's worth, as the Selenium driver scrolls; a wheel has no duration.
-        vp = await self._viewport()
-        delta_x, delta_y = self._scroll_delta(direction, vp["width"] if self._scroll_delta(direction, 1)[0] else vp["height"])
-        await self._scroll_by(delta_y, delta_x)
+        # A page that moves only by its own wheel handler, with nothing the page can scroll, still gets the wheel.
+        if self._touch or not await self.page.evaluate(SCROLL_JS, direction):
+            # One viewport's worth; a wheel has no duration.
+            vp = await self._viewport()
+            pixels = vp["width"] if direction in ("left", "right") else vp["height"]
+            delta_x, delta_y = self._scroll_delta(direction, pixels)
+            await self._scroll_by(delta_y, delta_x)
         await self.page.wait_for_timeout(120)
 
     @network_action
