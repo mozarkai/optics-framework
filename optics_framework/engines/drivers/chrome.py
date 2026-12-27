@@ -206,7 +206,7 @@ def _network_action(method):
             return method(self, *args, **kwargs)
         network = self._network
         self._network_action_active = True
-        self._popup_watch_started = False
+        self._popup_front = None
         try:
             if network is not None:
                 self._arm_network()
@@ -217,9 +217,9 @@ def _network_action(method):
             return result
         finally:
             self._network_action_active = False
-            if self.capabilities.background and not self._popup_watch_started:
-                # Watch for a late popup, but never race a watcher that already knows the front app.
-                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, owner=self)
+            if self.capabilities.background:
+                # Lookup can outlast the adoption watch. Cover a full interval after completion.
+                self._watch_popup()
 
     return marked
 
@@ -262,7 +262,8 @@ class Chrome(DriverInterface):
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
-        self._popup_watch_started = False
+        self._popup_front: int | None = None
+        self._popup_owner = object()
         self._held: dict[str, dict[str, Any]] = {}
         self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
 
@@ -527,8 +528,13 @@ class Chrome(DriverInterface):
             self._forget_tab(tab_id)
         finally:
             if self.capabilities.background:
-                mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front, owner=self)
-                self._popup_watch_started = True
+                self._popup_front = front
+                self._watch_popup()
+
+    def _watch_popup(self) -> None:
+        # Replace only the popup watch, leaving the longer browser startup watch alone.
+        mac_front.stop_giving_back(self._popup_owner)
+        mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, self._popup_front, owner=self._popup_owner)
 
     def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):
@@ -795,6 +801,7 @@ class Chrome(DriverInterface):
             self._pending_releases.clear()
             if self._network is not None:
                 self._network.forget()
+            mac_front.stop_giving_back(self._popup_owner)
             mac_front.stop_giving_back(self)
 
     def _resolve_target(self, element: Any) -> ChromeElement:

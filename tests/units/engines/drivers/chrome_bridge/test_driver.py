@@ -42,7 +42,7 @@ def tab_handler(method: str, params: dict[str, Any]) -> Any:
     return TAB if method == "tabs.active" else {}
 
 
-@pytest.mark.parametrize("method", ["page.click", "cdp.click"])
+@pytest.mark.parametrize("method", ["page.click", "cdp.click", "page.locate"])
 def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monkeypatch, method):
     browser, windowless_app, visible_app = 101, 202, 303
     front = visible_app
@@ -54,24 +54,45 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         if name == method and params.get("tabId") == 7:
             front = browser
             return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+        if name == "page.locate":
+            # The lookup on the new tab outlasts the first watch.
+            run_watches()
+            return {"elements": [{"ref": "r1", "selector": "#go"}]}
         return tab_handler(name, params)
+
+    def press(driver):
+        nonlocal front
+        if method == "page.locate":
+            driver.press_element("#go")
+            assert front == visible_app
+            front = browser
+            return visible_app
+        elif method == "page.click":
+            driver.press_element(ChromeElement.from_bridge({"ref": "r1", "selector": "#go"}))
+        else:
+            driver.press_coordinates(10, 20)
+        return windowless_app
 
     watches = []
 
     def give_back(pid, watch_s, to_pid=None, *, owner):
-        watches.append((pid, to_pid))
+        watches.append((pid, to_pid, owner))
+
+    def stop_watching(owner):
+        watches[:] = [w for w in watches if w[2] is not owner]
 
     def run_watches():
         nonlocal front
-        # The last watcher launched can run first. Only visible apps appear in the fallback window stack.
-        while watches:
-            pid, target = watches.pop()
-            if front == pid:
-                front = target or visible_app
+        # A competing fallback could win the race and pick an unrelated visible window.
+        assert len(watches) == 1
+        pid, target, _ = watches.pop()
+        if front == pid:
+            front = target or visible_app
 
     monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(mac_front, "front_pid", lambda: front)
     monkeypatch.setattr(mac_front, "give_front_back", give_back)
+    monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
     host = FakeExtensionHost(handler=handler)
     greeting = host.hello()
     monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": browser})
@@ -81,13 +102,10 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             driver.launch_app()
             run_watches()
             front = windowless_app
-            if method == "page.click":
-                driver.press_element(ChromeElement.from_bridge({"ref": "r1", "selector": "#go"}))
-            else:
-                driver.press_coordinates(10, 20)
+            expected = press(driver)
             assert any(request["method"] == method for request in host.received)
             run_watches()
-            assert front == windowless_app
+            assert front == expected
 
             # The next click has no popup notice. Its window can still take focus after the reply.
             driver.press_coordinates(20, 30)
