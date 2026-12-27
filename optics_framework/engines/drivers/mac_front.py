@@ -1,5 +1,6 @@
 """The front app on macOS: which app has it, and how to give it back when an app that Optics drives took it."""
 import os
+import select
 import subprocess  # nosec B404: osascript and lsof run with fixed arguments
 import sys
 import tempfile
@@ -27,7 +28,8 @@ function running(pid) {
 }
 function run(argv) {
   const pid = Number(argv[0]);
-  const renewable = argv.length > 3;
+  const reporting = argv[3] === "popup";
+  const renewable = argv.length > 3 && !reporting;
   if (renewable) ObjC.bindFunction("getppid", ["int", []]);
   const input = renewable ? $.NSFileHandle.fileHandleWithStandardInput : null;
   const now = () => $.NSProcessInfo.processInfo.systemUptime;
@@ -58,9 +60,13 @@ function run(argv) {
     if (front !== pid) {
       // A fallback clears a click seed but must not erase an app seen during the
       // original watch. Renewing the deadline alone cannot prolong that observation.
+      if ((reporting || renewable) && (front !== observed || until !== observedUntil)) {
+        const message = $((generation + " " + front + " " + until).padEnd(64));
+        $.NSFileHandle.fileHandleWithStandardOutput.writeData(message.dataUsingEncoding($.NSUTF8StringEncoding));
+      }
       observed = front;
       observedUntil = until;
-      last = front;
+      last = 0;
     } else {
       const preferred = last || (now() < observedUntil ? observed : 0);
       const app = running(preferred) || running(below(pid));
@@ -123,10 +129,14 @@ def give_front_back(pid: int | None, watch_s: float, to_pid: int | None = None, 
     if pid is None or sys.platform != "darwin":
         return
     command = [*_OSASCRIPT, _GIVE_BACK_JXA, str(pid), str(watch_s), str(to_pid or 0)]
+    reporting = isinstance(owner, PopupWatch)
     if updates is not None:
         command.append(str(os.getpid()))
+    elif reporting:
+        command.append("popup")
+    output = subprocess.PIPE if reporting else subprocess.DEVNULL
     try:
-        watch = subprocess.Popen(command, stdin=updates, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosec B603: fixed arguments
+        watch = subprocess.Popen(command, stdin=updates, stdout=output, stderr=subprocess.DEVNULL)  # nosec B603: fixed arguments
     except OSError as e:
         internal_logger.warning("Could not give back the front app: %s", e)
         return
@@ -155,12 +165,37 @@ class PopupWatch:
         self._process: subprocess.Popen | None = None
         self._browser: int | None = None
         self._updates: BinaryIO | None = None
+        self._observation = (0, 0.0)
         self._deadline = 0.0
         self._generation = 0
         self._target = 0
 
     def _live(self) -> bool:
         return self._process is not None and self._process.poll() is None and time.monotonic() < self._deadline
+
+    def _observed(self, fallback: int) -> int:
+        # Even a fixed-duration child can report a switch. A sample starts a
+        # new generation so an unread report from before the click cannot win.
+        stream = getattr(self._process, "stdout", None)
+        if stream is not None:
+            try:
+                while select.select([stream], [], [], 0)[0]:
+                    data = os.read(stream.fileno(), 64)
+                    if not data:
+                        break
+                    generation, pid, until = data.split()
+                    if int(generation) == self._generation:
+                        self._observation = int(pid), float(until)
+            except (OSError, ValueError) as exc:
+                internal_logger.warning("Could not read popup observation: %s", exc)
+        target, until = self._observation
+        if not until:
+            return fallback
+        return target if time.monotonic() < until else 0
+
+    def rollback(self, previous: int) -> None:
+        """Undo an undelivered click without undoing a later app switch."""
+        self.sample(self._observed(previous))
 
     def _publish(self, target: int | None, *, renew: bool = True) -> bytes:
         # An anonymous file lets the child check its own deadline even if Python stalls.
@@ -173,6 +208,8 @@ class PopupWatch:
         record = f"{deadline} {generation} {target}".ljust(64).encode()
         if os.pwrite(self._updates.fileno(), record, 0) != len(record):
             raise OSError("Incomplete popup watch update")
+        if generation != self._generation:
+            self._observation = (0, 0.0)
         self._deadline, self._generation, self._target = deadline, generation, target
         return record
 
@@ -204,7 +241,7 @@ class PopupWatch:
         """Update the current watch without extending it. Return the seed for rollback."""
         if not self._live() or self._browser is None:
             return None
-        previous = self._target
+        previous = self._observed(self._target)
         if self._updates is not None:
             try:
                 self._publish(front, renew=False)
@@ -217,7 +254,11 @@ class PopupWatch:
     def extend(self, pid: int | None, front: int | None) -> None:
         if pid is None or sys.platform != "darwin":
             return
-        replacement = self._target if front is None and self._updates is None and self._live() else front
+        replacement = front
+        if self._live():
+            observed = self._observed(self._target)
+            if front is None:
+                replacement = observed
         try:
             if self._renew(front):
                 return
@@ -236,6 +277,10 @@ class PopupWatch:
 
     def stop(self) -> None:
         stop_giving_back(self)
+        stream = getattr(self._process, "stdout", None)
+        if stream is not None:
+            stream.close()
+        self._observation = (0, 0.0)
         self._process = None
         self._browser = None
         if self._updates is not None:

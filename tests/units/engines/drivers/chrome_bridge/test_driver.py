@@ -5,6 +5,7 @@ import io
 import os
 import subprocess  # nosec B404
 import sys
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -169,45 +170,79 @@ def test_popup_watch_uses_fixed_window_on_short_write(monkeypatch, sample):
         watch.stop()
 
 
-def test_popup_retry_discards_the_undelivered_sample(monkeypatch):
-    watches = []
-    samples = iter([505, None])
-    _simulate_watches(monkeypatch, watches, lambda: next(samples))
-
-    def retry(*args, before_send, **kwargs):
-        before_send()
-        assert _updated_target(watches[0]) == 505
-        before_send()
-        return {}
-
-    driver = Chrome({"capabilities": {**ATTACH, "background": True}})
-    driver._browser_pid = 101
-    monkeypatch.setattr(driver._client, "request", retry)
-    try:
-        driver._popup_watch.extend(101, 202)
-        driver._request("cdp.click", {}, 1000)
-        assert _expire_watch(watches, 101, 404) == 202
-    finally:
-        driver._popup_watch.stop()
-
-
-def test_popup_rechecks_sample_after_slow_tab_acquisition(monkeypatch):
+@pytest.mark.parametrize("scenario", ["rollback", "renewal", "fixed", "expired", "no_report"])
+def test_popup_watch_preserves_a_later_app_switch(monkeypatch, scenario):
     watches = []
     _simulate_watches(monkeypatch, watches, lambda: 202)
-    driver = Chrome({"capabilities": {**ATTACH, "background": True}})
-    driver._browser_pid = 101
-    opener = SimpleNamespace(click_until=1, recent_front=lambda: 202 if opener.click_until else 0)
-    driver._tabs[7] = opener
-
-    def acquire(*args, **kwargs):
-        opener.click_until = 0
-
-    monkeypatch.setattr(driver, "_take_tab", acquire)
+    watch = mac_front.PopupWatch()
     try:
-        driver._on_notice({"kind": "popup", "tabId": 8, "openerTabId": 7})
-        assert _expire_watch(watches, 101, 404) == 404
+        if scenario == "fixed":
+            monkeypatch.setattr(mac_front.os, "pwrite", lambda *_: 0)
+        watch.extend(101, 202)
+        previous = watch.sample(303) if scenario == "rollback" else None
+        child = watches[0]
+        _updated_target(child)
+        child.stdout = SimpleNamespace(fileno=lambda: 42, close=lambda: None)
+        until = time.monotonic() + (-1 if scenario == "expired" else 10)
+        report = f"{child.generation} 505 {until}".ljust(64).encode()
+        reports = [] if scenario == "no_report" else [report]
+        monkeypatch.setattr(mac_front, "select", SimpleNamespace(select=lambda *_: (reports, [], [])))
+        monkeypatch.setattr(mac_front.os, "read", lambda *_: reports.pop(), raising=False)
+        if scenario == "rollback":
+            assert previous == 202
+            watch.rollback(previous)
+        else:
+            monkeypatch.setattr(mac_front.os, "pwrite", lambda *_: 0)
+            watch.extend(101, None)
+        expected = {"expired": 404, "no_report": 202}.get(scenario, 505)
+        assert _expire_watch(watches, 101, 404) == expected
     finally:
-        driver._popup_watch.stop()
+        watch.stop()
+
+
+@pytest.mark.parametrize("scenario", ["retry", "slow_ownership"])
+def test_popup_uses_only_a_current_delivered_sample(broker, monkeypatch, scenario):
+    watches = []
+    front = 202
+    clock = SimpleNamespace(now=1)
+    attempts = []
+
+    def handler(method, params):
+        nonlocal front
+        if method == "bridge.info":
+            return {"background": True}
+        if method == "cdp.click":
+            attempts.append(_updated_target(watches[0]))
+            if front == 505:
+                front = None
+                raise FakeError("not_connected", "click not delivered")
+        if method == "page.source":
+            return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+        if method == "tabs.own" and params["tabId"] == 8:
+            clock.now += 61
+        return tab_handler(method, params)
+
+    _simulate_watches(monkeypatch, watches, lambda: front)
+    monkeypatch.setattr(chrome, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    host = FakeExtensionHost(handler=handler)
+    greeting = host.hello()
+    monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": 101})
+    with host:
+        driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+        try:
+            driver.launch_app()
+            driver.press_coordinates(10, 20)
+            if scenario == "retry":
+                front = 505
+                driver.press_coordinates(20, 30)
+                assert attempts == [202, 505, 202]
+                assert _expire_watch(watches, 101, 404) == 202
+            else:
+                driver.page_source()
+                assert clock.now == 62
+                assert _expire_watch(watches, 101, 404) == 404
+        finally:
+            driver.terminate()
 
 
 def test_popup_watch_closes_updates_on_failed_launch(monkeypatch):

@@ -322,7 +322,7 @@ class Chrome(DriverInterface):
         def remember_front() -> None:
             nonlocal front, previous
             if previous is not None:
-                self._popup_watch.sample(previous)
+                self._popup_watch.rollback(previous)
                 previous = None
             front = mac_front.front_pid()
             if front and front != self._browser_pid:
@@ -344,7 +344,7 @@ class Chrome(DriverInterface):
             )
         except BridgeError:
             if previous is not None:
-                self._popup_watch.sample(previous)
+                self._popup_watch.rollback(previous)
             raise
         if watch_click and tab is not None:
             self._remember_click(tab, front)
