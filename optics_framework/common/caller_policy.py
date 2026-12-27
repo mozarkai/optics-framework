@@ -813,6 +813,12 @@ def refuse_tn3270_remote_target(
             f"tn3270: remote sessions require verified TLS ({ENV_TN3270_REQUIRE_TLS})",
             hint="Connect with a tn3270s:// URL, and leave verify_tls on.",
         )
+    if not verify_tls:
+        raise OpticsError(
+            Code.E0501,
+            "tn3270: remote sessions cannot turn off TLS certificate verification (verify_tls: false)",
+            hint="Connect with a tn3270s:// URL and leave verify_tls on; the server checks the host with its own trusted certificates.",
+        )
     if not any(_pattern_matches_target(host, port, pat) for pat in patterns):
         raise OpticsError(
             Code.E0501, f"tn3270: host '{host}:{port}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}", hint=_ALLOWED_HOSTS_HINT

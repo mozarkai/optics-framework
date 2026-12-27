@@ -77,6 +77,17 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
         expose_api._refuse_server_side_reads("tn3270", "tn3270://evil.example.com:3270", {}, True)
     assert denied.value.code == Code.E0501
 
+    # Turning verification off is refused even without OPTICS_TN3270_REQUIRE_TLS: a remote caller
+    # cannot supply its own CA (cert paths stay refused above), so verify_tls: false would leave
+    # the connection unauthenticated against any host the allowlist admits.
+    with pytest.raises(OpticsError) as verify_off:
+        caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": False})
+    assert verify_off.value.code == Code.E0501
+
+    with pytest.raises(OpticsError) as verify_off_text:
+        caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": "false"})
+    assert verify_off_text.value.code == Code.E0501
+
     monkeypatch.setenv(caller_policy.ENV_TN3270_REQUIRE_TLS, "1")
     with pytest.raises(OpticsError) as plain_err:
         caller_policy.refuse_tn3270_remote_target("tn3270://app.zos.corp:3270", {})
