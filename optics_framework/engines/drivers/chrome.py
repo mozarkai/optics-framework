@@ -115,6 +115,11 @@ class _Tab:
     lock_id: str = ""
     log_seq: int = 0
     armed: bool = False
+    click_front: int | None = None
+    click_until: float = 0.0
+
+    def recent_front(self) -> int | None:
+        return self.click_front if time.monotonic() < self.click_until else None
 
 
 def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
@@ -315,18 +320,28 @@ class Chrome(DriverInterface):
 
         # A user can switch apps while a disconnected extension is coming back.
         watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
-        result = self._client.request(
-            method,
-            self._payload(params, timeout_ms),
-            timeout_s=timeout_ms / 1000.0 + 2.0,
-            target=self._instance_id,
-            reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
-            before_send=remember_front if watch_click else None,
-        )
-        # Non-click popup notices request the window-order fallback explicitly.
-        if not watch_click:
-            front = 0
-        self._record_notices(result, front if front != self._browser_pid else None)
+        payload = self._payload(params, timeout_ms)
+        tab = self._tabs.get(payload.get("tabId"))
+        try:
+            result = self._client.request(
+                method,
+                payload,
+                timeout_s=timeout_ms / 1000.0 + 2.0,
+                target=self._instance_id,
+                reconnect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
+                before_send=remember_front if watch_click else None,
+            )
+        except BridgeError:
+            if watch_click:
+                self._popup_watch.sample(0)
+            raise
+        if watch_click and tab is not None:
+            # A later reply can drain the opener's popup queue.
+            tab.click_front = front if front != self._browser_pid else None
+            tab.click_until = time.monotonic() + mac_front.WINDOW_WATCH_S
+            if tab.click_front:
+                self._popup_watch.extend(self._browser_pid, tab.click_front)
+        self._record_notices(result)
         return result
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout_ms: int | None = None) -> Any:
@@ -511,12 +526,14 @@ class Chrome(DriverInterface):
         self._forget_tab(closed, _tab_ref(exc.data.get("openerTabId")))
         return self._tab_id is not None
 
-    def _on_notice(self, notice: dict[str, Any], front: int | None) -> None:
+    def _on_notice(self, notice: dict[str, Any]) -> None:
         kind, tab_id, opener = notice.get("kind"), _tab_ref(notice.get("tabId")), _tab_ref(notice.get("openerTabId"))
         if kind == "dialog" and notice.get("message") is not None:
             self._last_dialog_message = str(notice["message"])
         elif kind == "popup" and tab_id is not None and tab_id not in self._tabs:
-            self._adopt_popup(tab_id, opener, front)
+            source = self._tabs.get(opener) if opener is not None else None
+            front = source.recent_front() if source else None
+            self._adopt_popup(tab_id, opener, front or 0)
         elif kind == "closed" and tab_id in self._tabs:
             self._forget_tab(tab_id, opener)
 
@@ -534,12 +551,12 @@ class Chrome(DriverInterface):
             if self.capabilities.background:
                 self._popup_watch.extend(self._browser_pid, front)
 
-    def _record_notices(self, result: Any, front: int | None) -> None:
+    def _record_notices(self, result: Any) -> None:
         if not isinstance(result, dict):
             return
         for notice in result.get("notices") or ():
             if isinstance(notice, dict):
-                self._on_notice(notice, front)
+                self._on_notice(notice)
         dialog = result.get("dialog")
         if isinstance(dialog, dict) and dialog.get("dialogMessage") is not None:
             self._last_dialog_message = str(dialog["dialogMessage"])

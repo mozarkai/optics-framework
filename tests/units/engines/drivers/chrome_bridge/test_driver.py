@@ -54,7 +54,10 @@ def _updated_target(watch):
         return watch.target
     watch.updates.seek(0)
     _, generation, target = watch.updates.read(64).split()
-    return int(target) if int(generation) else watch.target
+    if watch.generation != int(generation):
+        watch.target = int(target)
+        watch.generation = int(generation)
+    return watch.target
 
 
 def _expire_watch(watches, front, visible_app):
@@ -67,7 +70,7 @@ def _expire_watch(watches, front, visible_app):
 
 def _simulate_watches(monkeypatch, watches, read_front):
     def give_back(pid, watch_s, to_pid=None, *, owner, updates=None):
-        watch = SimpleNamespace(pid=pid, target=to_pid, updates=updates, owner=owner, returncode=None)
+        watch = SimpleNamespace(pid=pid, target=to_pid, generation=0, updates=updates, owner=owner, returncode=None)
         watch.poll = lambda: watch.returncode
         watches.append(watch)
         return watch
@@ -84,21 +87,48 @@ def _simulate_watches(monkeypatch, watches, read_front):
     monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
 
 
-def test_pending_click_keeps_original_watch_deadline(monkeypatch):
-    monkeypatch.setattr(mac_front, "os", SimpleNamespace(pwrite=_write_watch_record))
-    monkeypatch.setattr(mac_front, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(mac_front, "give_front_back", lambda *args, **kwargs: SimpleNamespace(poll=lambda: None))
-    watch = mac_front.PopupWatch()
-    try:
-        watch.extend(101, 202)
-        deadline = watch._deadline
-        watch.sample(303)
-        assert watch._deadline == deadline
-        assert watch._target == 303
-        watch.extend(101, 0)
-        assert watch._target == 0
-    finally:
-        watch.stop()
+@pytest.mark.parametrize("refused", [False, True])
+def test_pending_click_and_delayed_popup(broker, monkeypatch, refused):
+    browser, windowless_app, visible_app = 101, 202, 303
+    watches = []
+    deadlines = []
+
+    def deadline():
+        updates = watches[0].updates
+        updates.seek(0)
+        return updates.read(64).split()[0]
+
+    def handler(method, params):
+        if method == "bridge.info":
+            return {"background": True}
+        if method == "cdp.click":
+            deadlines.append(deadline())
+            if refused:
+                raise FakeError("locked", "busy")
+        if method == "page.source":
+            return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+        return tab_handler(method, params)
+
+    _simulate_watches(monkeypatch, watches, lambda: windowless_app)
+    host = FakeExtensionHost(handler=handler)
+    greeting = host.hello()
+    monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": browser})
+    with host:
+        driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+        try:
+            driver.launch_app()
+            initial = deadline()
+            if refused:
+                with pytest.raises(OpticsError):
+                    driver.press_coordinates(20, 30)
+                assert _updated_target(watches[0]) in (None, 0)
+            else:
+                driver.press_coordinates(20, 30)
+                driver.page_source()
+                assert _expire_watch(watches, browser, visible_app) == windowless_app
+            assert deadlines == [initial]
+        finally:
+            driver.terminate()
 
 
 @pytest.mark.parametrize("expire_during_click", [False, True])
@@ -160,6 +190,7 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             # While a notice-free click is in flight the watch observes a new
             # windowless app. Completion must not throw away its updated target.
             driver.press_coordinates(20, 30)
+            _updated_target(watches[0])
             watches[0].target = 404
             front = browser
             driver.press_coordinates(20, 30)
@@ -178,7 +209,7 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             driver.press_coordinates(20, 30)
             front = browser
             run_watches()
-            assert front == visible_app
+            assert front == windowless_app
         finally:
             driver.terminate()
 
