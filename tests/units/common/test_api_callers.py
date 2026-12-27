@@ -123,6 +123,18 @@ def test_a_malformed_token_list_refuses_every_request_but_the_health_check(monke
     assert client.get("/health").status_code == 200
 
 
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "spaces"])
+def test_a_blank_but_set_shared_token_is_misconfigured_not_turned_off(monkeypatch, client, value):
+    # An empty template expansion must not silently turn authentication off, as a nameless
+    # OPTICS_API_TOKENS list already refuses; the health check stays open for probes.
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, value)
+    with pytest.raises(OpticsError) as err:
+        http_guard.api_token()
+    assert err.value.code == Code.E0501
+    assert client.get("/v1/keywords").status_code == 500
+    assert client.get("/health").status_code == 200
+
+
 def test_another_callers_session_is_not_found(callers, client, devices):
     session_id = _start(client, ALICE).json()["session_id"]
     not_found = client.get("/v1/sessions/missing/variables", headers=BOB)
