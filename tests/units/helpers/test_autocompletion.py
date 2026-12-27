@@ -64,3 +64,30 @@ printf '%s\\n' "${COMPREPLY[@]}"
     )
     assert result.returncode == 0, result.stderr.decode()
     assert result.stdout.decode().splitlines() == expected
+
+
+class _Terminal:
+    def isatty(self):
+        return True
+
+
+def test_accepted_prompt_writes_a_line_that_bash_can_source(home, bash, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", _Terminal())
+    monkeypatch.setattr(autocompletion.Confirm, "ask", lambda *a, **k: True)
+    autocompletion.update_shell_rc("bash")
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-c", f'source "{(home / ".bashrc").as_posix()}" && type _optics_completions'],
+        capture_output=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def test_end_of_input_at_the_prompt_counts_as_no(home, monkeypatch, capsys):
+    def end_of_input(*args, **kwargs):
+        raise EOFError
+
+    monkeypatch.setattr(sys, "stdin", _Terminal())
+    monkeypatch.setattr(autocompletion.Confirm, "ask", end_of_input)
+    autocompletion.update_shell_rc("bash")
+    assert not (home / ".bashrc").exists()
+    assert "To enable manually" in capsys.readouterr().out

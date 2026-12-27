@@ -361,11 +361,11 @@ def update_shell_rc(shell: Optional[str] = None):
     if "zsh" in shell:
         rc_file = home / ".zshrc"
         completion_file = zsh_path
-        source_line = f"source {completion_file}\n"
+        source_line = f"source {completion_file.as_posix()}\n"
     elif "bash" in shell:
         rc_file = home / ".bashrc"
         completion_file = bash_path
-        source_line = f"source {completion_file}\n"
+        source_line = f"source {completion_file.as_posix()}\n"
     else:
         print("Unsupported shell. Only bash and zsh are supported.")
         return
@@ -377,9 +377,11 @@ def update_shell_rc(shell: Optional[str] = None):
             print(f"Autocompletion already enabled in {rc_file}")
             return
 
-    if not sys.stdin.isatty() or not Confirm.ask(
-        f"Add autocompletion to {rc_file}?", default=True
-    ):
+    try:
+        agreed = sys.stdin.isatty() and Confirm.ask(f"Add autocompletion to {rc_file}?", default=True)
+    except EOFError:
+        agreed = False
+    if not agreed:
         print(_manual_instruction(rc_file, source_line))
         return
 
