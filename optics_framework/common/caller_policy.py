@@ -315,6 +315,13 @@ def refuse_private_navigation(config: Any, target: Any) -> tuple[str, ...]:
     )
 
 
+# Chrome switches that point a remote session at the server's own profile or debug surface.
+# ChromeDriver also accepts them without the ``--`` prefix, so they are matched dash-free.
+_CHROME_PROFILE_FLAGS = frozenset({
+    "user-data-dir", "profile-directory", "remote-debugging-port", "remote-debugging-pipe",
+})
+
+
 def refuse_private_capabilities(capabilities: dict[str, Any], *, enabled: bool = True) -> None:
     """Refuse remote session capabilities carrying private browser start URLs (e.g. Selenium ``browserURL``)."""
     if not enabled:
@@ -322,6 +329,48 @@ def refuse_private_capabilities(capabilities: dict[str, Any], *, enabled: bool =
     browser_url = capabilities.get("browserURL")
     if isinstance(browser_url, str) and browser_url.strip():
         refuse_private_navigation(_REMOTE_CONFIG, browser_url)
+    _refuse_remote_chrome_options(capabilities)
+
+
+def _refuse_remote_chrome_options(capabilities: dict[str, Any]) -> None:
+    """Refuse browser-option blocks that name the server's profile, files or binaries.
+
+    The Selenium driver copies ``goog:chromeOptions`` (and Edge's ``ms:edgeOptions``) into the
+    browser options verbatim, so a remote caller could otherwise pick the profile the server's
+    browser opens, attach to a running browser, or set where downloads land on the server.
+    Plain window/headless args and ordinary prefs stay allowed.
+    """
+    for block in ("goog:chromeOptions", "ms:edgeOptions"):
+        options = capabilities.get(block)
+        refused = _refused_chrome_option(options) if isinstance(options, dict) else None
+        if refused is not None:
+            raise OpticsError(
+                Code.E0501,
+                f"{block}.{refused} cannot be set by a remote session: "
+                "it names the server's browser profile, files or binaries",
+            )
+
+
+def _refused_chrome_option(options: dict[str, Any]) -> str | None:
+    """The first restricted chromeOptions key ``options`` carries, or None when it is plain."""
+    direct = next((key for key in ("binary", "debuggerAddress", "detach", "extensions") if options.get(key)), None)
+    if direct is not None:
+        return direct
+    args = options.get("args")
+    if isinstance(args, (list, tuple)) and any(
+        isinstance(arg, str) and arg.split("=", 1)[0].strip().lower().lstrip("-") in _CHROME_PROFILE_FLAGS
+        for arg in args
+    ):
+        return "args"
+    return "prefs.download.default_directory" if _download_directory_is_set(options.get("prefs")) else None
+
+
+def _download_directory_is_set(prefs: Any) -> bool:
+    """Whether ``prefs`` sets the download directory, dotted or nested (Chrome accepts both)."""
+    if not isinstance(prefs, dict):
+        return False
+    download = prefs.get("download")
+    return bool(prefs.get("download.default_directory") or (isinstance(download, dict) and download.get("default_directory")))
 
 
 def refuse_private_target(config: Any, url: str) -> tuple[str, ...]:
