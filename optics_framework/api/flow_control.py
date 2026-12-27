@@ -20,6 +20,7 @@ from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
@@ -790,6 +791,7 @@ class FlowControl:
         try:
             self.execute_module(module)
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.warning(f"[_EVALUATE_CONDITIONS] Module '{module}' raised error: {e}.")
             return False
         return True
@@ -824,6 +826,7 @@ class FlowControl:
         try:
             return bool(self.execute_module(module))
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.warning(f"[_is_condition_true] Module '{module}' raised error: {e}. Treating as false condition.")
             return False
 
