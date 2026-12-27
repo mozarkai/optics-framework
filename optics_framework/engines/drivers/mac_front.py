@@ -32,7 +32,7 @@ function run(argv) {
   const input = renewable ? $.NSFileHandle.fileHandleWithStandardInput : null;
   const now = () => $.NSProcessInfo.processInfo.systemUptime;
   let until = now() + Number(argv[1]);
-  let last = Number(argv[2]), generation = 0;
+  let last = Number(argv[2]), generation = 0, observed = 0, observedUntil = 0;
   do {
     if (renewable) {
       if ($.getppid() !== Number(argv[3])) break;
@@ -40,15 +40,23 @@ function run(argv) {
       const record = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.readDataOfLength(64), $.NSUTF8StringEncoding));
       const [deadline, version, target] = record.trim().split(" ").map(Number);
       if (!(now() < deadline)) break;
-      if (version !== generation) last = target;
+      if (version !== generation) {
+        last = target;
+        if (target) observed = 0;
+      }
       generation = version;
       until = deadline;
     }
     const front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     if (front !== pid) {
+      // A fallback clears a click seed but must not erase an app seen during the
+      // original watch. Renewing the deadline alone cannot prolong that observation.
+      observed = front;
+      observedUntil = until;
       last = front;
     } else {
-      const app = running(last) || running(below(pid));
+      const preferred = last || (now() < observedUntil ? observed : 0);
+      const app = running(preferred) || running(below(pid));
       if (app) app.activateWithOptions(0);
     }
     // delay() does not run the run loop, and without it NSWorkspace never updates the front app it reports.
