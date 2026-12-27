@@ -20,7 +20,8 @@ class PytesseractHelper(TextInterface):
                 y = data["top"][i]
                 w = data["width"][i]
                 h = data["height"][i]
-                conf = float(data["conf"][i]) if data["conf"][i] != '-1' else 0.0
+                # Tesseract scores a word from 0 to 100 (-1 when it gives none); every engine reports 0 to 1.
+                conf = max(float(data["conf"][i]), 0.0) / 100
 
                 top_left = (x, y)
                 top_right = (x + w, y)
