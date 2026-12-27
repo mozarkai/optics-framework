@@ -28,6 +28,26 @@ def _note(text: str, rid: str = "") -> list[dict]:
     return [_native("File menu", "menu_item", ["tap"]), _native(text, "text_area", ["tap", "input"], rid=rid, y=20)]
 
 
+def _web(label: str, cls: str, y: int, loc: str = "", act: tuple[str, ...] = ()) -> dict:
+    return {"label": label, "cls": cls, "bounds": [0, y, 100, y + 20], "act": list(act)} | ({"loc": loc} if loc else {})
+
+
+def _form(*messages: str) -> list[dict]:
+    shown = [_web(message, "p", 20 * (i + 1)) for i, message in enumerate(messages)]
+    y = 20 * (len(messages) + 1)
+    return [_web("Sign up", "h1", 0), *shown, _web("Email", "input", y, "css=#email", ("tap", "input")),
+            _web("Send", "button", y + 20, "css=#send", ("tap",))]
+
+
+def _profile(heading: str, button: str) -> list[dict]:
+    return [_web(heading, "h1", 0), _web(button, "button", 20, "css=#follow", ("tap",))]
+
+
+def _shop(*sections: str) -> list[dict]:
+    return [row for i, section in enumerate(sections)
+            for row in (_web(section, "h2", 40 * i), _web("Buy", "button", 40 * i + 20, "css=#buy", ("tap",)))]
+
+
 def _editor(title: str) -> list[dict]:
     return [_native(title, "window", ["tap"]), _native("File menu", "menu_item", ["tap"], y=20),
             _native("Edit menu", "menu_item", ["tap"], y=40)]
@@ -38,12 +58,22 @@ def _editor(title: str) -> list[dict]:
     (_note(""), _note("Hello optics")),
     (_note("", rid="First Text View"), _note("Hello optics", rid="First Text View")),
     (_editor("Untitled 1 - Mousepad"), _editor("*Untitled 1 - Mousepad")),
-], ids=["own_id_under_a_changing_display", "field_gets_text", "field_with_id_gets_text", "window_title_changes"])
+    (_form(), _form("Email is required")),
+    (_profile("Profile", "Follow"), _profile("Profile · 1 new", "Following")),
+], ids=["own_id_under_a_changing_display", "field_gets_text", "field_with_id_gets_text", "window_title_changes",
+        "web_message_shows_above_a_field", "web_toggle_relabels"])
 def test_controls_keep_their_refs_when_text_on_the_screen_changes(before, after):
     refs = RefTable()
     first = [row.ref for row in refs.snapshot(before).rows]
 
-    assert [row.ref for row in refs.snapshot(after).rows][1:] == first[1:]
+    assert [row.ref for row in refs.snapshot(after).rows][1 - len(first):] == first[1:]
+
+
+def test_a_web_locator_shown_twice_gives_a_removed_copy_s_ref_to_no_other_control():
+    refs = RefTable()
+    removed = refs.snapshot(_shop("Shoes", "Hats")).rows[1].ref
+
+    assert removed not in [row.ref for row in refs.snapshot(_shop("Hats")).rows]
 
 
 def test_ocr_rows_keep_refs_and_text_when_a_camera_frame_moves_and_reads_punctuation_differently():
