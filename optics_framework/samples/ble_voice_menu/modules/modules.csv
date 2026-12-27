@@ -1,0 +1,8 @@
+module_name,module_step,param_1,param_2,param_3
+Call The Menu,Dial,${Menu_Number}
+Call The Menu,Assert Speech,${Welcome_Prompt},all,30
+Choose By Tone,Send Tones,${Tone_Choice}
+Choose By Tone,Assert Speech,${Tone_Prompt},all,20
+Choose By Voice,Speak,${Spoken_Choice}
+Choose By Voice,Assert Speech,${Spoken_Prompt},all,20
+Hang Up,End Call

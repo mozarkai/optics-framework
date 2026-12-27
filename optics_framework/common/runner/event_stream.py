@@ -5,6 +5,7 @@ from datetime import datetime
 from enum import Enum
 from typing import TextIO
 
+from optics_framework.common import locator_health
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber
 
 EVENT_STREAM_SUBSCRIBER_ID = "event_stream_printer"
@@ -26,6 +27,11 @@ STATUS_WIDTH = max(len(_HEALED), *(len(status.value) for status in EventStatus))
 
 def _popup_fields(event: Event) -> dict:
     return event.args if event.entity_type == EntityType.POPUP and isinstance(event.args, dict) else {}
+
+
+def _popup_subject(popup: dict) -> str:
+    decided_by = popup.get("decided_by")
+    return popup.get("rule") or (f"{popup.get('action') or 'no way out'}, decided by {decided_by}" if decided_by else "no rule")
 
 
 def _on_device(event: Event, case_on_device: bool) -> str:
@@ -102,7 +108,7 @@ class EventStreamPrinter(EventSubscriber):
         healed = event.status is EventStatus.PASS and event.extra.get("healed") == "true"
         status = _HEALED if healed else event.status.value
         popup = _popup_fields(event)
-        subject = (popup.get("rule") or "no rule") if event.entity_type == EntityType.POPUP else event.name
+        subject = _popup_subject(popup) if event.entity_type == EntityType.POPUP else event.name
         line = f'{clock} {status:<{STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"{_on_device(event, self.case_on_device)}'
         if event.entity_type == EntityType.POPUP:
             line += f" {popup.get('verdict')}"
@@ -110,6 +116,10 @@ class EventStreamPrinter(EventSubscriber):
             line += f" ({event.elapsed:.1f}s)"
         if healed and event.extra.get("heal_summary"):
             return line + ": " + event.extra["heal_summary"]
+        if event.status is EventStatus.PASS and event.extra.get("warning"):
+            return line + ": warning: " + event.extra["warning"]
+        if rescues := locator_health.rescues(event.extra):
+            return line + ": " + "; ".join(locator_health.describe(rescue) for rescue in rescues)
         if event.status in _PROBLEMS:
             line += self._reason(event)
         return line

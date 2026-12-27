@@ -1,0 +1,4 @@
+module_name,module_step,param_1,param_2,param_3
+Ask The Assistant,Start Assistant
+Ask The Assistant,Speak,${Question}
+Ask The Assistant,Assert Speech,${Answer},any,20

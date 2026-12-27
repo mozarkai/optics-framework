@@ -70,6 +70,7 @@ class NativeHostBridge:
             "version": msg.get("version") or "",
             "tabsCount": msg.get("tabsCount") or 0,
             "controlEnabled": msg.get("controlEnabled") is not False,
+            "browserPid": self._parent_pid,
         }
         if msg.get("profileEmail"):
             hello["profileEmail"] = msg["profileEmail"]

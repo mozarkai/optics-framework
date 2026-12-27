@@ -36,7 +36,7 @@ def api_key(caps: dict[str, Any], default_env: str) -> str | None:
 
 
 def image_mime_type(data: bytes) -> str:
-    """Sniff a common image mime type from magic bytes.
+    """Sniff a common image mime type from magic bytes, or ``audio/wav`` for the clip an engine that hears gets.
 
     Callers may send PNG, JPEG, WebP or GIF, and providers need the real type.
     Raises ``ValueError`` when the format cannot be identified.
@@ -49,6 +49,8 @@ def image_mime_type(data: bytes) -> str:
         return "image/gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav"
     raise ValueError(
         f"Unrecognised image format (first 8 bytes: {data[:8]!r}). "
         "Supported formats: PNG, JPEG, GIF, WebP."
@@ -64,6 +66,9 @@ class LLMInterface(ABC):
     natural-language ``optics live`` agent. Implementers wrap a concrete provider SDK
     (``gemini``, ``openai``, ``anthropic`` under ``engines/llm_models``).
     """
+
+    # True for an engine whose ``generate`` takes a WAV clip among ``images`` and listens to it.
+    HEARS = False
 
     @abstractmethod
     def generate(

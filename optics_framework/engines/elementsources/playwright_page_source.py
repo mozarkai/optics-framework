@@ -12,6 +12,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
+from optics_framework.engines.drivers.web_visibility import SHOWN_TEXT_JS, VISIBILITY_RULE_JS
 
 # Compact web inspector (get_interactive_elements(compact=True)). HTML carries no
 # clickable/editable attributes, so actionable nodes are inferred from tag/role/type.
@@ -86,21 +87,19 @@ NODE_AT_JS = r"""
 
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
-(xpaths) => {""" + NODE_AT_JS + r"""
+(xpaths) => {""" + NODE_AT_JS + VISIBILITY_RULE_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
-    const shownPart = (el, rect) => {
-        let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        // A slotted node is laid out inside its slot, so the clip walk starts there.
-        for (let node = el.assignedSlot || up(el); node; node = node.assignedSlot || up(node)) {
-            if (window.getComputedStyle(node).overflow === 'visible') continue;
-            const clip = node.getBoundingClientRect();
-            [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
-            [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
-        }
+    const page = opticsPage();
+    // [left, top, right, bottom] of the part that the boxes around it and the viewport leave, or null. The boxes and
+    // the ancestors that hide it are those of the one visibility rule, which Assert Visibility clips by too.
+    const shownPart = (el, rect, position) => {
+        const box = [rect.top, rect.left, rect.bottom, rect.right];
+        const clipped = opticsClipByAncestors(el, position, box, page);
+        if (!clipped) return null;
+        let [top, left, bottom, right] = clipped;
         [top, left] = [Math.max(top, view[0]), Math.max(left, view[1])];
         [bottom, right] = [Math.min(bottom, view[2]), Math.min(right, view[3])];
         return bottom > top && right > left ? [left, top, right, bottom] : null;
@@ -128,7 +127,8 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
-            const part = shownPart(el, rect);
+            // A transparent element shows nothing, as in the visibility rule; it stays listed, off-screen.
+            const part = style.opacity === '0' ? null : shownPart(el, rect, style.position);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                 offscreen: !part,
@@ -381,6 +381,22 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
         if tree is not None:
             read.append((shown, tree))
     return read
+
+
+def shown_text(driver: Any, page: Any) -> Optional[str]:
+    """The text of ``page`` and of each frame that shows, one line for each separate text; ``None`` from a page that is going away."""
+    from playwright.async_api import Error as PlaywrightError  # here, so AppiumWeb can import this module without playwright
+    from optics_framework.engines.drivers import playwright_locator
+    texts: List[Optional[str]] = []
+    for document in (page, *(shown.frame for shown in driver.run(playwright_locator.shown_frames(page)))):
+        try:
+            texts.append(driver.run(document.evaluate(SHOWN_TEXT_JS)))
+        except PlaywrightError as e:
+            if playwright_locator.Playwright.is_dead_session_error(e):
+                raise
+            internal_logger.debug("[PlaywrightPageSource] Skipping a document that went away: %s", e)
+            texts.append(None)
+    return None if texts[0] is None else "\n".join(filter(None, texts))
 
 
 def _on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
@@ -1094,6 +1110,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         if self._frames:
             html = html_with_frames(page, self.tree, self._frames)
         return html, str(timestamp)
+
+    def get_shown_text(self) -> Optional[str]:
+        return shown_text(self.driver, self._require_page())
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """Extract page elements as dicts with ``text``, ``bounds``, ``xpath``, and ``extra`` keys (plus optional ``loc``/``offscreen``).

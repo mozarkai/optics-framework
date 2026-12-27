@@ -16,6 +16,7 @@ from typing import Optional
 from xml.etree import ElementTree  # nosec B405 - reads only the report this command wrote
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error_detection import is_incomplete_error_check_case
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
 from optics_framework.common.logging_config import console_logs_to_stderr
@@ -25,15 +26,15 @@ from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
+from optics_framework.helper.execute import (
+    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
+)
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
 
 _ENDED = (EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR)
-# The device, not the app: its session could not start (a device that died between test cases), or it ended.
-_DEVICE_GONE = (Code.E0102.value, Code.E0106.value)
 _WRAPPED = (CaseKind.SETUP.value, CaseKind.TEARDOWN.value)
 _MEETING_KEYWORDS = frozenset({"wait_for_devices", "check_across_devices"})
 _STOP_CHECK_S = 0.5
@@ -47,20 +48,14 @@ class _Project(BaseRunner):
         super().__init__(args)
 
     def _uses_device_meeting(self) -> bool:
-        modules = self.modules_data.modules
-        pending = [str(step) for steps in self.filtered_test_cases.values() for step in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in _MEETING_KEYWORDS:
-                    return True
-                # A module named through a param, positional or `module_name=Meeting`, is followed as the runner binds it.
-                pending.extend([keyword, *params, *(param.partition("=")[2] for param in params)])
-        return False
+        # Each device reads the project's elements through its own values:, and any one of them may reach a meeting.
+        values = {name: entry.values for name, entry in self.config.devices.items()}
+        return any(
+            project_uses_keywords(
+                self.filtered_test_cases, self.modules_data.modules, _MEETING_KEYWORDS, self.elements_data.for_device(name, values),
+            )
+            for name in values
+        )
 
     def _exit_wrong_devices(self) -> None:
         if self.runner != "test_runner":
@@ -82,6 +77,9 @@ class _Project(BaseRunner):
             selected = select_devices(list(self.config.devices), self.on)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+        if self.config.case_isolation and any(self.config.devices[name].lease for name in selected):
+            abort_with_panel(["case_isolation requires sessions it owns; select devices without a lease."],
+                             Code.E0501.value)
         # An entry that leases several devices is that many devices of the pool, each named after it.
         self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
         self.devices = list(self.entries)
@@ -328,8 +326,8 @@ class _Pool:
         if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
             extra["moved_from"] = self.moved[event.name][0]
         event = event.model_copy(update={"extra": extra})
-        # The runner gives a test case ERROR only when the driver's session is gone, whatever code the driver raised.
-        gone = event.status is EventStatus.ERROR or (event.status is EventStatus.FAIL and event.code in _DEVICE_GONE)
+        # The runner gives a test case ERROR for a dead session, or for an incomplete final screen check.
+        gone = _is_device_lost(event)
         if event.entity_type == EntityType.TEST_CASE and event.status in (EventStatus.FAIL, EventStatus.ERROR):
             device.failed_code = event.code or ""
         if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
@@ -557,6 +555,11 @@ class _Pool:
 
     def _ran_on(self, case: str) -> str:
         return ", ".join(self.results.get(case, {})) or "no device"
+
+
+def _is_device_lost(event: Event) -> bool:
+    """True when the runner errs a test case, as it does for a session that ended, and not for its final screen check."""
+    return event.status is EventStatus.ERROR and not is_incomplete_error_check_case(event.name)
 
 
 def _tell(link: Connection, message: tuple) -> None:

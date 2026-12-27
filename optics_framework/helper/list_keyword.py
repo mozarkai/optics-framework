@@ -1,7 +1,7 @@
 import sys
 from typing import Optional
 
-from optics_framework.common.expose_api import KeywordInfo, KeywordParameter, discover_keywords
+from optics_framework.api.keywords import KeywordInfo, KeywordParameter, discover_keywords
 from optics_framework.common.runner.keyword_register import keyword_not_found
 
 # A signature wider than this is elided: the whole listing stays scannable in a narrow

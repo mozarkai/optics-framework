@@ -1,0 +1,21 @@
+# An ESP32 running airhand starts the phone's assistant, asks it a question and checks the spoken answer.
+# The assistant answers this question with no internet on the phone.
+# In the phone's Bluetooth settings, select airhand audio, and turn on media audio and calls for it.
+driver_sources:
+  - ble:
+      enabled: true
+      capabilities:
+        platform: android
+        frame: {width: 1080, height: 2400}
+
+elements_sources: []
+
+audio_sources:
+  - airhand:
+      enabled: true
+
+speech_to_text:
+  - faster_whisper:
+      enabled: true
+      capabilities:
+        language: en

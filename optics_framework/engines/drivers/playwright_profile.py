@@ -12,4 +12,4 @@ PROFILE_MIGRATION_HINT = """In config.yaml set enabled: false on the playwright 
         enabled: true
 Run `optics chrome setup` once. The old profile value does not carry over: set capabilities.profile to a selector \
 from `optics chrome status`, or leave it out to use the default browser.
-The chrome driver does not run Wait For Response or Wait For Download."""
+The chrome driver runs Wait For Response only with capabilities.capture_responses: true and does not run Wait For Download yet."""

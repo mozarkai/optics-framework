@@ -18,23 +18,24 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
-from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
+from optics_framework.common.utils import parse_json, walk_project
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
-from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
     ConfigHandler,
     config_from,
     is_devices_block,
-    load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
+from optics_framework.common.runner.data_reader import api_data_from
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -70,11 +71,11 @@ except ImportError:
         _ = name
         return decorator
 
-    def library(scope: Optional[str] = None) -> Callable[[T], T]:
+    def library(scope: Optional[str] = None, listener: Any = None) -> Callable[[T], T]:
         def decorator(cls: T) -> T:
             return cls
 
-        _ = scope
+        _ = scope, listener
         return decorator
 
 
@@ -138,6 +139,11 @@ def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
     return decorate
 
 
+def _is_runner_keyword(method_name: str) -> bool:
+    """Whether a CSV/YAML step can name this method: a public method of a keyword class, never an SDK-only one."""
+    return not method_name.startswith("_") and any(callable(getattr(source, method_name, None)) for source in KEYWORD_SOURCES)
+
+
 class _Target(NamedTuple):
     """What a keyword acts on: one device of a devices block, or the one session of a config without one (``device`` None)."""
     device: Optional[str]
@@ -166,7 +172,44 @@ class _OnDevice:
         return call
 
 
-@library(scope="GLOBAL")
+class _MaskSecretsInRobot:
+    """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
+
+    Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value: each
+    is a log message, masked here. So are each test's message and the status of Optics' own keywords. The status of
+    another library's keyword, such as BuiltIn's Fatal Error, is not: Robot writes it to output.xml as the keyword ends,
+    and a listener that changed it would turn a fatal or continuable failure into a plain one."""
+
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def log_message(self, message: Any) -> None:
+        message.message = mask_secrets(message.message)
+
+    def end_library_keyword(self, _data: Any, implementation: Any, result: Any) -> None:
+        # Robot rebuilds a failure whose message a listener changed from that message alone, dropping a fatal or
+        # continuable flag, so only Optics' own keywords, whose failures carry neither, are masked here; their masked
+        # message reaches the keywords and the test above them as it is.
+        if getattr(implementation.owner, "code", None) is Optics:
+            result.message = mask_secrets(result.message)
+
+    def end_test(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+
+def _definition_rows(source: Any) -> Dict[str, List[Dict[str, str]]]:
+    """Each code's definitions, from an ``ErrorDefinitions`` or a dict of one definition or a list of them per code."""
+    if isinstance(source, ErrorDefinitions):
+        return {code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()}
+    if not isinstance(source, dict):
+        raise TypeError("add_error_definitions: source must be a dict or ErrorDefinitions instance")
+    return {
+        code: [{field: meta.get(field, "") for field in ("match_string", "description", "severity")}
+               for meta in (rows if isinstance(rows, list) else [rows])]
+        for code, rows in source.items()
+    }
+
+
+@library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
     A lightweight interface to interact with the Optics Framework.
@@ -185,6 +228,8 @@ class Optics:
         self.session_id = None
         self._targets: Dict[Optional[str], _Target] = {}
         self._device: Optional[str] = None
+        self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
+        self.run_artifact_paths: list[Path] = []
         if config is not None:
             self.setup(config)
 
@@ -199,6 +244,10 @@ class Optics:
     @property
     def verifier(self) -> Any:
         return self._keyword_object("verifier")
+
+    @property
+    def audio_keyword(self) -> Any:
+        return self._keyword_object("audio_keyword")
 
     @property
     def flow_control(self) -> Any:
@@ -250,17 +299,19 @@ class Optics:
         """The keywords after this one act on ``identifier``, a device of the config's devices block."""
         self._device = self._known_device(identifier)
 
-    def _parse_config_string(self, config_string: str) -> Dict[str, Any]:
+    def _parse_config_string(self, config_string: str, source: str | None = None) -> Dict[str, Any]:
         """
         Parse a JSON or YAML configuration string.
         """
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
-                return parse_yaml(config_string, "the config string")
+                return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
+            if isinstance(e, OpticsError):
+                raise
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid configuration format: {e}",
@@ -342,7 +393,7 @@ class Optics:
         template_data = TemplateData()
 
         # Common image extensions
-        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
+        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".wav"}
 
         for root, _dirs, files in walk_project(project_path):
             for name in files:
@@ -359,6 +410,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        self.run_artifact_paths = []
         devices = list(self.config.devices)
         try:
             self.session_id = self.session_manager.create_session(
@@ -385,6 +437,7 @@ class Optics:
                 identifier: _Target(identifier, own, build_keywords(own), session.idle)
                 for identifier, own in owners
             }
+            session.start_run_artifacts_sync(self._artifact_finalizers)
         except BaseException:
             self.quit()
             raise
@@ -395,20 +448,28 @@ class Optics:
         Configure the Optics Framework from a JSON or YAML configuration file.
 
         :param config_file_path: Path to the configuration file (JSON or YAML).
-        :raises ValueError: If the file cannot be read or parsed.
+        :raises ValueError: If the file cannot be read.
+        :raises ConfigFileError: A coded Optics error (also a ValueError) from loading the configuration.
         :raises FileNotFoundError: If the configuration file doesn't exist.
         """
         try:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            config = self._parse_config_string(config_content)
+            config = self._parse_config_string(config_content, source=str(config_file_path))
             self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
                 f"Configuration file not found: {config_file_path}"
             ) from exc
+        except OpticsError as e:
+            message = e.message
+            if not message.startswith((f"{config_file_path}:", f"{config_file_path} ")):
+                message = f"{config_file_path}: {message}"
+            raise ConfigFileError(
+                e.code, message=message, details=e.details, meta=e.meta, hint=e.own_hint,
+            ) from e.__cause__
         except Exception as e:
             raise ValueError(
                 f"Failed to read configuration file {config_file_path}: {e}"
@@ -457,6 +518,19 @@ class Optics:
         utils.store_result(self._shared_store(), name, value)
         return value
 
+    @keyword("Run And Store")
+    def run_and_store(self, keyword_name: str, /, *args: Any, store_as: str, **kwargs: Any) -> None:
+        """Run a keyword and keep its result under ``store_as``: Store Element with the call, for a Robot suite.
+
+        The keyword's log lines are held back until the result is registered as a secret, and nothing is returned, so
+        Robot never logs the stored value as a ``${var}=`` assignment does.
+        """
+        method_name = "_".join(keyword_name.lower().split())
+        method = getattr(self, method_name, None) if _is_runner_keyword(method_name) else None
+        if method is None:
+            raise OpticsError(Code.E0402, message=f"'{keyword_name}' is not a keyword this SDK runs.")
+        self.store_element(store_as, lambda: method(*args, **kwargs))
+
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:
         """The values of an element, as the device in use reads them."""
@@ -470,6 +544,7 @@ class Optics:
         """Replace the API definitions of the session, and of each of its devices."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
+        source = "api_data"
         if isinstance(api_data, str):
             if not os.path.isabs(api_data):
                 project_path = getattr(self.config, "project_path", None)
@@ -478,15 +553,15 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
-            api_data_content = data.get("api", data)
+            source = api_data
         elif isinstance(api_data, dict):
-            api_data_content = api_data.get("api", api_data)
+            data = api_data
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        apis = ApiData(**api_data_content)
+        apis = api_data_from(data, source)
         for session in self._sessions():
             session.apis = apis
 
@@ -515,16 +590,17 @@ class Optics:
     @keyword("Add Error Definitions")
     def add_error_definitions(
         self,
-        source: Dict[str, Dict[str, str]] | ErrorDefinitions,
+        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | ErrorDefinitions,
     ) -> None:
         """Load user-defined error strings onto the active session and each of its devices.
 
-        Accepts a raw dict ``{code: {match_string, description, severity}}`` or
-        an :class:`ErrorDefinitions` model.  Repeated calls merge into the
-        existing set (later additions overwrite same-code earlier entries).
+        Accepts a raw dict ``{code: {match_string, description, severity}}``, or
+        ``{code: [{...}, {...}]}`` for several match strings per code, or an
+        :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
+        overwrite same-code earlier entries).
 
-        ``match_string`` is matched against on-screen text as a case-insensitive
-        substring (not a regex).
+        ``match_string`` is found, in any case, only as whole words of one
+        on-screen text, so ``ABEND`` is not in ``abendoned``. It is not a regex.
 
         CSV loading is the responsibility of the runner/CLI layer; use the
         auto-discovered ``error_definitions.csv`` file in the project folder
@@ -534,6 +610,7 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
+        rows = _definition_rows(source)
         sessions = self._sessions()
         definitions = sessions[0].error_definitions
         if definitions is None:
@@ -541,21 +618,7 @@ class Optics:
             for session in sessions:
                 session.error_definitions = definitions
 
-        if isinstance(source, ErrorDefinitions):
-            raw = source.get_all()
-        elif isinstance(source, dict):
-            raw = source
-        else:
-            raise TypeError(
-                "add_error_definitions: source must be a dict or ErrorDefinitions instance"
-            )
-        for code, meta in raw.items():
-            definitions.add_error(
-                code,
-                match_string=meta.get("match_string", ""),
-                description=meta.get("description", ""),
-                severity=meta.get("severity", ""),
-            )
+        definitions.errors.update(rows)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
@@ -588,14 +651,14 @@ class Optics:
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Capture page source and run on-screen error detection.
+        """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
         Returns a list of matched error dicts (may be empty). Each entry carries
         ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
         ``match_string``, ``description``, ``severity``, and
         ``detected_at=context_label``; the optional ``test_case`` argument adds a
-        ``test_case`` field on each entry. Matching is case-insensitive substring
-        matching (not regex).
+        ``test_case`` field on each entry. Matching is by whole words, in
+        any case (not regex).
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``
@@ -603,10 +666,7 @@ class Optics:
         break the surrounding workflow.
         """
         from optics_framework.common.strategies import StrategyManager
-        from optics_framework.common.error_detection import (
-            extract_visible_text,
-            detect_errors_in_text,
-        )
+        from optics_framework.common.error_detection import detect_errors_in_text
 
         target = self._target()
         if target is None:
@@ -622,10 +682,9 @@ class Optics:
                 session.optics.get_image_detection(),
             )
             with target.idle.busy(target.device):
-                page_source, _ts = sm.capture_pagesource()
-            searchable = extract_visible_text(page_source)
+                screen = sm.read_screen_text()
             return detect_errors_in_text(
-                searchable,
+                screen.text,
                 error_defs.get_all(),
                 context_label=context_label,
                 test_case=test_case,
@@ -697,7 +756,7 @@ class Optics:
     @keyword("Get Logs")
     @_forwards("app_management")
     def get_logs(
-        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str | int = 100,
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
 
@@ -1015,6 +1074,26 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
 
+    @keyword("Set Network")
+    @_forwards("action_keyword")
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the network (offline) or give it back (online)."""
+
+    @keyword("Mock Response")
+    @_forwards("action_keyword")
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """Answer the app's fetch and XHR requests to a URL with a made-up response."""
+
+    @keyword("Clear Mocks")
+    @_forwards("action_keyword")
+    def clear_mocks(self) -> None:
+        """Remove every mock of Mock Response."""
+
+    @keyword("Use Virtual Authenticator")
+    @_forwards("action_keyword")
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:
@@ -1189,6 +1268,106 @@ class Optics:
     ) -> bool:
         """Assert the presence of elements; with ``fail`` false, return False instead of raising."""
 
+    @keyword("Assert Sound")
+    @fallback_params
+    def assert_sound(
+        self,
+        sound: fallback_str,
+        threshold: fallback_str = "0.6",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
+    ) -> float:
+        """Assert that the device played the known sound since the last action; returns the score."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.assert_sound(*(cast(str, value) for value in (sound, threshold, timeout, last, source)))
+
+    @keyword("Assert Silence")
+    @fallback_params
+    def assert_silence(self, duration: fallback_str = "2", timeout: fallback_str = "15", source: fallback_str = "") -> None:
+        """Assert that the device becomes silent, and stays silent, after this step starts."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_silence(cast(str, duration), cast(str, timeout), cast(str, source))
+
+    @keyword("Speak")
+    @fallback_params
+    def speak(self, speech: fallback_str, source: fallback_str = "") -> None:
+        """Say words to the device, or play a WAV file of the project into it."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.speak(cast(str, speech), cast(str, source))
+
+    @keyword("Start Assistant")
+    def start_assistant(self) -> None:
+        """Start the device's voice assistant with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.start_assistant()
+
+    @keyword("Dial")
+    @fallback_params
+    def dial(self, number: fallback_str) -> None:
+        """Start a call from the device with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.dial(cast(str, number))
+
+    @keyword("Answer Call")
+    def answer_call(self) -> None:
+        """Answer the call that rings on the device."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.answer_call()
+
+    @keyword("End Call")
+    def end_call(self) -> None:
+        """End the device's call, or refuse the one that rings."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.end_call()
+
+    @keyword("Send Tones")
+    @fallback_params
+    def send_tones(self, digits: fallback_str) -> None:
+        """Press keypad keys in the device's call."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.send_tones(cast(str, digits))
+
+    @keyword("Assert Speech")
+    @fallback_params
+    def assert_speech(
+        self,
+        phrases: fallback_str,
+        rule: fallback_str = "all",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
+        or_means: fallback_str = "false",
+    ) -> str:
+        """Assert that the device said the phrases since the last action, or the same in other words with ``or_means``; returns what it said."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source, or_means)))
+
+    @keyword("Assert Speech Means")
+    @fallback_params
+    def assert_speech_means(self, statement: fallback_str, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> None:
+        """Assert that an LLM judges the statement true of what the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_speech_means(*(cast(str, value) for value in (statement, timeout, last, source)))
+
+    @keyword("Get Speech")
+    @fallback_params
+    def get_speech(self, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> str:
+        """Get the words that the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.get_speech(cast(str, timeout), cast(str, last), cast(str, source))
+
     @keyword("Assert Visibility")
     @renamed_params(timeout_str="timeout")
     @fallback_params
@@ -1344,11 +1523,17 @@ class Optics:
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
 
+    def _finish_run_artifacts(self, failed: bool) -> None:
+        if self._artifact_finalizers:
+            finalizers, self._artifact_finalizers = self._artifact_finalizers, []
+            self.run_artifact_paths = Session.finish_run_artifacts_sync(finalizers, failed)
+
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
         if self.session_id:
             try:
+                self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
                 self._targets = {}
@@ -1368,8 +1553,11 @@ class Optics:
         exc_value: Optional[Exception],
         traceback: Optional[object],
     ) -> None:
-        """Clean up on context exit."""
-        self.quit()
+        """Retain opted-in artifacts on failure and clean up the session."""
+        try:
+            self._finish_run_artifacts(failed=exc_type is not None)
+        finally:
+            self.quit()
 
 
 class OpticsDevice(Optics):

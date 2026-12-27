@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  # Keep CodeRabbit advisory: a review that errors out must not fail CI or block a merge.
+  fail_commit_status: false

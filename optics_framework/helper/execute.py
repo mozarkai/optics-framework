@@ -10,13 +10,13 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api.keywords import device_keyword_names
-from optics_framework.common import test_context
+from optics_framework.api.keywords import device_keyword_names, keyword_shapes
+from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -26,8 +26,9 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
-    yaml_section_name,
+    yaml_section_kinds,
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
@@ -50,7 +51,8 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
-from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
+from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature, step_candidates
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -122,15 +124,11 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
-    project_dir = Path(project_path)
-
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
-
-    for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
-            skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
-        ):
-            template_data.add_template(image_file.name, str(image_file))
+    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
+    for root, _dirs, files in walk_project(project_path):
+        for name in files:
+            if Path(name).suffix.lower() in image_extensions:
+                template_data.add_template(name, os.path.join(root, name))
     return template_data
 
 
@@ -309,29 +307,12 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
     return "element_name" in headers and any(h != "element_name" and h.startswith("element_") for h in headers)
 
 
-def _identify_yaml_content(data: Dict) -> Set[str]:
-    """Return matching YAML content types from ``{'test_cases', 'modules', 'elements', 'api'}``."""
-    keys = _normalize_yaml_keys(data)
-    # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
-    content_types = {section for key in keys if (section := yaml_section_name(key))}
-    if any(k in keys for k in ("api", "apis")):
-        content_types.add("api")
-
-    return content_types
-
-
-def _normalize_yaml_keys(data: Dict) -> Set[str]:
-    if not isinstance(data, dict):
-        return set()
-    return {str(k).strip().lower() for k in data.keys()}
-
-
 def identify_file_content(file_path: str) -> Set[str]:
     """Identify a CSV or YAML file's content types from ``{'test_cases', 'modules', 'elements', 'api', 'error_definitions'}``."""
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
-        return _identify_yaml_content(load_project_yaml(file_path) or {})
+        return yaml_section_kinds(load_project_yaml(file_path))
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()
@@ -467,7 +448,9 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     """Build a ``TestCaseNode`` linked list from ordered ``(name, steps, kind)`` triples; returns its head or ``None`` if empty."""
     head = None
     for name, _, kind in reversed(queue):
-        head = TestCaseNode(name=name, kind=kind, next=head)
+        if kind is CaseKind.SETUP and head is not None:
+            head.starts_case_scope = False
+        head = TestCaseNode(name=name, kind=kind, starts_case_scope=kind is not CaseKind.TEARDOWN, next=head)
     return head
 
 
@@ -681,10 +664,8 @@ def start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None
     return _first_start_problem(runner, folder_path) or _connect_problem(runner)
 
 
-def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
-    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
-    asked: list[int] = []
-
+@contextmanager
+def _hold_driver_start(asked: list[int]) -> Iterator[None]:
     def hold(signum: int, frame) -> None:
         # The server finishes a session that is starting, and only a session that Optics knows can be ended.
         if asked:
@@ -692,13 +673,37 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
         asked.append(signum)
         internal_logger.warning("The run stops when the session that is starting is ready. Stop again to not wait for it.")
 
+    with stops(hold):
+        yield
+
+
+@contextmanager
+def _isolated_case_start() -> Iterator[None]:
+    asked: list[int] = []
+    try:
+        with _hold_driver_start(asked):
+            yield
+    finally:
+        if asked:
+            _stop_run(asked[0], None)
+
+
+def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
+    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
+    asked: list[int] = []
+
     def stop_if_asked() -> None:
         if asked:
             _stop_run(asked[0], None)
 
-    with stops(hold), runner.connecting(asked):
+    with _hold_driver_start(asked), runner.connecting(asked):
         try:
-            runner.manager.sessions[runner.session_id].connect(stop_if_asked)
+            session = runner.manager.sessions[runner.session_id]
+            if session.config.case_isolation:
+                session.validate_case_isolation()
+                stop_if_asked()
+            else:
+                session.connect(stop_if_asked)
         except BaseException as error:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
@@ -789,6 +794,10 @@ class RunnerArgs(BaseModel):
         return v.strip()
 
 
+def _abort_unreadable(error: OpticsError) -> NoReturn:
+    abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
+
+
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
@@ -857,29 +866,53 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
+        self.test_cases_data: Dict[str, Any] = {}
+        defined_in: Dict[str, str] = {}
         try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
+            for file_path in test_case_files:
+                for name, steps in _reader_for(file_path).read_test_cases(file_path).items():
+                    if name in defined_in:
+                        self._exit_duplicate_test_case(name, defined_in[name], file_path)
+                    defined_in[name] = file_path
+                    self.test_cases_data[name] = steps
         except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+            _abort_unreadable(e)
+
+    def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
+        """One of the two would silently not run, and which one depends on the order the files are read in."""
+        first, second = sorted(Path(os.path.relpath(path, self.folder_path)).as_posix() for path in (first, second))
+        error = OpticsError(Code.E0503, message=(
+            f"Test case '{name}' is defined in {first} and {second}.\n"
+            "Rename one, or move its steps into the other."
+        ))
+        internal_logger.error(error.message)
+        abort_with_panel(error.message.splitlines(), error.code.value)
 
     def _load_modules(self, module_files):
-        self.modules_data: ModuleData = load_modules(module_files)
+        try:
+            self.modules_data: ModuleData = load_modules(module_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        try:
+            self.elements_data: ElementData = load_elements(element_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        try:
+            self.api_data: ApiData = read_api_files(api_files, self.folder_path)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
         for file_path in error_definition_files:
             raw = self.csv_reader.read_error_definitions(file_path)
-            for code, meta in raw.items():
-                self.error_definitions_data.add_error(code, **meta)
+            for code, definitions in raw.items():
+                for meta in definitions:
+                    self.error_definitions_data.add_match(code, **meta)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""
@@ -1017,23 +1050,16 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = device_keyword_names()
-        modules = self.modules_data.modules
-        pending = [name for steps in self.filtered_test_cases.values() for name in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in device_keywords:
-                    return True
-                pending.extend([keyword, *params])
-        return False
+        return project_uses_keywords(
+            self.filtered_test_cases,
+            self.modules_data.modules,
+            device_keyword_names(),
+            self.elements_data,
+        )
 
     async def run(self, mode: str):
         token = test_context.repeat_recorder.set(self.repeat_recorder)
+        startup = test_context.case_start_guard.set(_isolated_case_start)
         try:
             params = ExecutionParams(
                 session_id=self.session_id,
@@ -1051,6 +1077,7 @@ class BaseRunner:
             raise
         finally:
             test_context.repeat_recorder.reset(token)
+            test_context.case_start_guard.reset(startup)
             try:
                 if self.repeat_recorder is not None:
                     self.repeat_recorder.finish_interrupted()
@@ -1261,3 +1288,82 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def _known_names(elements: ElementData, token: str) -> List[str]:
+    """The names a run can read ``token`` as: every value of a whole ``${name}``, else ``token`` with known ``${name}`` filled in."""
+    return [str(name).strip() for name in utils.with_known_values(elements, [token])]
+
+
+def _condition_targets(written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``Condition`` step can run: a module used as a condition, each branch target and the else target."""
+    called: List[str] = []
+    for i, token in enumerate(written):
+        is_condition = i % 2 == 0 and i < len(written) - 1
+        for name in _known_names(elements, token):
+            called.append(name.removeprefix("!").strip() if is_condition else name)
+    return called
+
+
+def _bound_modules(method: Any, param: str, written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``runs_module`` keyword can bind to ``param``, trying each value the fallback ladder tries."""
+    signature = readable_signature(method)
+    if signature is None:
+        return []
+    try:
+        candidates = step_candidates(method, written, elements)
+    except OpticsError:  # an undefined ${name} fails the step before it runs a module
+        return []
+    first = [options[0] for options in candidates]
+    targets: List[str] = []
+    for index, options in enumerate(candidates):
+        for option in options:
+            positional, named = split_params_by_signature(method, [*first[:index], option, *first[index + 1:]])
+            try:
+                bound = signature.bind(*positional, **named).arguments.get(param)
+            except TypeError:  # params the keyword cannot take fail the step before it runs a module
+                continue
+            if isinstance(bound, str):
+                targets.extend(_known_names(elements, bound))
+    return targets
+
+
+def _invoked_modules(
+    keyword: str,
+    params: List[str],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    builtins: Mapping[str, Any],
+    elements: ElementData,
+) -> List[str]:
+    """Modules that ``FlowControl._execute_single_keyword`` can run for this step: a keyword wins over a same-named module."""
+    name = "_".join(keyword.split()).lower()
+    method = builtins.get(name)
+    if method is None:
+        return [keyword] if keyword in modules else []
+    written, _ = utils.split_store_as(params)
+    if name == "condition":
+        return _condition_targets(written, elements)
+    param = getattr(method, "_runs_module", None)
+    return [] if param is None else _bound_modules(method, param, written, elements)
+
+
+def project_uses_keywords(
+    test_cases: Mapping[str, Iterable[Any]],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    target_keywords: Collection[str],
+    elements: ElementData,
+) -> bool:
+    """True when a module the test cases can reach runs one of ``target_keywords``."""
+    builtins = keyword_shapes()
+    pending = [str(step) for steps in test_cases.values() for step in steps]
+    seen: Set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in modules:
+            continue
+        seen.add(name)
+        for keyword, params in modules[name]:
+            if "_".join(keyword.split()).lower() in target_keywords:
+                return True
+            pending.extend(_invoked_modules(keyword, params, modules, builtins, elements))
+    return False

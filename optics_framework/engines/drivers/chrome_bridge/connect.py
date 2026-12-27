@@ -92,12 +92,15 @@ class ChromeCapabilities(BaseModel):
     auto_launch: bool = True
     auto_setup: bool = True
     trusted_input: bool = False
+    # Wait For Response reads the run's tab through a debugger session kept open on it, so it is off unless asked for.
+    capture_responses: bool = False
     allowed_origins: list[str] | None = None
     element_timeout_ms: int = Field(10000, ge=250, le=300000)
     navigation_timeout_ms: int = Field(60000, ge=500, le=300000)
     action_timeout_ms: int = Field(15000, ge=500, le=300000)
     connect_timeout_ms: int = Field(20000, ge=500, le=300000)
     settle_timeout_ms: int = Field(3000, ge=0, le=60000)
+    background: bool = False
 
     @field_validator("allowed_origins")
     @classmethod
@@ -276,6 +279,10 @@ def connect_browser(client: BridgeClient, caps: ChromeCapabilities, *, launch: b
         conn = _open(caps, detected, wanted, seen) if launch else None
         if conn is None:
             raise _not_connected(caps, conns)
+        conn = {**conn, "opened": True}
+    return conn
+
+
+def refuse_paused(conn: dict[str, Any]) -> None:
     if conn.get("controlEnabled") is False:
         raise OpticsError(Code.E0102, message=CONNECT_REFUSALS["control_disabled"])
-    return conn

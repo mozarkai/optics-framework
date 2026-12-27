@@ -16,7 +16,7 @@ pytestmark = pytest.mark.black_box
 
 # What the driver of each Host tells about its ready desktop session; the driver of a Windows Host tells nothing.
 _HOST_SESSIONS = {"Linux": r"Linux, (x11|wayland) session, at \S+: ready \(sessionBus, accessibilityBus, .+\)",
-                  "Mac": r"Mac, at \S+: ready \(accessibility, screenRecording\)"}
+                  "Mac": r"Mac, at \S+: ready \(accessibility, screenRecording\)(; background: .+)?"}
 
 
 def _configured_sample(tmp_path, host, desktop):

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Files</title>
+</head>
+<body>
+  <h1>Files</h1>
+  <p id="status">Nothing deleted</p>
+  <div id="files">
+    <h2>Alpha</h2><button onclick="removed('Alpha')">Delete</button>
+    <h2>Bravo</h2><button onclick="removed('Bravo')">Delete</button>
+    <h2>Charlie</h2><button onclick="removed('Charlie')">Delete</button>
+  </div>
+  <script>
+    function removed(name) {
+      document.getElementById('status').textContent = 'Deleted ' + name;
+    }
+    function synced() {
+      document.getElementById('files').insertAdjacentHTML('beforebegin', '<p>Synced</p>');
+    }
+    function newestFirst() {
+      const files = document.getElementById('files');
+      const names = [...files.querySelectorAll('h2')].reverse();
+      names.map((name) => [name, name.nextElementSibling]).forEach((file) => files.append(...file));
+    }
+  </script>
+</body>
+</html>

@@ -10,9 +10,11 @@ Prerequisites: Python **3.12+**, [pipx](https://pipx.pypa.io/), git.
 git clone git@github.com:mozarkai/optics-framework.git
 cd optics-framework
 pipx install poetry
-poetry install --with dev,test
+poetry install --with dev,test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
 poetry run pre-commit install         # ruff, bandit, commitizen, gitleaks hooks
 ```
+
+The extras are the ones the main CI job installs (`.github/workflows/tests.yml`). Several unit tests import the optional drivers directly, so with `--with dev,test` alone `poetry run pytest` stops at collection with `ModuleNotFoundError: No module named 'appium'`.
 
 Useful commands:
 

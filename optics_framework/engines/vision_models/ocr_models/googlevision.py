@@ -8,6 +8,12 @@ from google.cloud import vision
 from google.cloud.vision_v1 import ImageAnnotatorClient
 
 
+def _check_response_error(response) -> None:
+    error = getattr(response, "error", None)
+    if error is not None and (getattr(error, "code", 0) or getattr(error, "message", "")):
+        raise RuntimeError(f"Google Vision text detection failed: {error.message or f'code {error.code}'}")
+
+
 class GoogleVisionHelper(TextInterface):
     runs_locally = False
 
@@ -39,6 +45,7 @@ class GoogleVisionHelper(TextInterface):
         image = vision.Image(content=image_bytes)
 
         response = self._annotator().text_detection(image=image)
+        _check_response_error(response)
         texts = response.text_annotations
 
         results = []

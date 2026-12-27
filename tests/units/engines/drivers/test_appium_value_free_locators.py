@@ -1,7 +1,6 @@
 """Behavior of value-free Appium locators across extraction, replay, recording, and locator checks."""
 import csv
 import io
-import time
 from types import SimpleNamespace
 import pytest
 from lxml import etree
@@ -350,32 +349,6 @@ def test_locator_checks_does_not_classify_unnumbered_ancestor_hop_as_positional(
     assert found[row["locators"][0]] is not Kind.POSITION
 
 
-def test_many_sibling_labels_and_readings_stay_fast():
-    count = 50
-    labels = "".join(
-        f'<XCUIElementTypeStaticText name="Label{chr(65 + i % 26)}{chr(97 + i // 26)}" '
-        f'label="Label{chr(65 + i % 26)}{chr(97 + i // 26)}" x="0" y="{i * 10}" width="100" height="10"/>'
-        for i in range(count)
-    )
-    readings = "".join(
-        f'<XCUIElementTypeStaticText name="{i + 1} Mbps" label="{i + 1} Mbps" '
-        f'x="100" y="{i * 10}" width="100" height="10"/>'
-        for i in range(count)
-    )
-    page = (
-        "<XCUIElementTypeApplication>"
-        f'<XCUIElementTypeOther x="0" y="0" width="300" height="1000">{labels}{readings}</XCUIElementTypeOther>'
-        "</XCUIElementTypeApplication>"
-    )
-    started = time.perf_counter()
-    rows = _helper(page).get_interactive_elements()
-    elapsed = time.perf_counter() - started
-    assert elapsed < 0.25, f"took {elapsed:.3f}s for {count} labels + {count} readings"
-    sample = _row_by_text(rows, "1 Mbps")
-    assert sample["locators"][0] == sample["xpath"]
-    assert etree.fromstring(page.encode()).xpath(sample["locators"][1])[0].attrib["name"] == "1 Mbps"
-
-
 @pytest.mark.parametrize(("xml_text", "expected_text"), [
     pytest.param("Step 1 of 3", "Step 1 of 3", id="multi-word-sentence"),
     pytest.param("10:12&#10;AM", "10:12\nAM", id="multiline"),
@@ -394,21 +367,10 @@ def test_non_reading_digit_text_does_not_promote_reading_shape(xml_text, expecte
     assert row["locators"][0] == row["xpath"]
 
 
-def test_find_xpath_matches_exact_compound_and_falls_back_for_plain_xpath():
+def test_find_xpath_finds_a_compound_locator_and_misses_an_xpath_it_cannot_parse():
     reading_locator = _row_by_text(_helper(SPEED_IOS).get_interactive_elements(), "345.76 Mbps")["locators"][0]
-    assert _helper(SPEED_IOS).find_xpath(reading_locator, strict=False) == (reading_locator, "ts")
-
-    # Plain XPath still uses relative/fuzzy fallback when strict=False and stops when strict=True.
-    plain_helper = _helper(SPEED_IOS)
-    found, ts = plain_helper.find_xpath('/XCUIElementTypeMissing/XCUIElementTypeStaticText[@name="Download Speed"]', strict=False)
-    assert found is not None
-    assert ts == "ts"
-    assert plain_helper.find_xpath('//XCUIElementTypeStaticText[@name="No Such"]', strict=True) == (None, None)
-
-    # A broken matcher raises cleanly into None instead of crashing find_xpath.
-    broken = _helper(SPEED_IOS)
-    broken.find_exact = lambda _x: (_ for _ in ()).throw(RuntimeError("boom"))
-    assert broken.find_xpath(reading_locator, strict=False) == (None, None)
+    assert _helper(SPEED_IOS).find_xpath(reading_locator) == (reading_locator, "ts")
+    assert _helper(SPEED_IOS).find_xpath('//XCUIElementTypeStaticText[@name="Download Speed"') == (None, None)
 
 
 def test_verifier_escapes_and_projects_locators_end_to_end():

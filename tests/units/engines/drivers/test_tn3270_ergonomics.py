@@ -122,6 +122,23 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
     assert TextDetectionStrategy(web_source, detector, web_mgr).can_assert(locator) is True
 
 
+def _screen_xml(rows: dict[int, str]) -> str:
+    lines = "".join(f'<line id="line{row}" row="{row}" text="{text}"/>' for row, text in rows.items())
+    return f'<screen rows="24" cols="80"><fields/><lines>{lines}</lines></screen>'
+
+
+@pytest.mark.parametrize(("rows", "waits"), [
+    pytest.param({5: "READY", 6: "***"}, True, id="tso"),
+    pytest.param({1: "Q DISK", 24: f"{'':60}MORE...   VMSYS1"}, True, id="vm-more"),
+    pytest.param({1: "Q DISK", 24: f"{'':60}HOLDING   VMSYS1"}, True, id="vm-holding"),
+    pytest.param({3: "3  VIEW STOCK HOLDINGS", 24: "PF3=EXIT"}, False, id="a-menu-of-holdings"),
+    pytest.param({10: "MORE... SEE PF1", 24: "PF1=HELP"}, False, id="more-in-the-text"),
+    pytest.param({24: f"{'':60}RUNNING   VMSYS1"}, False, id="vm-running"),
+])
+def test_only_a_terminal_that_waits_for_a_key_declares_a_popup(rows: dict[int, str], waits: bool) -> None:
+    assert Tn3270PopupScreen(_screen_xml(rows)).has_dialog() is waits
+
+
 def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     screen = _build_demo_screen()
     normal_popup = Tn3270PopupScreen(screen.to_xml())
@@ -299,12 +316,12 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     assert "json" not in captured["kwargs"]
 
     fc.invoke_api("zosmf.json_str")
-    assert captured["kwargs"]["json"] == "hello-json"
-    assert "data" not in captured["kwargs"]
+    assert captured["kwargs"]["data"] == b'"hello-json"'
+    assert captured["kwargs"]["headers"]["Content-Type"] == "application/json"
 
     fc.invoke_api("zosmf.default_no_ct")
-    assert captured["kwargs"]["json"] == "hello-default"
-    assert "data" not in captured["kwargs"]
+    assert captured["kwargs"]["data"] == b'"hello-default"'
+    assert captured["kwargs"]["headers"]["Content-Type"] == "application/json"
 
     har_text = (tmp_path / "api_details.har").read_text(encoding="utf-8")
     log_text = (tmp_path / "api_details.log").read_text(encoding="utf-8")
@@ -313,3 +330,55 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     assert "TOP_SECRET_TOKEN" not in log_text
     assert "KEY123" not in har_text
     assert "KEY123" not in log_text
+
+
+@pytest.mark.parametrize("legend, keys, locs", [
+    pytest.param("F3=Exit   F7=PF3", [("PF3", "Exit"), ("PF7", "PF3")], ["key=Exit", "//key[@aid='PF7'][@row='5']"],
+                 id="label is another key's AID"),
+    pytest.param("F3=Exit   F7=F3", [("PF3", "Exit"), ("PF7", "F3")], ["key=Exit", "//key[@aid='PF7'][@row='5']"],
+                 id="label is another key's short name"),
+    pytest.param("F1=Exit   F3=EXIT", [("PF1", "Exit"), ("PF3", "EXIT")],
+                 ["//key[@aid='PF1'][@row='5']", "//key[@aid='PF3'][@row='5']"], id="labels differ only in case"),
+])
+def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(legend: str, keys: list, locs: list) -> None:
+    rows, cols = 6, 60
+    size = rows * cols
+    fa, dc = bytearray(size), bytearray(b"\x40" * size)
+    dc[4 * cols : 4 * cols + len(legend)] = legend.encode("cp037")
+    zeros = bytes(size)
+    screen = Screen3270.from_planes(rows, cols, 0, False, bytes(fa), bytes(dc), zeros, zeros, zeros)
+    assert [(k.key, k.label) for k in screen.pf_keys] == keys
+
+    rows_out = [r for r in screen.to_interactive_elements() if r["extra"]["class"] == "PFKey"]
+    assert [r["loc"] for r in rows_out] == locs
+    for row in rows_out:
+        (resolved,) = screen.locate(row["loc"])
+        assert (resolved.key, resolved.label) == (row["extra"]["aid"], row["text"])
+    # The AID reading still wins for a bare key name, so key=F3 keeps meaning the PF3 key.
+    assert [k.key for k in screen.locate("key=F3")] == ["PF3"]
+
+
+@pytest.mark.parametrize("back_key, refused", [
+    ("PF3", False), ("<PF12>", False), ("BACK", True), ("back", True), ("<Back>", True), ("", True),
+    ("< >", True), ("-", True), ("@:", True),
+])
+def test_back_key_must_name_a_terminal_key(back_key: str, refused: bool) -> None:
+    from pydantic import ValidationError
+    from optics_framework.engines.drivers.tn3270 import Tn3270Capabilities
+
+    if refused:
+        with pytest.raises(ValidationError, match="back_key must name a terminal key"):
+            Tn3270Capabilities(back_key=back_key)
+    else:
+        assert Tn3270Capabilities(back_key=back_key).back_key == back_key
+
+
+def test_a_popup_key_target_is_not_tapped_as_a_same_named_field() -> None:
+    xml = (
+        '<screen><fields><field id="f1" label="Exit" text="" bounds="[10,20][30,40]"/></fields>'
+        '<keys><key aid="PF3" label="Exit" row="5" col="1" bounds="[0,50][10,60]"/></keys>'
+        '<lines><line id="line5" row="5" text="F3=Exit"/></lines></screen>'
+    )
+    screen = Tn3270PopupScreen(xml)
+    assert screen.point_of("text=Exit") == (20, 30)
+    assert screen.point_of("key=Exit") is None

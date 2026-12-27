@@ -18,7 +18,7 @@ elements_sources:
 
 text_detection:
   - apple_vision:
-      enabled: true    # rapidocr on Linux and Windows
+      enabled: true    # windows_ocr on Windows, rapidocr on Linux
 
 image_detection:
   - templatematch:

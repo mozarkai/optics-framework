@@ -62,6 +62,25 @@ devices:
         assert "Device PH2: optics live supports exactly one enabled driver; found: playwright, selenium." in " ".join(capsys.readouterr().err.split())
 
 
+    def test_a_refused_elements_file_fails_the_step_until_it_is_fixed(self):
+        project = _project("driver_sources: []\nelements_sources: []\n")
+        elements = os.path.join(project, "elements.yaml")
+        with open(elements, "w", encoding="utf-8") as fh:
+            fh.write("Elements:\n  - start: '1'\n  - start: '2'\n  - other: '5'\n")
+        ctrl = LiveController(project)
+        try:
+            refused = ctrl.run_keyword("Evaluate ${total} ${other}+1")
+            assert (refused.status, refused.recorded) == (live_mod.ActionStatus.FAIL, False)
+            assert f"[E0501] {elements}: element 'start' is written twice" in refused.message
+
+            with open(elements, "w", encoding="utf-8") as fh:
+                fh.write("Elements:\n  - start: '1'\n  - other: '5'\n")
+            fixed = ctrl.run_keyword("Evaluate ${total} ${other}+1")
+            assert (fixed.status, fixed.value) == (live_mod.ActionStatus.PASS, 6)
+        finally:
+            ctrl.teardown()
+
+
 class TestApiOnlyLiveMode:
     _API_ONLY = """
     driver_sources:

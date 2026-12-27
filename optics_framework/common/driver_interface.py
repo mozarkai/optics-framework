@@ -3,15 +3,38 @@ import functools
 import inspect
 import textwrap
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Optional
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, PartlyActed, plain
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
 
+
+@dataclass(frozen=True)
+class AlertButton:
+    """A button on a system alert outside the app's page source, pressed through ``DriverInterface.answer_alert``."""
+
+    label: str
+
+
+
+@contextmanager
+def nth_press(done: int, repeat: int) -> Iterator[None]:
+    """Around press ``done`` (from 0) of ``repeat``. A press that fails after an earlier one went through raises
+    ``PartlyActed``, so the step ends instead of pressing again through another result or value."""
+    try:
+        yield
+    except Exception as e:
+        if done == 0:
+            raise
+        raise_if_session_dead(e)
+        raise PartlyActed(f"The press failed after {done} of {repeat} presses: {plain(e)}", cause=e) from e
 
 class StepObservation(NamedTuple):
     source_kind: str
@@ -158,6 +181,25 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def start_assistant(self) -> None:
+        """Start the device's voice assistant, and return when it listens."""
+        self._unsupported("start_assistant")
+
+    def dial(self, number: str) -> None:
+        """Start a call to ``number``."""
+        self._unsupported("dial")
+
+    def answer_call(self) -> None:
+        self._unsupported("answer_call")
+
+    def end_call(self) -> None:
+        """End the call, or refuse the one that rings."""
+        self._unsupported("end_call")
+
+    def send_tones(self, digits: str) -> None:
+        """Press keypad keys in the call."""
+        self._unsupported("send_tones")
+
     def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
         """Turn the screen to ``portrait`` or ``landscape``."""
         self._unsupported("rotate")
@@ -165,6 +207,10 @@ class DriverInterface(ABC):
     def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
         """Put the app in the background for ``seconds``, then bring it back to the front."""
         self._unsupported("background_app")
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the session's network (``offline``) or give it back (``online``)."""
+        self._unsupported("set_network")
 
     def get_clipboard_text(self) -> str:
         """Return the plaintext text on the device clipboard."""
@@ -234,6 +280,18 @@ class DriverInterface(ABC):
         """Claim the first completed matching response whose request began after the last action."""
         self._unsupported("wait_for_response")
 
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        """Answer each fetch or XHR request that fits ``url`` with this response; the newest mock that fits wins."""
+        self._unsupported("mock_response")
+
+    def clear_mocks(self) -> None:
+        """Let every request reach its server again."""
+        self._unsupported("clear_mocks")
+
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+        self._unsupported("use_virtual_authenticator")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 
@@ -248,6 +306,10 @@ class DriverInterface(ABC):
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
         return not _only_refuses(getattr(type(self), capability))
 
+    def session_notes(self) -> list[str]:
+        """What the driver learned at the start of the session that its user must know, one sentence each."""
+        return []
+
     def _unsupported(self, capability: str) -> NoReturn:
         raise OpticsError(
             Code.E0105,
@@ -259,6 +321,14 @@ class DriverInterface(ABC):
 
         Returns what names the one physical device that the session got, where the driver knows it."""
         return None
+
+    def validate_case_isolation(self) -> None:
+        """Refuse case_isolation when this driver cannot give each case a fresh session that it owns."""
+        self._unsupported("case_isolation")
+
+    def start_isolated_case(self) -> None:
+        """Replace the previous case's session state with a fresh one for the next case and its hooks."""
+        self._unsupported("case_isolation")
 
     def keep_alive(self) -> None:
         """Send the session's server one cheap command, so it does not end a session that waits for its turn."""
@@ -277,6 +347,9 @@ class DriverInterface(ABC):
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
 
+    def attach_voice(self, speak: Optional[Callable[[str], Callable[[], None]]]) -> None:
+        """Hands the driver a voice that prepares spoken words and returns what plays them into the device, or None."""
+
     def apply_brightness(self) -> None:
         """Sets the screen to the brightness the driver is configured for, raising only when the session is lost; a driver without one leaves it as it is."""
 
@@ -284,6 +357,12 @@ class DriverInterface(ABC):
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read.
+
+        With ``own_only``, a source that cannot yet tell the session's lines from others keeps only those it can."""
         self._unsupported("read_logs")
+
+    def unscoped_logs(self) -> Optional[str]:
+        """Why this session's logs hold lines of other apps or tabs, or None when they hold only its own."""
+        return None

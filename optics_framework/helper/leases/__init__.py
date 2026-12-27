@@ -74,11 +74,17 @@ class Provider:
 class WebDriverProvider(Provider):
     """A provider whose lease is a session on its WebDriver hub: ending the session releases the device."""
 
+    # The drivers whose sessions the provider's hub grants and its plan counts. A provider opts in to each one, since
+    # a cloud often counts app and browser sessions against different plans (BrowserStack's App Automate and Automate).
+    drivers: tuple[str, ...] = ("appium",)
+
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)
-        driver = entry.leased_driver()
+        driver = entry.leased_driver(self.drivers)
         if driver is None or driver.url is None:
-            raise OpticsError(Code.E0104, message="A leased device needs an enabled appium driver with the url of the provider's hub.")
+            raise OpticsError(Code.E0104, message=(
+                f"A device leased from {self.name} needs an enabled {' or '.join(self.drivers)} driver"
+                " with the url of the provider's hub."))
         self.driver: DependencyConfig = driver
         self.hub: str = driver.url.rstrip("/")
 

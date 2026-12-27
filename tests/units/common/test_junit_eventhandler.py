@@ -5,11 +5,13 @@ import xml.etree.ElementTree as ET  # nosec B405
 import pytest
 
 
+from optics_framework.common import locator_health
 from optics_framework.common.Junit_eventhandler import (
     JUnitHandlerRegistry,
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.events import Event, EventStatus
+from optics_framework.common.keyword_outcome import LocatorUse, Missed
 from optics_framework.common.models import ElementData
 
 
@@ -84,3 +86,36 @@ class TestCharactersXmlCannotHold:
         written = [kw.get("message"), kw.find("heal").get("summary"),
                    *(e.text for e in kw.iter("arg")), *(e.text for e in kw.iter("log"))]
         assert not any("SECRET" in value for value in written), written
+
+
+async def test_junit_writes_fallback_rescues_and_sanitizes_control_bytes(tmp_path):
+    ElementData().add_element("pin", "@:TopSecret42")
+    registry = JUnitHandlerRegistry()
+    sid = "fallback"
+    registry.setup_junit_for_session(sid, _config(tmp_path))
+    handler = registry.get_handler(sid)
+    await handler.on_event(_tc_event(sid, "tc-1", "TC Fallback", EventStatus.RUNNING))
+    await handler.on_event(Event(
+        entity_type="module", entity_id="mod-1", name="Mod", status=EventStatus.RUNNING,
+        parent_id="tc-1", extra={"session_id": sid},
+    ))
+    rescued = locator_health.step_extra([
+        LocatorUse("sign_in", "css=#new\x00", 2, 2, (Missed("css=#TopSecret42", 1, "E0201", 1.25),)),
+    ])
+    await handler.on_event(Event(
+        entity_type="keyword", entity_id="kw-1", name="Press Element", status=EventStatus.PASS,
+        parent_id="mod-1", extra={"session_id": sid, **rescued},
+    ))
+    await handler.on_event(_tc_event(sid, "tc-1", "TC Fallback", EventStatus.PASS))
+    registry.cleanup_session(sid)
+
+    root = ET.parse(tmp_path / "junit_output.xml").getroot()  # nosec B314
+    kw = next(e for e in root.iter("kw") if e.get("name") == "Press Element")
+    assert kw.get("fallback") == "true"
+    fb = kw.find("fallback")
+    assert fb is not None
+    assert (fb.get("element"), fb.get("locator"), fb.get("position"), fb.get("of")) == ("sign_in", "css=#new\ufffd", "2", "2")
+    missed = fb.find("missed")
+    assert missed is not None
+    assert "TopSecret42" not in (missed.get("locator") or "")
+    assert (missed.get("position"), missed.get("code"), missed.get("time")) == ("1", "E0201", "1.250")

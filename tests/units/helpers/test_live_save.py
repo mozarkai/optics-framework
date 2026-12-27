@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
@@ -18,9 +19,12 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
+        self._typed_secrets = set()
         self._stored_names = set()
         self._unsaved_stores = {}
         self.session = session
+        # The keywords these tests record, which take no params here.
+        self.keyword_map = {"launch_app": lambda: None, "scroll": lambda: None}
 
 
 @pytest.fixture
@@ -41,6 +45,46 @@ def test_duplicate_test_case_name_raises_conflict(c):
     with pytest.raises(SaveConflictError) as exc:
         c.save("Shared TC", "mod_b")
     assert ("test case", "Shared TC") in exc.value.conflicts
+
+
+@pytest.mark.parametrize(
+    "test_case,module",
+    [
+        ("!!!", "mod"),
+        ("   ", "mod"),
+        ("TC", "@@@"),
+        ("Pay Now!", "mod"),
+        ("Pay_Now?", "mod"),
+        ("TC", "Café Login"),
+        ("TC", "../login"),
+    ],
+)
+def test_invalid_names_are_refused_and_nothing_is_written(c, test_case, module):
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save(test_case, module)
+    assert exc.value.code == Code.E0501
+    assert c.recorded == [("launch_app", [])]
+    assert not os.path.exists(os.path.join(c.folder_path, "modules", "modules.csv"))
+    assert not os.path.exists(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))
+
+
+@pytest.mark.parametrize(
+    "test_case,module,expected_tc,expected_mod",
+    [
+        ("Pay Now", "mod_a", "Pay Now", "mod_a"),
+        ("TC", "login_button", "TC", "login_button"),
+        ("TC", "A-B", "TC", "A-B"),
+        ("  spaced  ", "mod", "spaced", "mod"),
+    ],
+)
+def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, expected_mod):
+    c.recorded = [("launch_app", [])]
+    result = c.save(test_case, module)
+    assert result.test_case == expected_tc
+    assert result.module_name == expected_mod
+    assert _rows(result.modules_path)[0]["module_name"] == expected_mod
+    assert _rows(result.test_cases_path)[0]["test_case"] == expected_tc
 
 
 def _seed_elements_csv(tmp_path, content: str) -> str:

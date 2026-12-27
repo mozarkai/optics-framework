@@ -505,6 +505,25 @@ class RefTable:
         hint = f"current refs are {refs}" if refs else "the current screen has no refs"
         raise TargetError(f"No {ref}; {hint}.", kind="unknown_ref")
 
+    def found_by_place(self, ref: str) -> bool:
+        """True when the first locator of the row of ``ref`` does not name it: it finds what is at that place now."""
+        row = self.latest.row(ref) if self.latest else None
+        first = _locator_rungs(row, self.latest)[:1] if row else []
+        return any(not _strong_loc(rung) for rung in first)
+
+    def _place_key(self, ref: str) -> tuple:
+        """The key of ``ref`` without what a shift of the page changes: the bounds of a ``pos`` row, the text near a ``loc`` row."""
+        key = next((key for key, refs in self._refs_by_key.items() if ref in refs), ("",))
+        if key[0] == "pos":
+            return key[2:]
+        return key[:2] if key[0] == "loc" else key
+
+    def same_place(self, ref: str, now: "RefTable") -> bool:
+        """True when the locators of the row of ``ref`` find that row on the screen that ``now`` read."""
+        rungs = _locator_rungs(self.latest.row(ref), self.latest)
+        there = [r for r in now.latest.all_rows if _locator_rungs(r, now.latest) == rungs]
+        return len(there) == 1 and self._place_key(ref) == now._place_key(there[0].ref)
+
     def resolve(self, target: str) -> Row | None:
         """The row a ref or an exact label names; None means: pass the raw target through."""
         target = (target or "").strip()

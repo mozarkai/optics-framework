@@ -1,36 +1,13 @@
 """Get Logs on an Android emulator: the app's crash comes back through Appium, and another process's lines do not."""
-import os
-import shutil
-import subprocess  # nosec
 import time
-import urllib.request
 import uuid
 
 import pytest
 
 from optics_framework.optics import Optics
+from tests.integration.android_emulator import APPIUM_URL, adb
 
 pytestmark = pytest.mark.black_box
-
-APPIUM_URL = os.environ.get("OPTICS_E2E_APPIUM_URL", "http://127.0.0.1:4723")
-
-
-def _adb(serial, *args):
-    return subprocess.run(["adb", "-s", serial, *args], capture_output=True, text=True, check=True).stdout  # nosec
-
-
-@pytest.fixture(scope="module")
-def emulator():
-    serial = os.environ.get("OPTICS_E2E_EMULATOR")
-    if not serial:
-        pytest.skip("Set OPTICS_E2E_EMULATOR to a booted emulator's serial, such as emulator-5554")
-    try:
-        urllib.request.urlopen(f"{APPIUM_URL}/status", timeout=3)  # nosec
-    except OSError as e:
-        pytest.skip(f"No Appium server at {APPIUM_URL}: {e}")
-    if shutil.which("adb") is None:
-        pytest.skip("adb is not on PATH")
-    return serial
 
 
 def _crash(optics, deadline_s=15.0):
@@ -57,8 +34,8 @@ def test_get_logs_returns_the_apps_crash_and_not_other_processes_lines(tmp_path,
     try:
         optics.launch_app()
         optics.get_logs(since_last_call="true")
-        _adb(emulator, "shell", "log", "-p", "e", "-t", tag, "another process failed")
-        _adb(emulator, "shell", "am", "crash", "com.android.settings")
+        adb(emulator, "shell", "log", "-p", "e", "-t", tag, "another process failed")
+        adb(emulator, "shell", "am", "crash", "com.android.settings")
         crash = _crash(optics)
         since = optics.get_logs(level="error", since_last_call="true")
         again = optics.get_logs(level="error", since_last_call="true")

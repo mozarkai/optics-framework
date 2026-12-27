@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.logging_config import internal_logger
 
 DEAD_SESSION_MESSAGE = (
@@ -72,4 +75,18 @@ def raise_if_session_dead(exc: BaseException) -> None:
         raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=exc) from exc
 
 
-__all__ = ["DEAD_SESSION_MESSAGE", "is_dead_session_error", "is_webdriver_server_unreachable", "raise_if_session_dead"]
+@contextmanager
+def restarting(held: bool) -> Iterator[None]:
+    """A start that cannot open a session (E0102) after the driver ``held`` one means the device has gone: E0106."""
+    try:
+        yield
+    except Exception as error:
+        # A raw backend error from a start is a failed start too: the driver would report it as E0102.
+        if not held or (isinstance(error, OpticsError) and error.code is not Code.E0102):
+            raise
+        raise OpticsError(Code.E0106, message=f"The session ended and a new one did not start: {plain(error)}",
+                          cause=error) from error
+
+
+__all__ = ["DEAD_SESSION_MESSAGE", "is_dead_session_error", "is_webdriver_server_unreachable", "raise_if_session_dead",
+           "restarting"]
