@@ -119,7 +119,8 @@ class _Tab:
     click_until: float = 0.0
 
     def recent_front(self) -> int | None:
-        return self.click_front if time.monotonic() < self.click_until else None
+        # None preserves the live target when sampling failed. Zero requests window order.
+        return self.click_front if time.monotonic() < self.click_until else 0
 
 
 def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
@@ -532,8 +533,8 @@ class Chrome(DriverInterface):
             self._last_dialog_message = str(notice["message"])
         elif kind == "popup" and tab_id is not None and tab_id not in self._tabs:
             source = self._tabs.get(opener) if opener is not None else None
-            front = source.recent_front() if source else None
-            self._adopt_popup(tab_id, opener, front or 0)
+            front = source.recent_front() if source else 0
+            self._adopt_popup(tab_id, opener, front)
         elif kind == "closed" and tab_id in self._tabs:
             self._forget_tab(tab_id, opener)
 

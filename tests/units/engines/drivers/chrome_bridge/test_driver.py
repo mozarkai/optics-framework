@@ -87,6 +87,35 @@ def _simulate_watches(monkeypatch, watches, read_front):
     monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
 
 
+@pytest.mark.parametrize("sample", [None, 101])
+def test_popup_without_a_usable_click_sample_keeps_the_live_target(broker, monkeypatch, sample):
+    browser, windowless_app, visible_app = 101, 202, 303
+    watches = []
+    front = windowless_app
+
+    def handler(method, params):
+        if method == "bridge.info":
+            return {"background": True}
+        if method == "cdp.click" and front != windowless_app:
+            return {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+        return tab_handler(method, params)
+
+    _simulate_watches(monkeypatch, watches, lambda: front)
+    host = FakeExtensionHost(handler=handler)
+    greeting = host.hello()
+    monkeypatch.setattr(host, "hello", lambda: {**greeting, "browserPid": browser})
+    with host:
+        driver = Chrome({"capabilities": {**ATTACH, "background": True}})
+        try:
+            driver.launch_app()
+            driver.press_coordinates(10, 20)
+            front = sample
+            driver.press_coordinates(20, 30)
+            assert _expire_watch(watches, browser, visible_app) == windowless_app
+        finally:
+            driver.terminate()
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_pending_click_and_delayed_popup(broker, monkeypatch, refused):
     browser, windowless_app, visible_app = 101, 202, 303
