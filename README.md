@@ -74,11 +74,12 @@ irm https://optics-framework.org/install.ps1 | iex        # Windows
 
 Then run `optics quickstart`. It asks what you want to test, installs the engine for it, makes a project, checks your setup and runs the first test. Each prompt has a default.
 
-To use pip, you need Python 3.12 or newer. The core package has no drivers, OCR or AI engines. Add the extras that you need:
+To use pip, you need Python 3.12 or newer. On many computers `python3` is an older version, so name the version: `python3.12`, or a newer one that you have. The core package has no drivers, OCR or AI engines. Add the extras that you need:
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install "optics-framework[appium,easyocr]"
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install "optics-framework[appium,easyocr]"                               # phone apps
+pip install "optics-framework[playwright]" && playwright install chromium    # web pages
 ```
 
 | Kind | Extras |
