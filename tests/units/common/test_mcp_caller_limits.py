@@ -157,6 +157,41 @@ def test_the_idle_sweep_ends_another_callers_session_and_frees_its_place(http, d
     assert _tool(http, alice, "start_session")[0] is False
 
 
+def test_an_ordinary_call_does_not_sweep_another_callers_idle_session(http, devices, monkeypatch):
+    monkeypatch.setenv("OPTICS_MCP_SESSION_IDLE_S", "5")
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "")  # no server-wide limit: ordinary calls never pressure-sweep
+    alice, bob = _connect(http, ALICE), _connect(http, BOB)
+    _tool(http, alice, "start_session")
+    sid = devices[0]
+    monkeypatch.setattr(mcp_server._STATES[sid], "last_used", time.monotonic() - 60)
+    terminated = []
+    real_terminate = expose_api.session_manager.terminate_session
+    monkeypatch.setattr(expose_api.session_manager, "terminate_session",
+                        lambda session_id: (terminated.append(session_id), real_terminate(session_id))[1])
+
+    _tool(http, bob, "observe")  # runs the sweep, but no start is pending and no limit is reached
+
+    assert terminated == []
+    assert expose_api.session_manager.get_session(sid) is not None
+
+
+def test_an_ordinary_call_sweeps_at_capacity(http, devices, monkeypatch):
+    monkeypatch.setenv("OPTICS_MCP_SESSION_IDLE_S", "5")
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "1")
+    alice, bob = _connect(http, ALICE), _connect(http, BOB)
+    _tool(http, alice, "start_session")
+    sid = devices[0]
+    monkeypatch.setattr(mcp_server._STATES[sid], "last_used", time.monotonic() - 60)
+    terminated = []
+    real_terminate = expose_api.session_manager.terminate_session
+    monkeypatch.setattr(expose_api.session_manager, "terminate_session",
+                        lambda session_id: (terminated.append(session_id), real_terminate(session_id))[1])
+
+    _tool(http, bob, "observe")
+
+    assert terminated == [sid]
+
+
 @pytest.mark.parametrize(("tokens", "limit", "headers", "second_started"), [
     ("alice:tok-alice-1,bob:tok-bob-2", "", ALICE, True),
     ("", "1", {}, False),
@@ -200,7 +235,7 @@ def test_a_cancelled_end_still_stops_the_session_and_frees_its_place_only_then(h
 
 
 def test_a_start_cancelled_in_the_sweep_leaves_no_session_and_no_pinned_place(http, devices, monkeypatch):
-    async def cancelled():
+    async def cancelled(**_kwargs):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(mcp_server, "_sweep", cancelled)

@@ -638,12 +638,23 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
             session_owners.release(started)
 
 
-async def _sweep() -> None:
-    """End other clients' sessions idle past the lease whose lock is free; a caller never loses its own to a pause."""
+async def _sweep(for_start: bool = False) -> None:
+    """End other clients' sessions idle past the lease whose lock is free; a caller never loses its own to a pause.
+
+    A start sweeps eagerly (it frees a place for the start about to happen). Any other call
+    sweeps only under capacity pressure: one client's ordinary tool call must not end another
+    client's paused session for nothing.
+    """
     lease = _idle_lease_s()
     caller = _caller()
     if not lease or caller is None:
         return
+    if not for_start:
+        limit = max_sessions()
+        # Capacity counts start calls (one place each, however many devices), not device slots.
+        groups = {slot.group or sid for sid, slot in _STATES.items()}
+        if not limit or len(groups) < limit:
+            return
     now = time.monotonic()
 
     def waits(slot: _Slot) -> bool:
@@ -1301,7 +1312,7 @@ def _session_notes(sid: str) -> list[str]:
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
     # Before the start: it frees an idle session's place for this start, and a cancel here leaves no session behind.
-    await _sweep()
+    await _sweep(for_start=True)
     try:
         response = await expose_api.start_session(
             config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
