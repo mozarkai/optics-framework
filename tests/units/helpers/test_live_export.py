@@ -143,7 +143,17 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     assert "hunter2-secret" not in written
     assert "zq9" not in written
     assert "k7w" not in written
-    assert "enter_text //input[@type=password] <redacted>" in messages
+    assert "enter_text //input[@type='password'] <redacted>" in messages
+
+
+@pytest.mark.parametrize("typed,params", [("enter_text don't stop", ["don't", "stop"])])
+def test_a_typed_call_reaches_its_keyword_split_into_params(tmp_path, typed, params):
+    received = []
+    ctrl = _controller(tmp_path, {"enter_text": lambda element, text: received.append([element, text])})
+
+    ctrl.run_keyword(typed)
+
+    assert received == [params]
 
 
 def test_a_secret_a_keyword_returns_as_json_is_written_as_redacted(tmp_path):
