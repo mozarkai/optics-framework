@@ -116,6 +116,39 @@ def test_popup_without_a_usable_click_sample_keeps_the_live_target(broker, monke
             driver.terminate()
 
 
+def test_popup_watch_replaces_a_process_when_renewal_crosses_expiry(monkeypatch):
+    watches = []
+    _simulate_watches(monkeypatch, watches, lambda: 202)
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(mac_front, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    watch = mac_front.PopupWatch()
+    try:
+        watch.extend(101, 202)
+        first = watches[0]
+
+        def write_after_expiry(*args):
+            clock.now = mac_front.WINDOW_WATCH_S
+            return _write_watch_record(*args)
+
+        monkeypatch.setattr(mac_front.os, "pwrite", write_after_expiry)
+        watch.extend(101, 303)
+        assert first.updates.closed
+        assert _expire_watch(watches, 101, 404) == 303
+    finally:
+        watch.stop()
+
+
+def test_popup_watch_closes_updates_on_failed_launch(monkeypatch):
+    def fail_launch(*args, updates, **kwargs):
+        files.append(updates)
+
+    files = []
+    _simulate_watches(monkeypatch, [], lambda: 202)
+    monkeypatch.setattr(mac_front, "give_front_back", fail_launch)
+    mac_front.PopupWatch().extend(101, 202)
+    assert files[0].closed
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_pending_click_and_delayed_popup(broker, monkeypatch, refused):
     browser, windowless_app, visible_app = 101, 202, 303

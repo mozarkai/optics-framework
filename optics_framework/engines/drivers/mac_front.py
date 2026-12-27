@@ -36,10 +36,14 @@ function run(argv) {
   do {
     if (renewable) {
       if ($.getppid() !== Number(argv[3])) break;
+      // Pair this pre-read time with the driver's post-write check. An old
+      // record read before expiry cannot cause an exit after a timely renewal.
+      const readingAt = now();
       input.seekToFileOffset(0);
       const record = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.readDataOfLength(64), $.NSUTF8StringEncoding));
       const [deadline, version, target] = record.trim().split(" ").map(Number);
-      if (!(now() < deadline)) break;
+      if (!(readingAt < deadline)) break;
+      if (now() >= deadline) continue;
       if (version !== generation) {
         last = target;
         if (target) observed = 0;
@@ -182,14 +186,21 @@ class PopupWatch:
             if self._live():
                 # 0 explicitly requests window order. A PID only seeds a replacement,
                 # since a surviving watcher can already have observed a later switch.
+                previous_deadline = self._deadline
                 self._publish(0 if front == 0 else None)
-                return
+                # A write crossing the previous deadline can race the child's final read.
+                if time.monotonic() < previous_deadline and self._live():
+                    return
             self.stop()
             self._updates = tempfile.TemporaryFile()
             self._publish(front)
             self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self, updates=self._updates)
         except OSError as exc:
             internal_logger.warning("Could not extend popup focus: %s", exc)
+        finally:
+            if self._process is None and self._updates is not None:
+                self._updates.close()
+                self._updates = None
 
     def stop(self) -> None:
         stop_giving_back(self)
