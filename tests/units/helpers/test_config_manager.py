@@ -79,3 +79,11 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
+
+
+def test_edit_keeps_non_latin_text_unescaped(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text("log_level: INFO\n", encoding="utf-8")
+    monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("name", "ログイン テスト"))
+    config_manager.configure(str(tmp_path), edit=True)
+    assert "name: ログイン テスト\n" in path.read_text(encoding="utf-8")

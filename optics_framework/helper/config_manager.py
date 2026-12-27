@@ -303,7 +303,7 @@ class ProjectConfigTUI(App):
             saved["devices"] = {
                 identifier: entry.model_dump(exclude_none=True) for identifier, entry in self.config.devices.items()
             }
-        safe_fs.write_text(self.config_path, yaml.safe_dump(saved | self.refused, default_flow_style=False))
+        safe_fs.write_text(self.config_path, yaml.safe_dump(saved | self.refused, default_flow_style=False, allow_unicode=True))
 
     async def action_quit(self) -> None:
         self.push_screen(QuitConfirmScreen(), self.handle_quit)

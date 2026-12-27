@@ -524,5 +524,5 @@ def _with_name(text: str, name: str) -> str:
     lines = text.splitlines(keepends=True)
     after_header = next(
         (i for i, line in enumerate(lines) if line.strip() and not line.startswith("#")), len(lines))
-    lines.insert(after_header, yaml.safe_dump({"name": name}) + "\n")
+    lines.insert(after_header, yaml.safe_dump({"name": name}, allow_unicode=True) + "\n")
     return "".join(lines)
