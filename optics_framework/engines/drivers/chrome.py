@@ -206,7 +206,6 @@ def _network_action(method):
             return method(self, *args, **kwargs)
         network = self._network
         self._network_action_active = True
-        self._popup_front = None
         try:
             if network is not None:
                 self._arm_network()
@@ -219,7 +218,7 @@ def _network_action(method):
             self._network_action_active = False
             if self.capabilities.background:
                 # Lookup can outlast the adoption watch. Cover a full interval after completion.
-                self._popup_watch.extend(self._browser_pid, self._popup_front)
+                self._popup_watch.extend(self._browser_pid, None)
 
     return marked
 
@@ -262,7 +261,6 @@ class Chrome(DriverInterface):
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
-        self._popup_front: int | None = None
         self._popup_watch = mac_front.PopupWatch()
         self._held: dict[str, dict[str, Any]] = {}
         self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
@@ -311,6 +309,9 @@ class Chrome(DriverInterface):
         def remember_front() -> None:
             nonlocal front
             front = mac_front.front_pid()
+            if front and front != self._browser_pid and self._popup_watch.sample(front):
+                # The live watcher can learn a newer target before the reply arrives.
+                front = None
 
         # A user can switch apps while a disconnected extension is coming back.
         watch_click = self._browser_pid is not None and method in {"page.click", _CDP_CLICK}
@@ -528,8 +529,7 @@ class Chrome(DriverInterface):
             self._forget_tab(tab_id)
         finally:
             if self.capabilities.background:
-                self._popup_front = front
-                self._popup_watch.extend(self._browser_pid, self._popup_front)
+                self._popup_watch.extend(self._browser_pid, front)
 
     def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):

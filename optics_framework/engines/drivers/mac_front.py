@@ -2,7 +2,10 @@
 import os
 import subprocess  # nosec B404: osascript and lsof run with fixed arguments
 import sys
+import tempfile
 import threading
+import time
+from typing import BinaryIO
 
 from optics_framework.common.logging_config import internal_logger
 
@@ -26,11 +29,21 @@ function run(argv) {
   const pid = Number(argv[0]);
   const renewable = argv.length > 3;
   if (renewable) ObjC.bindFunction("getppid", ["int", []]);
-  const until = Date.now() + Number(argv[1]) * 1000;
-  // The driver ends a renewable watch. Don't outlive it if it exits abruptly.
-  const active = () => renewable ? $.getppid() === Number(argv[3]) : Date.now() < until;
-  let last = Number(argv[2]);
+  const input = renewable ? $.NSFileHandle.fileHandleWithStandardInput : null;
+  const now = () => $.NSProcessInfo.processInfo.systemUptime;
+  let until = now() + Number(argv[1]);
+  let last = Number(argv[2]), generation = 0;
   do {
+    if (renewable) {
+      if ($.getppid() !== Number(argv[3])) break;
+      input.seekToFileOffset(0);
+      const record = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.readDataOfLength(64), $.NSUTF8StringEncoding));
+      const [deadline, version, target] = record.trim().split(" ").map(Number);
+      if (!(now() < deadline)) break;
+      if (version !== generation) last = target;
+      generation = version;
+      until = deadline;
+    }
     const front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     if (front !== pid) {
       last = front;
@@ -39,8 +52,8 @@ function run(argv) {
       if (app) app.activateWithOptions(0);
     }
     // delay() does not run the run loop, and without it NSWorkspace never updates the front app it reports.
-    if (active()) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
-  } while (active());
+    if (now() < until) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+  } while (renewable || now() < until);
 }"""
 
 _TIMEOUT_S = 5
@@ -87,18 +100,18 @@ def listener_pid(port: int) -> int | None:
     return int(out.split()[0]) if out and out.split()[0].isdigit() else None
 
 
-def give_front_back(pid: int | None, watch_s: float | None, to_pid: int | None = None, *, owner: object) -> subprocess.Popen | None:
-    """Give the front back to the last app (initially ``to_pid``) for ``watch_s`` seconds or until stopped if None.
+def give_front_back(pid: int | None, watch_s: float, to_pid: int | None = None, *, owner: object, updates: BinaryIO | None = None) -> subprocess.Popen | None:
+    """Give the front back to the last app (initially ``to_pid``) for ``watch_s`` seconds or until the updated deadline.
 
     ``owner`` is the session that ``stop_giving_back`` ends the watch for; two sessions can share one browser.
     """
     if pid is None or sys.platform != "darwin":
         return
-    command = [*_OSASCRIPT, _GIVE_BACK_JXA, str(pid), str(watch_s or 0), str(to_pid or 0)]
-    if watch_s is None:
+    command = [*_OSASCRIPT, _GIVE_BACK_JXA, str(pid), str(watch_s), str(to_pid or 0)]
+    if updates is not None:
         command.append(str(os.getpid()))
     try:
-        watch = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosec B603: fixed arguments
+        watch = subprocess.Popen(command, stdin=updates, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosec B603: fixed arguments
     except OSError as e:
         internal_logger.warning("Could not give back the front app: %s", e)
         return
@@ -124,41 +137,55 @@ class PopupWatch:
     """Keep the same macOS watcher and its latest foreground app across overlapping actions."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._timer: threading.Timer | None = None
         self._process: subprocess.Popen | None = None
+        self._updates: BinaryIO | None = None
+        self._deadline = 0.0
+        self._generation = 0
+        self._target = 0
+
+    def _live(self) -> bool:
+        return self._process is not None and self._process.poll() is None and time.monotonic() < self._deadline
+
+    def _publish(self, target: int | None) -> None:
+        # An anonymous file lets the child check its own deadline even if Python stalls.
+        # pwrite leaves the child's read offset alone. Only a new sample changes the generation.
+        if self._updates is None:
+            raise OSError("No popup watcher")
+        deadline = time.monotonic() + WINDOW_WATCH_S
+        generation = self._generation + int(target is not None)
+        record = f"{deadline} {generation} {target or self._target}".ljust(64).encode()
+        if os.pwrite(self._updates.fileno(), record, 0) != len(record):
+            raise OSError("Incomplete popup watch update")
+        self._deadline, self._generation, self._target = deadline, generation, target or self._target
+
+    def sample(self, front: int) -> bool:
+        """Update a running watcher before Chrome can take focus."""
+        if self._live():
+            try:
+                self._publish(front)
+                return True
+            except OSError as exc:
+                internal_logger.warning("Could not update popup focus: %s", exc)
+        return False
 
     def extend(self, pid: int | None, front: int | None) -> None:
-        if pid is None:
+        if pid is None or sys.platform != "darwin":
             return
-        with self._lock:
-            if self._process is None or self._process.poll() is not None:
-                self._process = give_front_back(pid, None, front, owner=self)
-                if self._process is None:
-                    return
-            timer = threading.Timer(WINDOW_WATCH_S, self._expire)
-            timer.daemon = True
-            try:
-                timer.start()
-            except RuntimeError:
-                if self._timer is None:
-                    stop_giving_back(self)
+        try:
+            if self._live():
+                self._publish(None)
                 return
-            if self._timer:
-                self._timer.cancel()
-            self._timer = timer
-
-    def _expire(self) -> None:
-        with self._lock:
-            if self._timer is threading.current_thread():
-                self._timer = None
-                self._process = None
-                stop_giving_back(self)
+            self.stop()
+            self._updates = tempfile.TemporaryFile()
+            self._publish(front)
+            self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self, updates=self._updates)
+        except OSError as exc:
+            internal_logger.warning("Could not extend popup focus: %s", exc)
 
     def stop(self) -> None:
-        with self._lock:
-            if self._timer:
-                self._timer.cancel()
-                self._timer = None
-            self._process = None
-            stop_giving_back(self)
+        stop_giving_back(self)
+        self._process = None
+        if self._updates is not None:
+            self._updates.close()
+            self._updates = None
+        self._generation = self._target = 0

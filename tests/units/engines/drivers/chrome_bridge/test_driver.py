@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess  # nosec B404
 import sys
 from types import SimpleNamespace
@@ -42,6 +43,20 @@ def tab_handler(method: str, params: dict[str, Any]) -> Any:
     return TAB if method == "tabs.active" else {}
 
 
+def _write_watch_record(fd, record, offset):
+    # The fake watcher reads synchronously, including on Windows where pwrite is unavailable.
+    os.lseek(fd, offset, os.SEEK_SET)
+    return os.write(fd, record)
+
+
+def _updated_target(watch):
+    if not watch.updates:
+        return watch.target
+    watch.updates.seek(0)
+    _, generation, target = watch.updates.read(64).split()
+    return int(target) if int(generation) else watch.target
+
+
 @pytest.mark.parametrize("method", ["page.click", "cdp.click", "page.locate"])
 def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monkeypatch, method):
     browser, windowless_app, visible_app = 101, 202, 303
@@ -75,8 +90,8 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
 
     watches = []
 
-    def give_back(pid, watch_s, to_pid=None, *, owner):
-        watch = SimpleNamespace(pid=pid, target=to_pid, owner=owner, returncode=None)
+    def give_back(pid, watch_s, to_pid=None, *, owner, updates=None):
+        watch = SimpleNamespace(pid=pid, target=to_pid, updates=updates, owner=owner, returncode=None)
         watch.poll = lambda: watch.returncode
         watches.append(watch)
         return watch
@@ -89,11 +104,14 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
         # A competing fallback could win the race and pick an unrelated visible window.
         assert len(watches) == 1
         watch = watches.pop()
+        watch.target = _updated_target(watch)
         watch.returncode = 0
         if front == watch.pid:
             front = watch.target or visible_app
 
     monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "os", SimpleNamespace(pwrite=_write_watch_record))
+    monkeypatch.setattr(mac_front, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(mac_front, "WINDOW_WATCH_S", 60)  # Expire simulated processes explicitly.
     monkeypatch.setattr(mac_front, "front_pid", lambda: front)
     monkeypatch.setattr(mac_front, "give_front_back", give_back)
@@ -120,6 +138,14 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             driver.press_coordinates(20, 30)
             run_watches()
             assert front == 404
+
+            # The next click samples a switch before the live watch's next poll.
+            driver.press_coordinates(20, 30)
+            front = windowless_app
+            driver.press_coordinates(20, 30)
+            front = browser
+            run_watches()
+            assert front == windowless_app
 
             # The next click has no popup notice. Its window can still take focus after the reply.
             driver.press_coordinates(20, 30)
