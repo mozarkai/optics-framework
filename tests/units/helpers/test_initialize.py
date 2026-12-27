@@ -4,8 +4,10 @@ import os
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
+from optics_framework.helper import quickstart
 from optics_framework.helper.initialize import create_project
 
 
@@ -110,3 +112,15 @@ class TestForce:
 
         assert not (sibling / "stale.txt").exists()
         assert (sibling / "config.yaml").is_file()
+
+
+def test_quickstart_with_enter_at_each_prompt_tests_the_settings_app_of_the_sample(monkeypatch, cli, typed, tmp_path):
+    monkeypatch.setattr(quickstart, "install_extras", lambda requests: (False, "skipped"))
+    monkeypatch.setattr(quickstart.execute, "run_project", lambda folder: False)
+    typed("", "", "", "", "proj", str(tmp_path), *[""] * 12)
+
+    result = cli("quickstart")
+
+    config = yaml.safe_load((tmp_path / "proj" / "config.yaml").read_text(encoding="utf-8"))
+    assert config["driver_sources"][0]["appium"]["capabilities"]["appPackage"] == "com.android.settings", result.stdout
+    assert "To test your own app, change the app in it." in result.stdout

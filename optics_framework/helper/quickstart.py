@@ -178,6 +178,12 @@ def _choose_template() -> str | None:
     return None if index == 0 else options[index]
 
 
+def _phone_platform(config_path: str) -> str:
+    """The ``platformName`` of the config's Appium driver, in lower case, else empty."""
+    drivers = doctor._enabled_entries((load_project_yaml(config_path) or {}).get("driver_sources"))
+    return str(doctor._caps(drivers.get("appium")).get("platformName", "")).lower()
+
+
 def _hears(config_path: str) -> bool:
     """Whether the config has audio_sources: a sample with sound keeps its config unless the user says otherwise."""
     return "audio_sources" in (load_project_yaml(config_path) or {})
@@ -209,12 +215,15 @@ def _build_config(project_path: str, template: str | None, domain: str, platform
         onboarding.blank_line()
         # A config of another driver than the platform chosen above would need an engine this run did not install.
         fits = project_config.enables_platform(config_path, platform)
+        on_phone = domain == "mobile" and _phone_platform(config_path) == platform
         # A device or desktop sample pins one machine's app and server, so its
-        # config almost always needs replacing; the browser sample runs as shipped.
+        # config almost always needs replacing; the browser sample runs as shipped,
+        # and so does a phone's own, which opens the Settings app every phone has.
         if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or (fits and not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain not in ("web", "mainframe") and not _hears(config_path))):
-            _console.print(f"Keeping the template's config at {config_path}.")
+            "with your own answers?", default=domain not in ("web", "mainframe") and not _hears(config_path) and not on_phone)):
+            own_app = " To test your own app, change the app in it." if on_phone else ""
+            _console.print(f"Keeping the template's config at {config_path}.{own_app}")
             _offer_missing_audio(_config_audio_extras(config_path))
             return
     answers = project_config.prompt_project_config(domain=domain, platform=platform)
