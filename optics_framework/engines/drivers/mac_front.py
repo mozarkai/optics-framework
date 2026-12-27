@@ -40,7 +40,8 @@ function run(argv) {
       // record read before expiry cannot cause an exit after a timely renewal.
       const readingAt = now();
       input.seekToFileOffset(0);
-      const record = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.readDataOfLength(64), $.NSUTF8StringEncoding));
+      const data = input.readDataOfLength(64);
+      const record = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
       const [deadline, version, target] = record.trim().split(" ").map(Number);
       if (!(readingAt < deadline)) break;
       if (now() >= deadline) continue;
@@ -48,6 +49,8 @@ function run(argv) {
         last = target;
         if (target) observed = 0;
       }
+      // Echo the accepted record in the second slot for a renewal racing expiry.
+      if (until !== deadline) input.writeData(data);
       generation = version;
       until = deadline;
     }
@@ -158,7 +161,7 @@ class PopupWatch:
     def _live(self) -> bool:
         return self._process is not None and self._process.poll() is None and time.monotonic() < self._deadline
 
-    def _publish(self, target: int | None, *, renew: bool = True) -> None:
+    def _publish(self, target: int | None, *, renew: bool = True) -> bytes:
         # An anonymous file lets the child check its own deadline even if Python stalls.
         # pwrite leaves the child's read offset alone. Only a new sample changes the generation.
         if self._updates is None:
@@ -170,6 +173,24 @@ class PopupWatch:
         if os.pwrite(self._updates.fileno(), record, 0) != len(record):
             raise OSError("Incomplete popup watch update")
         self._deadline, self._generation, self._target = deadline, generation, target
+        return record
+
+    def _renew(self, front: int | None) -> bool:
+        if not self._live() or self._updates is None:
+            return False
+        previous_deadline = self._deadline
+        # A new PID only seeds a replacement. The child may have observed a later switch.
+        record = self._publish(0 if front == 0 else None)
+        if time.monotonic() < previous_deadline:
+            return self._live()
+        # Only a write spanning expiry needs confirmation. Bound the wait for a stalled child.
+        for _ in range(25):
+            if not self._live():
+                return False
+            if os.pread(self._updates.fileno(), 64, 64) == record:
+                return True
+            time.sleep(0.01)
+        return False
 
     def sample(self, front: int) -> None:
         """Update a running watcher before Chrome can take focus."""
@@ -183,20 +204,16 @@ class PopupWatch:
         if pid is None or sys.platform != "darwin":
             return
         try:
-            if self._live():
-                # 0 explicitly requests window order. A PID only seeds a replacement,
-                # since a surviving watcher can already have observed a later switch.
-                previous_deadline = self._deadline
-                self._publish(0 if front == 0 else None)
-                # A write crossing the previous deadline can race the child's final read.
-                if time.monotonic() < previous_deadline and self._live():
-                    return
+            if self._renew(front):
+                return
             self.stop()
             self._updates = tempfile.TemporaryFile()
             self._publish(front)
             self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self, updates=self._updates)
         except OSError as exc:
-            internal_logger.warning("Could not extend popup focus: %s", exc)
+            internal_logger.warning("Using a fixed popup watch after update failure: %s", exc)
+            self.stop()
+            self._process = give_front_back(pid, WINDOW_WATCH_S, front, owner=self)
         finally:
             if self._process is None and self._updates is not None:
                 self._updates.close()

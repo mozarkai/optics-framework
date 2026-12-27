@@ -116,7 +116,8 @@ def test_popup_without_a_usable_click_sample_keeps_the_live_target(broker, monke
             driver.terminate()
 
 
-def test_popup_watch_replaces_a_process_when_renewal_crosses_expiry(monkeypatch):
+@pytest.mark.parametrize("accepted", [True, False])
+def test_popup_watch_checks_renewal_when_write_crosses_expiry(monkeypatch, accepted):
     watches = []
     _simulate_watches(monkeypatch, watches, lambda: 202)
     clock = SimpleNamespace(now=0)
@@ -125,14 +126,39 @@ def test_popup_watch_replaces_a_process_when_renewal_crosses_expiry(monkeypatch)
     try:
         watch.extend(101, 202)
         first = watches[0]
+        clock.now = 1
 
         def write_after_expiry(*args):
             clock.now = mac_front.WINDOW_WATCH_S
-            return _write_watch_record(*args)
+            if not accepted:
+                first.returncode = 0
+            size = _write_watch_record(*args)
+            if accepted:
+                _write_watch_record(args[0], args[1], 64)
+            return size
+
+        def read_ack(fd, size, offset):
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.read(fd, size)
 
         monkeypatch.setattr(mac_front.os, "pwrite", write_after_expiry)
+        monkeypatch.setattr(mac_front.os, "pread", read_ack, raising=False)
         watch.extend(101, 303)
-        assert first.updates.closed
+        assert first.updates.closed != accepted
+        assert _expire_watch(watches, 101, 404) == (202 if accepted else 303)
+    finally:
+        watch.stop()
+
+
+def test_popup_watch_uses_fixed_window_on_short_write(monkeypatch):
+    watches = []
+    _simulate_watches(monkeypatch, watches, lambda: 202)
+    watch = mac_front.PopupWatch()
+    try:
+        watch.extend(101, 202)
+        monkeypatch.setattr(mac_front.os, "pwrite", lambda *_: 0)
+        watch.extend(101, 303)
+        assert watches[0].updates is None
         assert _expire_watch(watches, 101, 404) == 303
     finally:
         watch.stop()
