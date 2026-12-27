@@ -381,6 +381,7 @@ BRANCHES = {
     "Choose": [("Evaluate", "${target}", "'Small'")],
 }
 MISSING = "Module 'Missing' not found in modules."
+UNKNOWN_NAME = "Condition cannot take these params: got an unexpected keyword argument 'args'"
 
 
 @pytest.mark.parametrize("steps, failure, warning", [
@@ -405,6 +406,9 @@ MISSING = "Module 'Missing' not found in modules."
     ([("Condition", "${missing}.real", "Small")], "Cannot evaluate the condition '${missing}.real': Variable 'missing' not found", None),
     ([("Condition", "${pick}", "store_as=pick")], MISSING, None),
     ([("Evaluate", "${count}", "2"), ("Condition", "${count} >", "Small")], "Cannot evaluate the condition '${count} >'", None),
+    ([("Condition", "args=Small")], UNKNOWN_NAME, None),
+    ([("Condition", "1 >", "Small", "args=Small")], UNKNOWN_NAME, None),
+    ([("Condition", "${named}")], UNKNOWN_NAME, None),
 ], ids=["no params", "a first condition that names no module and does not parse", "a first condition the evaluator refuses",
         "a lone target that names no module", "a missing target in a branch a run does not take", "a later condition a run never reaches",
         "a module condition",
@@ -414,10 +418,11 @@ MISSING = "Module 'Missing' not found in modules."
         "a negated refused condition whose name a run lacks", "a negated refused condition whose names resolve",
         "a negated refused condition with a quoted name", "a negated refused condition whose name only the step stores",
         "a refused condition whose name a run lacks",
-        "a lone target the step stores over", "a first condition with a name an earlier step defines that does not parse"])
+        "a lone target the step stores over", "a first condition with a name an earlier step defines that does not parse",
+        "a param by a name it does not take", "the same after a condition that does not parse", "the same in an element's value"])
 def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, capsys, tmp_path, steps, failure, warning):
     project = ({**BRANCHES, "M": steps}, {"TC": ["M"]})
-    elements = ELEMENTS | {"basket": "Small", "x": "1", "outer": "${inner}", "inner": "Small", "pick": "Missing"}
+    elements = ELEMENTS | {"basket": "Small", "x": "1", "outer": "${inner}", "inner": "Small", "pick": "Missing", "named": "args=Small"}
     checked = run(*project, elements=elements, dry=True, output=OutputMode.PLAIN)
     lines = capsys.readouterr().out.splitlines()
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
