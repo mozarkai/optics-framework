@@ -119,8 +119,9 @@ _CONFIG_SECTIONS = {
     "popup_rules": [],
     "permissions": {},
 }
-# Settings the generated file keeps only when the project sets them: the LLM and what hears and speaks to the device.
-_KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
+# Settings the generated file keeps only when the project sets them: the LLM, what hears and speaks to the device, and exact matching.
+_KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm",
+                  "strict_element_match", "strict_xpath_match")
 _PYTEST_RESERVED = frozenset(
     {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
      "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
