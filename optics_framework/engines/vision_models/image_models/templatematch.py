@@ -1,7 +1,7 @@
 import math
 import os
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 import cv2
 import numpy as np
@@ -84,6 +84,41 @@ class _PreparedTemplate:
         if self.sift_features is not None and self.sift_features[1] is not None:
             total += self.sift_features[1].nbytes
         return total
+
+
+@dataclass
+class _PreparedFrame:
+    """One captured frame and its lazily derived artifacts, shared by every template matched on it."""
+
+    bgr: np.ndarray
+    gray: np.ndarray | None = None
+    equalized: np.ndarray | None = None
+    coarse: dict[tuple[bool, float], np.ndarray] = field(default_factory=dict)
+    sift_features: tuple[tuple[cv2.KeyPoint, ...], np.ndarray | None] | None = None
+
+    def get_gray(self) -> np.ndarray:
+        if self.gray is None:
+            self.gray = _gray(self.bgr)
+        return self.gray
+
+    def get_equalized(self) -> np.ndarray:
+        if self.equalized is None:
+            self.equalized = _equalize(self.get_gray())
+        return self.equalized
+
+    def get_coarse(self, equalized: bool, factor: float) -> np.ndarray:
+        key = (equalized, factor)
+        if key not in self.coarse:
+            self.coarse[key] = _resize(self.get_equalized() if equalized else self.get_gray(), factor)
+        return self.coarse[key]
+
+    def get_sift(
+        self, sift: cv2.SIFT
+    ) -> tuple[tuple[cv2.KeyPoint, ...], np.ndarray | None]:
+        if self.sift_features is None:
+            kp, des = sift.detectAndCompute(self.get_gray(), None)
+            self.sift_features = (tuple(kp), des)
+        return self.sift_features
 
 
 @dataclass(frozen=True)
@@ -279,6 +314,7 @@ class TemplateMatchingHelper(ImageInterface):
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, prepared: _PreparedTemplate | None = None,
+        prepared_frame: _PreparedFrame | None = None,
     ) -> _MatchResult | _IndexMiss | None:
         """Locate ``template`` via normalised cross-correlation; returns match, ``None``, or ``_INDEX_MISS``.
 
@@ -287,25 +323,31 @@ class TemplateMatchingHelper(ImageInterface):
         th, tw = template.shape[:2]
         if th == 0 or tw == 0:
             return None
-        frame_gray = _gray(frame)
+        frame_gray = prepared_frame.get_gray() if prepared_frame is not None else _gray(frame)
         prepared = prepared or _PreparedTemplate(bgr=template)
+        coarse_factor = prepared.get_coarse_factor()
         found = self._search(
-            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor()
+            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), coarse_factor,
+            coarse_frame=prepared_frame.get_coarse(False, coarse_factor) if prepared_frame is not None else None,
         )
         if found is None:
+            eq_coarse_factor = prepared.get_eq_coarse_factor()
             found = self._search(
-                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor()
+                prepared_frame.get_equalized() if prepared_frame is not None else _equalize(frame_gray),
+                prepared.get_equalized(), confidence_level, index, self._scales, eq_coarse_factor,
+                coarse_frame=prepared_frame.get_coarse(True, eq_coarse_factor) if prepared_frame is not None else None,
             )
         return found
 
     def _search(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, scales: tuple[float, ...], factor: float | None = None,
+        coarse_frame: np.ndarray | None = None,
     ) -> _MatchResult | _IndexMiss | None:
         """Pick the best scale on a coarse copy, then score each instance at full resolution."""
         if factor is None:
             factor = _coarse_factor(template)
-        coarse = _coarse_scan(_resize(frame, factor), template, factor, scales)
+        coarse = _coarse_scan(coarse_frame if coarse_frame is not None else _resize(frame, factor), template, factor, scales)
         floor = confidence_level - _COARSE_SLACK
         if coarse is None or coarse.score < floor:
             return None
@@ -369,15 +411,17 @@ class TemplateMatchingHelper(ImageInterface):
         self, frame: np.ndarray, template: np.ndarray,
         confidence_level: float, min_inliers: int,
         prepared: _PreparedTemplate | None = None,
+        prepared_frame: _PreparedFrame | None = None,
     ) -> tuple[int, int, tuple[int, int], tuple[int, int]]:
         """SIFT + FLANN + RANSAC homography; raises ``RuntimeError`` on miss (legacy contract)."""
         sift = self._get_sift()
         flann = self._get_flann()
 
-        frame_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        kp_frame, des_frame = sift.detectAndCompute(frame_gray, None)
+        if prepared_frame is not None:
+            kp_frame, des_frame = prepared_frame.get_sift(sift)
+        else:
+            kp_frame, des_frame = sift.detectAndCompute(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None)
         kp_template, des_template = (prepared or _PreparedTemplate(bgr=template)).get_sift(sift)
-        del frame_gray
 
         if des_template is None or des_frame is None:
             raise RuntimeError("SIFT feature detection failed.")
@@ -443,7 +487,7 @@ class TemplateMatchingHelper(ImageInterface):
         return center_x, center_y, top_left, bottom_right
 
     def find_element(
-        self, input_data, image, index=None, confidence_level=0.85, min_inliers=10
+        self, input_data, image, index=None, confidence_level=0.85, min_inliers=10, prepared_frame=None
     ):
         """Match a template via ``matchTemplate`` with SIFT fallback; ``confidence_level`` is correlation here and Lowe ratio in SIFT."""
         if input_data is None:
@@ -452,7 +496,7 @@ class TemplateMatchingHelper(ImageInterface):
         template = prepared.bgr
 
         fast = self._match_template_fast(
-            input_data, template, confidence_level, index, prepared=prepared
+            input_data, template, confidence_level, index, prepared=prepared, prepared_frame=prepared_frame
         )
         if fast is _INDEX_MISS:
             # SIFT has no ``index`` notion; consulting it would return its
@@ -466,23 +510,43 @@ class TemplateMatchingHelper(ImageInterface):
             return fast
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, template, confidence_level, min_inliers, prepared=prepared
+            input_data, template, confidence_level, min_inliers, prepared=prepared, prepared_frame=prepared_frame
         )
         return True, (center_x, center_y), (top_left, bottom_right)
+
+    def assert_each(self, input_data, elements):
+        """Per-template presence on one frame, deriving the frame's gray/equalized/SIFT artifacts once.
+
+        Returns ``(hits, annotated_frame)``; the annotated frame is a fresh copy carrying the last
+        hit's box, as the per-element ``assert_elements`` calls it replaces produced.
+        """
+        prepared_frame = _PreparedFrame(input_data)
+        hits, annotated_frame = [], None
+        for template_path in elements:
+            try:
+                result = self.find_element(input_data, image=template_path, prepared_frame=prepared_frame)
+            except RuntimeError:  # TemplateMatch reports a miss by raising
+                result = None
+            hit = result is not None and bool(result[0])
+            hits.append(hit)
+            if hit:
+                annotated_frame = utils.annotate(input_data.copy(), [result[2]])
+        return hits, annotated_frame
 
     def assert_elements(self, input_data, elements, rule="any"):
         """Locate each template per ``rule`` ("any"/"all"); returns ``(True, annotated_frame)`` or raises ``RuntimeError``."""
         annotated_frame = input_data.copy()
         found_status = dict.fromkeys(elements, False)
+        prepared_frame = _PreparedFrame(input_data)
 
         for template_path in elements:
             if found_status[template_path]:
                 continue
 
-            # copy so annotations from earlier templates don't compound
             result = self.find_element(
-                input_data.copy(),
+                input_data,
                 image=template_path,
+                prepared_frame=prepared_frame,
             )
             if result is not None:
                 success, _, bbox = result

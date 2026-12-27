@@ -142,3 +142,65 @@ class TestTemplateCache:
 
         frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
         assert helper.find_element(frame_b, "btn.bmp")[1] == (90 + 14, 70 + 10)
+
+
+class TestAssertEachDefault:
+    def test_an_engine_returning_none_for_a_miss_reads_as_absent(self, rng):
+        from optics_framework.common.image_interface import ImageInterface
+
+        class NoneOnMiss(ImageInterface):
+            def element_exist(self, input_data, reference_data):
+                return False, (None, None), None
+
+            def find_element(self, input_data, image, index=None):
+                return None
+
+            def assert_elements(self, input_data, elements, rule="any"):
+                return (True, input_data) if elements[0] == "present" else None
+
+        frame = noise(rng, 20, 30, 3)
+        hits, annotated = NoneOnMiss().assert_each(frame, ["present", "absent"])
+
+        assert hits == [True, False]
+        assert annotated is not None
+
+
+class TestAssertEach:
+    def _helper_with(self, tmp_path, templates):
+        helper = make_helper()
+        for name, image in templates.items():
+            path = tmp_path / name
+            cv2.imwrite(str(path), image)
+            helper.templates.add_template(name, str(path))
+        return helper
+
+    def test_hits_are_reported_per_element_on_one_frame(self, rng, tmp_path):
+        present = noise(rng, 16, 24, 3)
+        absent = noise(rng, 16, 24, 3)
+        helper = self._helper_with(tmp_path, {"present.png": present, "absent.png": absent})
+        frame = frame_with(noise(rng, 140, 180, 3), present, [(30, 40)])
+
+        hits, annotated = helper.assert_each(frame, ["present.png", "absent.png"])
+
+        assert hits == [True, False]
+        assert annotated is not None
+
+    def test_the_frame_sift_features_are_derived_once_for_all_templates(self, rng, tmp_path):
+        helper = self._helper_with(tmp_path, {
+            f"missing{i}.png": noise(rng, 16, 24, 3) for i in range(3)
+        })
+        frame = noise(rng, 220, 280, 3)
+        real_sift = cv2.SIFT_create()
+        frame_shapes = []
+
+        class CountingSift:
+            def detectAndCompute(self, image, mask):
+                frame_shapes.append(image.shape)
+                return real_sift.detectAndCompute(image, mask)
+
+        helper._get_sift = lambda: CountingSift()
+
+        hits, _annotated = helper.assert_each(frame, ["missing0.png", "missing1.png", "missing2.png"])
+
+        assert hits == [False, False, False]
+        assert frame_shapes.count((220, 280)) == 1  # one frame derivation, not one per template
