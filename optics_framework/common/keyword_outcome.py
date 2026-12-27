@@ -1,10 +1,11 @@
 """What a keyword run did: the winning locator strategy, the time each strategy spent looking, the values of its elements
 that passed or missed, and an error it logged without raising."""
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Any
 
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _LABELS = {"TextElementStrategy": "Text", "TextDetectionStrategy": "OCR", "ImageDetectionStrategy": "Image"}
@@ -30,6 +31,16 @@ class LocatorUse:
     missed: tuple[Missed, ...] = ()
 
 
+@dataclass(frozen=True)
+class Call:
+    """one keyword with the values it was called with."""
+
+    method: Callable[..., Any]
+    args: list[Any]
+    kwargs: dict[str, Any]
+    nested: bool = False  # ran inside a loop, a condition or a module
+
+
 @dataclass
 class Outcome:
     strategy: str | None = None
@@ -39,6 +50,8 @@ class Outcome:
     found: bool = False
     healed: bool = False
     locators: list[LocatorUse] = field(default_factory=list)
+    calls: list[Call] = field(default_factory=list)
+    refused: list[Any] = field(default_factory=list)  # the values of a step inside a loop or a module that never ran
 
     @property
     def silent(self) -> str | None:
@@ -86,6 +99,25 @@ def timed(strategy: object, seconds: float) -> None:
     if o is not None:
         label = _label(strategy)
         o.lookup_s[label] = o.lookup_s.get(label, 0.0) + seconds
+
+
+def called(method: Callable[..., Any], args: list[Any], kwargs: dict[str, Any], *, nested: bool = False) -> None:
+    """note a keyword that is about to run, one inside a loop or a module too."""
+    o = _outcome.get()
+    if o is not None:
+        o.calls.append(Call(method, args, kwargs, nested))
+
+
+@contextmanager
+def refusing(values: Iterable[Any]) -> Iterator[None]:
+    """an error in here ends a nested step before its keyword runs, so ``values`` are noted: the error can name them."""
+    try:
+        yield
+    except Exception:
+        o = _outcome.get()
+        if o is not None:
+            o.refused.extend(values)
+        raise
 
 
 def act_failed() -> None:

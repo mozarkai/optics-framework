@@ -402,10 +402,11 @@ class ActionKeyword:
         started = time.time()
         with changing_screen(), keyword_outcome.apart(), including_alerts(False):
             result = self._ai_healer.heal(
-                ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
+                ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot,
+                read_last_screen=self._heals.keep_trajectories,
             )
-        if trajectory.collecting():
-            trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
+        if self._heals.keep_trajectories:
+            self._heals.add_trajectory(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
         stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop

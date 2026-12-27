@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import trajectory, utils
+from optics_framework.common import utils
 from optics_framework.common.audio_recorder import SessionAudio
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
@@ -875,7 +875,9 @@ class AgentSession:
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
         loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
+        take_heals: Callable[[], list[dict[str, Any]]] = list,
     ) -> None:
+        self._take_heals = take_heals
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
         initial = elements if protected_elements is None else protected_elements
         self._initial_elements: frozenset[str] = frozenset(initial or ())
@@ -1084,8 +1086,10 @@ class AgentSession:
             named = (p.row, screen, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: screen)
         secret = self._mask_if_secret(p, into)
-        with trajectory.collecting_heals() as heals:
-            result, strategy, error, resolved = await self._run_calls(p)
+        # a cancelled call can leave heals behind, which are not this step's
+        self._take_heals()
+        result, strategy, error, resolved = await self._run_calls(p)
+        heals = self._take_heals()
         typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 

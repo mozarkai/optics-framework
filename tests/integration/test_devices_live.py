@@ -1,14 +1,20 @@
 """`optics live` on a project with a devices block: every device open, one selected, a recording for each."""
 import asyncio
 import csv
+import pathlib
 from types import SimpleNamespace
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.helper import live as live_module
 from optics_framework.helper import live_tui
 from optics_framework.helper.execute import run_project
 from optics_framework.helper.live import ActionStatus, LiveController
 from tests.integration.test_devices_run import RIDERS, STORE, _modules
+from tests.units.fakes import ScriptedModel
 
 pytestmark = pytest.mark.usefixtures("pt_app_session")
 
@@ -80,3 +86,26 @@ def test_a_code_that_one_browser_shows_is_typed_on_the_other_in_one_live_run_and
     assert run_project(str(live.folder), use_printer=False) is True
     assert _modules(live.folder) == [
         ("Ride", "Rider_Opens", "PH1", "PASS"), ("Ride", "Driver_Reads", "PH2", "PASS"), ("Ride", "Rider_Types", "PH1", "PASS")]
+
+
+def test_a_device_that_cannot_be_selected_leaves_the_heals_of_the_current_one_in_the_export(tmp_path, chromium, monkeypatch):
+    (tmp_path / "config.yaml").write_text(RIDERS.replace("elements_sources:", "elements_sources:\n  - playwright_screenshot: {enabled: true}", 1) + "ai_self_heal: true\nelement_timeout_ms: 1000\n")
+    healed = {"action": "keyword", "keyword": "press_element", "params": ["Sign in"], "completed": True, "reason": "It submits the form"}
+    model = InstanceFallback([ScriptedModel(healed)])
+    monkeypatch.setattr(OpticsBuilder, "get_llm", lambda _self: model)
+    controller = LiveController(str(tmp_path))
+    try:
+        controller.run_keyword(f"launch_app {STORE}")
+
+        def refused(*_args, **_kwargs):
+            raise OpticsError(Code.E0501, message="no credentials")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(live_module, "build_keywords", refused)
+            with pytest.raises(OpticsError, match="no credentials"):
+                controller.select_device("PH2", discard=True)
+        assert controller.run_keyword("press_element 'Log me in'").status is ActionStatus.PASS
+        exported = controller.export()
+    finally:
+        controller.teardown()
+    assert "It submits the form" in pathlib.Path(exported).read_text()

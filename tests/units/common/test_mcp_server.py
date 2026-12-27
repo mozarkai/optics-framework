@@ -23,13 +23,18 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from optics_framework.common import expose_api, http_guard, server_ops, trajectory
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
 )
+from optics_framework.common.models import ElementData
+from optics_framework.common.session_manager import Session
 from optics_framework.helper import feedback, mcp_server
 from tests.units.fake_appium import AppiumServer
+from tests.units.fakes import Node, Phone, PhoneBuilder, ScriptedModel
 
 
 async def _no_screenshot():
@@ -365,6 +370,7 @@ class _Desktop:
     def __init__(self, rows):
         self.rows, self.ran, self.ended, self.gate, self.effect = rows, [], [], None, None
         self.strategy = "XPath"
+        self.heals = HealRecord(keep_trajectories=True)
 
     async def read(self, _png):
         return [dict(row, extra=dict(row["extra"])) for row in self.rows]
@@ -395,7 +401,7 @@ def desktop(monkeypatch, fake_time):
         screen.ended.append(session_id)
     monkeypatch.setattr(expose_api, "delete_session", end)
     keywords = keyword_catalog(mcp_server._keyword_functions(), coordinates=True)
-    agent = AgentSession(screen.read, screen.run, keywords)
+    agent = AgentSession(screen.read, screen.run, keywords, take_heals=screen.heals.take_trajectories)
     monkeypatch.setitem(mcp_server._STATES, S1, mcp_server._Slot(agent, _no_screenshot, owner="client"))
     monkeypatch.setitem(expose_api.session_manager.sessions, S1, object())
     return screen
@@ -516,7 +522,7 @@ def _trajectory_of(sid):
 
 def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(desktop):
     def heals():
-        trajectory.report_heal(trajectory.heal_document("press_element Add Event", True, "Healed.", [], 1.0))
+        desktop.heals.add_trajectory(trajectory.heal_document("press_element Add Event", True, "Healed.", [], 1.0))
 
     def not_found():
         raise OpticsError(Code.E0201, message="Element not found: Add Event")
@@ -541,6 +547,30 @@ def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(
     assert "E0201" in failed["content"]
     assert lost["content"].startswith("FAIL")
     assert "E0106" in lost["content"]
+
+
+async def test_a_heal_inside_a_served_keyword_is_embedded_under_its_mcp_step(monkeypatch, tmp_path):
+    press = {"action": "keyword", "keyword": "press_element", "params": ["Login"], "completed": True, "reason": "the button says Login"}
+    phone = Phone([Node("Login", (50, 90))])
+    config = Config(ai_self_heal=True, execution_output_path=str(tmp_path))
+    session = Session(S1, config, None, None, ElementData(), None, open_devices=False, reports=False)
+    session.optics = PhoneBuilder(phone, config, ScriptedModel(press))
+    session.driver = session.optics.get_driver()
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", {S1: session})
+    monkeypatch.setitem(mcp_server._STATES, S1, await mcp_server._new_slot(S1))
+
+    async with Client(mcp_server.build_server("core")) as client:
+        await client.call_tool("run_keyword", {"keyword": "press_element", "params": {"element": "Sign in"}, "session_id": S1})
+        document = json.loads((await client.read_resource(f"optics://session/{S1}/trajectory"))[0].text)
+
+    assert phone.taps == [(50, 90)]
+    heal, = document["subagent_trajectories"]
+    assert heal["extra"]["healed"] is True
+    assert heal["extra"]["intent"].startswith("press_element Sign in")
+    assert heal["steps"][1]["reasoning_content"] == "the button says Login"
+    result, = document["steps"][0]["observation"]["results"]
+    assert result["subagent_trajectory_ref"] == [{"trajectory_id": heal["trajectory_id"]}]
 
 
 def test_a_session_that_ran_no_steps_has_no_trajectory_to_read(desktop):
@@ -606,8 +636,6 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
 
 
 async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
-    from optics_framework.common.models import ElementData
-
     class _FakeDriver:
         def supports(self, _method: str) -> bool:
             return True
@@ -631,10 +659,10 @@ async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatc
     monkeypatch.setattr(expose_api.session_manager, "sessions", {S1: fake_session})
     monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: [])
 
-    async def fake_execute(_sid, request):
+    async def fake_execute(_sid, request, _heals):
         return expose_api.ExecutionResponse(execution_id="e1", status="SUCCESS", data={"result": "val"})
 
-    monkeypatch.setattr(expose_api, "execute_keyword", fake_execute)
+    monkeypatch.setattr(expose_api, "run_session_keyword", fake_execute)
 
     slot = await mcp_server._new_slot(S1)
     monkeypatch.setitem(mcp_server._STATES, S1, slot)
@@ -664,8 +692,6 @@ async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatc
 
 
 async def test_mcp_start_session_keeps_every_device_session_header_when_screens_are_large(monkeypatch):
-    from optics_framework.common.models import ElementData
-
     s1, s2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
     group = SimpleNamespace(session_id="group-1")
 
