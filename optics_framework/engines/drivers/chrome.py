@@ -219,7 +219,7 @@ def _network_action(method):
             self._network_action_active = False
             if self.capabilities.background:
                 # Lookup can outlast the adoption watch. Cover a full interval after completion.
-                self._watch_popup()
+                self._popup_watch.extend(self._browser_pid, self._popup_front)
 
     return marked
 
@@ -263,7 +263,7 @@ class Chrome(DriverInterface):
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
         self._popup_front: int | None = None
-        self._popup_owner = object()
+        self._popup_watch = mac_front.PopupWatch()
         self._held: dict[str, dict[str, Any]] = {}
         self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
 
@@ -529,12 +529,7 @@ class Chrome(DriverInterface):
         finally:
             if self.capabilities.background:
                 self._popup_front = front
-                self._watch_popup()
-
-    def _watch_popup(self) -> None:
-        # Replace only the popup watch, leaving the longer browser startup watch alone.
-        mac_front.stop_giving_back(self._popup_owner)
-        mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, self._popup_front, owner=self._popup_owner)
+                self._popup_watch.extend(self._browser_pid, self._popup_front)
 
     def _record_notices(self, result: Any, front: int | None) -> None:
         if not isinstance(result, dict):
@@ -801,7 +796,7 @@ class Chrome(DriverInterface):
             self._pending_releases.clear()
             if self._network is not None:
                 self._network.forget()
-            mac_front.stop_giving_back(self._popup_owner)
+            self._popup_watch.stop()
             mac_front.stop_giving_back(self)
 
     def _resolve_target(self, element: Any) -> ChromeElement:

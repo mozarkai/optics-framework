@@ -76,20 +76,25 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
     watches = []
 
     def give_back(pid, watch_s, to_pid=None, *, owner):
-        watches.append((pid, to_pid, owner))
+        watch = SimpleNamespace(pid=pid, target=to_pid, owner=owner, returncode=None)
+        watch.poll = lambda: watch.returncode
+        watches.append(watch)
+        return watch
 
     def stop_watching(owner):
-        watches[:] = [w for w in watches if w[2] is not owner]
+        watches[:] = [w for w in watches if w.owner is not owner]
 
     def run_watches():
         nonlocal front
         # A competing fallback could win the race and pick an unrelated visible window.
         assert len(watches) == 1
-        pid, target, _ = watches.pop()
-        if front == pid:
-            front = target or visible_app
+        watch = watches.pop()
+        watch.returncode = 0
+        if front == watch.pid:
+            front = watch.target or visible_app
 
     monkeypatch.setattr(chrome, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mac_front, "WINDOW_WATCH_S", 60)  # Expire simulated processes explicitly.
     monkeypatch.setattr(mac_front, "front_pid", lambda: front)
     monkeypatch.setattr(mac_front, "give_front_back", give_back)
     monkeypatch.setattr(mac_front, "stop_giving_back", stop_watching)
@@ -106,6 +111,15 @@ def test_background_popup_returns_focus_to_the_app_active_at_click(broker, monke
             assert any(request["method"] == method for request in host.received)
             run_watches()
             assert front == expected
+
+            # While a notice-free click is in flight the watch observes a new
+            # windowless app. Completion must not throw away its updated target.
+            driver.press_coordinates(20, 30)
+            watches[0].target = 404
+            front = browser
+            driver.press_coordinates(20, 30)
+            run_watches()
+            assert front == 404
 
             # The next click has no popup notice. Its window can still take focus after the reply.
             driver.press_coordinates(20, 30)

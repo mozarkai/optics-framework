@@ -1,4 +1,5 @@
 """The front app on macOS: which app has it, and how to give it back when an app that Optics drives took it."""
+import os
 import subprocess  # nosec B404: osascript and lsof run with fixed arguments
 import sys
 import threading
@@ -23,7 +24,11 @@ function running(pid) {
 }
 function run(argv) {
   const pid = Number(argv[0]);
+  const renewable = argv.length > 3;
+  if (renewable) ObjC.bindFunction("getppid", ["int", []]);
   const until = Date.now() + Number(argv[1]) * 1000;
+  // The driver ends a renewable watch. Don't outlive it if it exits abruptly.
+  const active = () => renewable ? $.getppid() === Number(argv[3]) : Date.now() < until;
   let last = Number(argv[2]);
   do {
     const front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
@@ -34,8 +39,8 @@ function run(argv) {
       if (app) app.activateWithOptions(0);
     }
     // delay() does not run the run loop, and without it NSWorkspace never updates the front app it reports.
-    if (Date.now() < until) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
-  } while (Date.now() < until);
+    if (active()) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+  } while (active());
 }"""
 
 _TIMEOUT_S = 5
@@ -82,14 +87,16 @@ def listener_pid(port: int) -> int | None:
     return int(out.split()[0]) if out and out.split()[0].isdigit() else None
 
 
-def give_front_back(pid: int | None, watch_s: float, to_pid: int | None = None, *, owner: object) -> None:
-    """For ``watch_s`` seconds, without waiting, give the front from ``pid`` to the app that had it last (first ``to_pid``).
+def give_front_back(pid: int | None, watch_s: float | None, to_pid: int | None = None, *, owner: object) -> subprocess.Popen | None:
+    """Give the front back to the last app (initially ``to_pid``) for ``watch_s`` seconds or until stopped if None.
 
     ``owner`` is the session that ``stop_giving_back`` ends the watch for; two sessions can share one browser.
     """
     if pid is None or sys.platform != "darwin":
         return
-    command = [*_OSASCRIPT, _GIVE_BACK_JXA, str(pid), str(watch_s), str(to_pid or 0)]
+    command = [*_OSASCRIPT, _GIVE_BACK_JXA, str(pid), str(watch_s or 0), str(to_pid or 0)]
+    if watch_s is None:
+        command.append(str(os.getpid()))
     try:
         watch = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosec B603: fixed arguments
     except OSError as e:
@@ -97,6 +104,7 @@ def give_front_back(pid: int | None, watch_s: float, to_pid: int | None = None, 
         return
     with _watches_lock:
         _watches[owner] = [*(w for w in _watches.get(owner, []) if w.poll() is None), watch]
+    return watch
 
 
 def stop_giving_back(owner: object) -> None:
@@ -110,3 +118,47 @@ def stop_giving_back(owner: object) -> None:
         except subprocess.TimeoutExpired:
             watch.kill()
             watch.wait()
+
+
+class PopupWatch:
+    """Keep the same macOS watcher and its latest foreground app across overlapping actions."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+        self._process: subprocess.Popen | None = None
+
+    def extend(self, pid: int | None, front: int | None) -> None:
+        if pid is None:
+            return
+        with self._lock:
+            if self._process is None or self._process.poll() is not None:
+                self._process = give_front_back(pid, None, front, owner=self)
+                if self._process is None:
+                    return
+            timer = threading.Timer(WINDOW_WATCH_S, self._expire)
+            timer.daemon = True
+            try:
+                timer.start()
+            except RuntimeError:
+                if self._timer is None:
+                    stop_giving_back(self)
+                return
+            if self._timer:
+                self._timer.cancel()
+            self._timer = timer
+
+    def _expire(self) -> None:
+        with self._lock:
+            if self._timer is threading.current_thread():
+                self._timer = None
+                self._process = None
+                stop_giving_back(self)
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._timer:
+                self._timer.cancel()
+                self._timer = None
+            self._process = None
+            stop_giving_back(self)
