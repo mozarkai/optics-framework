@@ -191,6 +191,16 @@ def test_a_failed_lifespan_startup_exits_nonzero(monkeypatch):
     assert err.value.code == 3
 
 
+def test_serve_refuses_driver_capacity_limits_with_multiple_workers(monkeypatch):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_DRIVER", "ble:1")
+    monkeypatch.setattr(serve.updates, "refresh_in_background", lambda *args, **kwargs: None)
+    monkeypatch.setattr(serve._Workers, "run", lambda self: None)
+    monkeypatch.setattr(uvicorn.Config, "bind_socket", lambda self: None)
+
+    with pytest.raises(SystemExit, match="OPTICS_MAX_SESSIONS_PER_DRIVER.*--workers 1"):
+        serve.run_uvicorn_server(port=0, workers=2)
+
+
 def test_a_worker_of_a_multi_worker_serve_writes_each_uvicorn_line_once(monkeypatch):
     """A worker is a new process that applies only the log_config serve gives uvicorn, so that config alone must keep
     a uvicorn line from reaching the console again through the loggers above it."""

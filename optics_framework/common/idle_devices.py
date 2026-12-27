@@ -43,10 +43,10 @@ class IdleDevices:
         self._idle_s = env_number(IDLE_ENV, DEFAULT_IDLE_S)
         if len(waiting) > 1 and self._idle_s:
             # A thread for each device: a server that does not answer holds only the command of its own device.
-            self._threads = [threading.Thread(target=self._watch, args=(identifier,), name="optics-idle-devices", daemon=True)
-                             for identifier in waiting]
-            for thread in self._threads:
+            for identifier in waiting:
+                thread = threading.Thread(target=self._watch, args=(identifier,), name="optics-idle-devices", daemon=True)
                 thread.start()
+                self._threads.append(thread)
 
     def use(self, identifier: str) -> None:
         """The next steps run on ``identifier``: the device before it starts to wait."""
