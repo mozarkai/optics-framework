@@ -57,9 +57,12 @@ def secret_texts(value: Any, key: str | None = None) -> set[str]:
 def _under_secret_keys(value: Any) -> list[Any]:
     """What the outermost keys in ``value`` that name a secret hold, at any depth, and each item of a list whose items
     name secrets, since such an item that names none is one whole. A key that describes a secret (``token_type``,
-    ``key_expires_in``) names none."""
+    ``key_expires_in``) names none; ``value`` beside a key that holds one (``{"value": ..., "passphrase": ...}``) does."""
     if isinstance(value, dict):
-        return [found for key, item in value.items() for found in ([item] if names_a_secret(str(key)) else _under_secret_keys(item))]
+        named = {key for key in value if names_a_secret(str(key))}
+        if any(named_texts(value[key]) for key in named):
+            named |= {key for key in value if str(key).lower() == "value"}
+        return [found for key, item in value.items() for found in ([item] if key in named else _under_secret_keys(item))]
     if isinstance(value, list):
         return list(value) if any(_under_secret_keys(item) for item in value) else []
     return []
