@@ -81,14 +81,23 @@ def test_open_paths_are_never_limited(monkeypatch, client):
     assert client.get("/").status_code == 200
 
 
-def test_without_named_callers_the_client_address_is_the_key(monkeypatch):
+@pytest.mark.parametrize(("first", "second", "second_status"), [
+    ("10.1.0.1", "10.2.0.2", 200),
+    ("::ffff:10.1.0.1", "::ffff:10.2.0.2", 200),
+    ("::ffff:10.1.0.1", "10.1.0.1", 429),
+    ("2600:1f18:1:2::1", "2600:1f18:1:3::1", 200),
+    ("2600:1f18:1:2::1", "2600:1f18:1:2:ffff:ffff:ffff:ffff", 429),
+    ("fd00:1:2:3::1", "fd00:1:2:3::2", 200),
+    ("fe80::1%eth0", "fe80::2%eth0", 200),
+])
+def test_without_named_callers_the_client_address_is_the_key(monkeypatch, first, second, second_status):
     monkeypatch.setenv(rate_limit.ENV_RATE_LIMIT, "1/min")
-    one = TestClient(expose_api.app, client=("10.1.0.1", 5000))
-    two = TestClient(expose_api.app, client=("10.2.0.2", 5000))
+    one = TestClient(expose_api.app, client=(first, 5000))
+    two = TestClient(expose_api.app, client=(second, 5000))
 
     assert one.get("/v1/keywords").status_code == 200
     assert one.get("/v1/keywords").status_code == 429
-    assert two.get("/v1/keywords").status_code == 200
+    assert two.get("/v1/keywords").status_code == second_status
 
 
 def test_failed_sign_ins_are_throttled_per_address(monkeypatch):

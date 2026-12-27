@@ -5,6 +5,7 @@ workers each count on their own.
 """
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import re
@@ -108,8 +109,25 @@ _failures = _Buckets()
 
 
 def _client_address(scope: Any) -> str:
+    """The client's address, or for a global IPv6 address its ``/64``: one host is usually given a whole ``/64``.
+
+    A private, link-local or loopback IPv6 client keeps its own address, so one host on a LAN does not lock out the
+    whole subnet.
+    """
     client = scope.get("client")
-    return str(client[0]) if client and client[0] else "unknown"
+    if not client or not client[0]:
+        return "unknown"
+    try:
+        address = ipaddress.ip_address(client[0])
+    except ValueError:
+        return str(client[0])
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        if address.is_private or address.is_link_local or address.is_loopback:
+            return str(address)
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
 
 
 def _too_many(wait_s: int) -> JSONResponse:
