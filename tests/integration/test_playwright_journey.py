@@ -1691,6 +1691,36 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_closing_the_browser_forgets_its_dialog_answer_and_message(tmp_path, engine):
+    from optics_framework.optics import Optics
+
+    page = (FIXTURE / "tools.html").as_uri()
+    optics = Optics({
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True, "browser": engine}}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+
+    def ask():
+        optics.launch_app(page)
+        before = optics.get_dialog_message()
+        optics.press_element("Ask")
+        return before, optics.get_text("css=#answer")
+
+    try:
+        # An answer chosen before the browser opens is for that browser, and lasts across its pages.
+        optics.handle_dialogs("accept", "first")
+        chosen = [ask(), ask()]
+        optics.close_and_terminate_app()
+        fresh = ask()
+    finally:
+        optics.quit()
+
+    assert chosen == [(None, "Got first"), ("Password?", "Got first")]
+    assert fresh == (None, "Got null")
+
+
 # A one-time code is shorter than the log masking masks, so only the recording and the export keep it out.
 def test_optics_live_saves_and_exports_a_marked_prompt_answer_only_as_a_secret(tmp_path):
     from optics_framework.helper.live import ActionStatus, LiveController
