@@ -1,6 +1,17 @@
 """The keys the web drivers press, by the DOM ``KeyboardEvent.key`` name a browser knows them by."""
 from optics_framework.common.utils import SpecialKey
 
+WEB_MODIFIERS = {
+    "ctrl": "Control",
+    "control": "Control",
+    "shift": "Shift",
+    "alt": "Alt",
+    "option": "Alt",
+    "meta": "Meta",
+    "cmd": "Meta",
+    "command": "Meta",
+}
+
 WEB_KEYS: dict[SpecialKey, str] = {
     SpecialKey.ENTER: "Enter",
     SpecialKey.TAB: "Tab",
@@ -25,6 +36,14 @@ _SYNONYMS = {
     "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
     "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
 }
+
+
+def split_chord(raw: str) -> tuple[list[str], str]:
+    """Split a shortcut into modifiers and a key, keeping a literal plus intact."""
+    parts = [part.strip() for part in raw.split("+")]
+    if len(parts) < 2 or not all(parts):
+        return [], raw
+    return parts[:-1], parts[-1]
 
 
 def written_key(written: str) -> str | SpecialKey | None:
