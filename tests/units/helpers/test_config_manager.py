@@ -33,6 +33,17 @@ class TestEditorSetsAnUnsetField:
         saved = config_from(load_project_yaml(str(tmp_path / "config.yaml")))
         assert getattr(saved, field) == getattr(config_from(written), field)
 
+    async def test_editor_sets_a_list_that_config_yaml_leaves_out(self, tmp_path):
+        (tmp_path / "config.yaml").write_text("log_level: INFO\n", encoding="utf-8")
+        app = config_manager.ProjectConfigTUI(str(tmp_path))
+        async with app.run_test() as pilot:
+            app.query_one("#config-list").index = app.options.index("include")
+            await pilot.press("space")
+            app.query_one("#edit-input").value = "[Login, Checkout]"
+            await pilot.press("enter", "s")
+
+        assert load_project_yaml(str(tmp_path / "config.yaml"))["include"] == ["Login", "Checkout"]
+
     @pytest.mark.parametrize("written, saved_devices", [
         ({}, None),
         ({"devices": {"PH1": {"driver_sources": [BROWSER], "element_sources": [FINDER], "values": {"username": "$RIDER"}}}},
