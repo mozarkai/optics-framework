@@ -593,3 +593,27 @@ def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypat
     results = asyncio.run(gather_both())
     assert max_active == 1
     assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
+
+
+@pytest.mark.parametrize("field", ["driver_sources", "elements_sources", "text_detection", "image_detection", "audio_sources", "speech_to_text", "text_to_speech"])
+@pytest.mark.parametrize("bad_entry", [{}, {"playwright": {}, "selenium": {}}, "", {"": {}}], ids=["empty", "multiple keys", "blank string", "blank key"])
+def test_create_session_refuses_non_single_key_source_entry(client, field, bad_entry):
+    before = set(expose_api.session_manager.sessions)
+    resp = client.post("/v1/sessions/start", json={field: [bad_entry]})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == Code.E0501.value
+    assert field in detail["message"]
+    assert set(expose_api.session_manager.sessions) == before
+
+
+def test_create_session_names_audio_sources_when_llm_provider_env_checks_device_audio(client, monkeypatch):
+    monkeypatch.setenv("OPTICS_LLM_PROVIDER", "gemini")
+    resp = client.post(
+        "/v1/sessions/start",
+        json={"ai_self_heal": False, "devices": {"phone": {"driver_sources": [], "audio_sources": [{}]}}},
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == Code.E0501.value
+    assert "audio_sources" in detail["message"]
