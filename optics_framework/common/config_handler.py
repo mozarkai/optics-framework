@@ -247,6 +247,7 @@ class Config(BaseModel):
     ai_self_heal: bool = False
     strict_element_match: bool = False
     secret_variables: List[str] = Field(default_factory=list)
+    fail_on_screen_error: bool = False
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)

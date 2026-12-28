@@ -86,6 +86,14 @@ def describe_detected_error(error: Dict) -> str:
     return " | ".join(filter(None, parts))
 
 
+def screen_error_reason(errors: List[Dict]) -> str:
+    """The errors as a test case's failure reason: ``code: description``, or the matched text without a description."""
+    return "; ".join(
+        ": ".join(filter(None, (error["error_code"], error.get("description") or error.get("match_string"))))
+        for error in errors
+    )
+
+
 def detect_errors_in_text(
     searchable: str,
     error_definitions: Dict[str, Dict[str, str]],
