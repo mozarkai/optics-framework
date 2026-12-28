@@ -114,12 +114,15 @@ def _is_broken_xpath(locator: str) -> bool:
 
 
 def _joined(locators: List[str]) -> List[str]:
-    """``locators`` as one ``|``-separated value, or as they are when a broken one would spoil the others."""
+    """``locators`` as one ``|``-separated value, or as they are when a broken one would spoil the others.
+
+    That value is there once per locator, so the step still waits its timeout as many times as it has locators.
+    """
     if any(_is_broken_xpath(locator) for locator in locators):
         return locators
     together = "|".join(locators)
     apart = [part for locator in locators for part in utils.split_locators(locator)]
-    return [together] if utils.split_locators(together) == apart else locators
+    return [together] * len(locators) if utils.split_locators(together) == apart else locators
 
 
 def step_candidates(

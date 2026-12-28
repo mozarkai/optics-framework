@@ -470,6 +470,15 @@ class ElementNotFound(OpticsError):
             message = self.describe((locator,))
         super().__init__(code, message=message, cause=cause, hint=hint)
 
+    @classmethod
+    def for_any(cls, locators: tuple[str, ...], cause: Optional[BaseException], hint: Optional[str]) -> "ElementNotFound":
+        """The miss of several locators of a named element that were looked for together."""
+        miss = cls(locators[0], cause=cause, hint=hint)
+        if miss.specific is None:
+            miss.locators = locators
+            miss.message = cls.describe(locators)
+        return miss
+
     @staticmethod
     def describe(locators: tuple[str, ...]) -> str:
         """``name is not on the screen. Looked for 'a' and 'b'.``, or ``'a' is not on the screen.`` without a name."""

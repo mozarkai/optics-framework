@@ -206,6 +206,13 @@ def test_an_element_with_several_locators(run, device, step, locators, calls):
     assert [call[1] for call in device.calls] == calls
 
 
+def test_an_element_with_several_locators_keeps_one_timeout_for_each(run, device):
+    results = run({"M": [("Assert Presence", "${pay}", "5")]}, {"TC": ["M"]}, elements={"pay": "//old\npay,//older"})
+
+    assert [call[1] for call in device.calls] == ["//old|//older", "//old|//older"]
+    assert results["TC"].modules[0].keywords[0].reason == "Not on screen: //old|//older"
+
+
 def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):
     run({"M": [("Get Text", "${pin_tab}"), ("Sleep", "${otp_length}")]}, {"TC": ["M"]},
         elements={"pin_tab": "#title", "otp_length": "6"})
