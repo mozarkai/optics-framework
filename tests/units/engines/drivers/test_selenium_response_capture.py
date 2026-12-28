@@ -366,7 +366,7 @@ def test_an_action_that_can_send_a_request_makes_earlier_requests_stale(monkeypa
     browser = SimpleNamespace(
         session_id="s1", current_window_handle="window", window_handles=["window"], network=_Network(),
         browsing_context=_Contexts(), capabilities={"browserName": "chrome", "webSocketUrl": "ws://127.0.0.1:9515/s1"},
-        execute_script=lambda script: time.time() * 1000, execute=lambda *args, **kwargs: {"value": None},
+        execute_script=lambda script: time.time() * 1000, execute_async_script=lambda script: None, execute=lambda *args, **kwargs: {"value": None},
         quit=lambda: None,
     )
     browser.w3c = True

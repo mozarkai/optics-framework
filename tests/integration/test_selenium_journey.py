@@ -387,6 +387,36 @@ def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
         driver.terminate()
 
 
+@pytest.mark.parametrize(("during_the_hold", "shown"), [
+    pytest.param("setTimeout(() => { const end = performance.now() + 900; while (performance.now() < end); }, 300)",
+                 "Editing then released", id="the page freezes until after the release is due"),
+    pytest.param("window.setTimeout = () => 0", "Editing then released", id="the page runs no more timers"),
+    pytest.param("setTimeout(() => location.reload(), 700)", "Waiting", id="the page reloads"),
+])
+def test_a_long_press_counts_and_ends_whatever_the_page_does_during_it(tmp_path, server_url, during_the_hold, shown):
+    page = tmp_path / "hold.html"
+    page.write_text(f"""<!doctype html><button>Hold to edit</button><p id="shown">Waiting</p><script>
+        const shown = document.getElementById("shown");
+        let timer;
+        document.addEventListener("pointerdown", () => {{
+          timer = setTimeout(() => {{ shown.textContent = "Editing"; }}, 600);
+          {during_the_hold};
+        }});
+        document.addEventListener("pointerup", () => {{ clearTimeout(timer); shown.textContent += " then released"; }});
+    </script>""", encoding="utf-8")
+    project = _project(tmp_path, server_url, ["Long Press Element,Hold to edit", f"Assert Presence,{shown},3"],
+                       config=CONFIG.replace("pageLoad: 30000", "pageLoad: 30000\n          script: 2000"), launch_url=page.as_uri())
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_long_press_that_opens_an_alert_the_session_keeps_open_passes(tmp_path, server_url):
+    page = tmp_path / "alert.html"
+    page.write_text("<button onpointerdown=\"alert('Edit?')\">Hold to edit</button>", encoding="utf-8")
+    project = _project(tmp_path, server_url, ["Long Press Element,Hold to edit"], launch_url=page.as_uri(),
+                       config=CONFIG.replace("browserName: chrome", "browserName: chrome\n        unhandledPromptBehavior: ignore"))
+    assert run_project(project, use_printer=False) is True
+
+
 def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):
     from optics_framework.optics import Optics
 

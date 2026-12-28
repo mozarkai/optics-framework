@@ -2031,6 +2031,12 @@ async function cdpWheel(params) {
   return { scrolled: true, x, y, dx, dy };
 }
 
+// A page that was busy during a hold would handle the release before its own overdue timers.
+async function runDueTimers(target, ms) {
+  const expression = 'new Promise((done) => setTimeout(done))';
+  await waitAtMost(cdpSend(target, 'Runtime.evaluate', { expression, awaitPromise: true }).catch(() => {}), ms);
+}
+
 async function cdpLongPress(params) {
   const tab = await resolveTab(params);
   const [x, y] = ['x', 'y'].map((name) => requireNumber(params, name));
@@ -2043,6 +2049,7 @@ async function cdpLongPress(params) {
     await mouse(target, 'mousePressed', x, y, { button: 'left', buttons: 1, clickCount: 1 });
     try {
       await delay(holdMs);
+      await runDueTimers(target, remainingMs(params) / 2);
     } finally {
       await mouse(target, 'mouseReleased', x, y, { button: 'left', buttons: 0, clickCount: 1 }).catch(() => {});
     }

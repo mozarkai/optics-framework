@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import sys
+from collections.abc import Callable
 
 from selenium import webdriver
 from selenium.common.exceptions import (
@@ -15,6 +16,7 @@ from selenium.common.exceptions import (
     NoSuchElementException,
     NoSuchWindowException,
     TimeoutException,
+    UnexpectedAlertPresentException,
     WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
@@ -693,10 +695,29 @@ class SeleniumDriver(DriverInterface):
 
     @_acting
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
-        actions = ActionBuilder(self.require_webdriver())
-        self._move_to(actions, target)
-        actions.pointer_action.pointer_down().pause(seconds).pointer_up()
-        self._perform(actions, "long press", event_name)
+        driver = self.require_webdriver()
+        hold, release = ActionBuilder(driver), ActionBuilder(driver)
+        self._move_to(hold, target)
+        hold.pointer_action.pointer_down().pause(seconds)
+        release.pointer_action.pointer_up()
+
+        def send() -> None:
+            hold.perform()
+            self._run_due_timers(driver)
+            # The server sends nothing to a page whose alert is left open for the test to answer.
+            with suppress(UnexpectedAlertPresentException):
+                release.perform()
+
+        self._perform(hold, "long press", event_name, send)
+
+    @staticmethod
+    def _run_due_timers(driver: Any) -> None:
+        """Let a page that was busy during a hold run its overdue timers: it would handle the release before them."""
+        try:
+            driver.execute_async_script("setTimeout(arguments[0])")
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"Releasing a long press on a page that runs no timers: {plain(e)}")
 
     @_acting
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
@@ -705,7 +726,7 @@ class SeleniumDriver(DriverInterface):
         actions.pointer_action.pointer_down()
         self._move_to(actions, target)
         actions.pointer_action.pause(_DROP_PAUSE_S).pointer_up()
-        self._perform(actions, "drag", event_name)
+        self._perform(actions, "drag", event_name, actions.perform)
 
     @staticmethod
     def _move_to(actions: ActionBuilder, located: Any) -> None:
@@ -716,10 +737,10 @@ class SeleniumDriver(DriverInterface):
         else:
             actions.pointer_action.move_to(located)
 
-    def _perform(self, actions: ActionBuilder, gesture: str, event_name: str | None) -> None:
+    def _perform(self, actions: ActionBuilder, gesture: str, event_name: str | None, send: Callable[[], None]) -> None:
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
-            actions.perform()
+            send()
         except WebDriverException as e:
             raise_if_session_dead(e)
             # The actions may have stopped after the press: let go of what the server still holds down.
