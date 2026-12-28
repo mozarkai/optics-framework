@@ -18,7 +18,7 @@ from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names, keyword_shapes
 from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, ProjectYamlError, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -221,7 +221,7 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
     except OpticsError as e:
         abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
     except Exception as e:
-        internal_logger.error(f"Failed to load config from {file_path}: {e}")
+        internal_logger.error(f"Failed to load config from {file_path}: {_why_unreadable(e)}")
         return current_config
 
 
@@ -314,7 +314,7 @@ def identify_file_content(file_path: str) -> Set[str]:
     try:
         return yaml_section_kinds(load_project_yaml(file_path))
     except Exception as e:
-        internal_logger.exception(f"Error reading {file_path}: {e}")
+        internal_logger.error(f"Error reading {file_path}: {_why_unreadable(e)}")
         return set()
 
 
@@ -327,6 +327,40 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None
+
+
+def _why_unreadable(error: Exception) -> str:
+    """
+    Why a YAML file cannot be read, without any of its text: a parser message can quote what the file holds.
+
+    :param error: The exception raised while reading the file.
+    :return: The error's message when it is the project's own and not a YAML error, else the error type and where in the file it stopped.
+    """
+    if isinstance(error, OpticsError) and not isinstance(error, ProjectYamlError):
+        return " ".join(str(error).split())
+    mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    return f"{type(error).__name__}{where}"
+
+
+def _unreadable_yaml_files(folder_path: str) -> List[str]:
+    """
+    List the YAML files under a project folder that cannot be read, with the reason for each.
+
+    :param folder_path: Path to the project folder.
+    :return: One ``path: reason`` line per file, sorted.
+    """
+    problems = []
+    for root, _dirs, files in walk_project(folder_path):
+        for name in files:
+            if not name.lower().endswith((".yml", ".yaml")):
+                continue
+            path = os.path.join(root, name)
+            try:
+                load_project_yaml(path)
+            except Exception as e:
+                problems.append(f"{path}: {_why_unreadable(e)}")
+    return sorted(problems)
 
 
 def validate_required_files(
@@ -343,8 +377,10 @@ def validate_required_files(
             f"Missing required files in {folder_path}: {', '.join(missing)}. "
             "Run `optics init <name>` to scaffold a complete project."
         )
-        internal_logger.error(error_msg)
-        abort_with_panel([error_msg], Code.E0501.value)
+        unreadable = _unreadable_yaml_files(folder_path)
+        lines = [error_msg, "", "These YAML files could not be read:", *unreadable] if unreadable else [error_msg]
+        internal_logger.error("\n".join(lines))
+        abort_with_panel(lines, Code.E0501.value)
 
 
 def filter_test_cases(

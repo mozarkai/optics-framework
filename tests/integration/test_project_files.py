@@ -1,5 +1,6 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
 import json
+import logging
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,11 @@ elements_sources:
 @pytest.fixture
 def dry_run(cli):
     return lambda folder: cli("dry_run", str(folder), "--no-use-printer")
+
+
+def unwrapped(text):
+    """The text without the panel border or any whitespace, so a long path that wrapped over lines still matches."""
+    return "".join(text.replace("│", "").split())
 
 
 @pytest.fixture
@@ -178,6 +184,69 @@ def test_project_files_can_have_an_uppercase_extension(project, dry_run, cli, fi
     assert "def test_add(" in source
     assert "optics.press_element(" in source
     assert "//button[@id='Seven']" in source
+
+
+@pytest.mark.parametrize(
+    ("filename", "text", "reason"),
+    [
+        ("cases.yaml", "Test Cases: [1\n", "ParserError"),
+        ("cases.yml", "Test Cases: [1\n", "ParserError"),
+        ("CASES.YAML", "Test Cases: [1\n", "ParserError"),
+        ("dates.yaml", "when: 2020-13-45\n", "ValueError"),
+    ],
+)
+def test_a_yaml_file_that_cannot_be_read_is_named_when_required_files_are_missing(project, dry_run, filename, text, reason):
+    (project / "test_cases.csv").unlink()
+    (project / filename).write_text(text)
+
+    result = dry_run(project)
+
+    assert result.returncode != 0
+    assert "E0501" in result.stderr
+    assert filename in unwrapped(result.stderr)
+    assert reason in unwrapped(result.stderr)
+
+
+@pytest.mark.parametrize("text", ["api_key: [sk-live-4f9a1c\n", "api_key: !sk-live-4f9a1c value\n"], ids=["unclosed list", "unknown tag"])
+def test_what_is_written_in_an_unreadable_yaml_file_is_not_printed(project, dry_run, caplog, text):
+    (project / "test_cases.csv").unlink()
+    (project / "secrets.yaml").write_text(text)
+
+    result = dry_run(project)
+
+    assert "secrets.yaml" in unwrapped(result.stderr)
+    assert "sk-live-4f9a1c" not in unwrapped(result.stdout + result.stderr + caplog.text)
+
+
+def test_a_repeated_key_is_not_quoted_when_a_yaml_file_is_reported_unreadable(tmp_path):
+    from optics_framework.common.config_handler import ProjectYamlError, load_project_yaml
+    from optics_framework.helper.execute import _why_unreadable
+
+    path = tmp_path / "secrets.yaml"
+    path.write_text("sk-live-4f9a1c: 1\nsk-live-4f9a1c: 2\n")
+    name = str(path)
+    with pytest.raises(ProjectYamlError) as caught:
+        load_project_yaml(name)
+
+    assert "sk-live-4f9a1c" in str(caught.value)
+    assert "sk-live-4f9a1c" not in _why_unreadable(caught.value)
+
+
+def test_a_yaml_file_that_cannot_be_read_is_logged_without_a_traceback(project, dry_run, caplog):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / "notes.yaml").write_text("Elements: [1\n")
+
+    internal = logging.getLogger("optics.internal")
+    internal.addHandler(caplog.handler)
+    try:
+        result = dry_run(project)
+    finally:
+        internal.removeHandler(caplog.handler)
+
+    assert result.returncode == 0, result.stderr
+    reading = [record for record in caplog.records if record.getMessage().startswith("Error reading")]
+    assert "notes.yaml" in unwrapped(" ".join(record.getMessage() for record in reading))
+    assert [record.exc_text for record in reading] == [None] * len(reading)
 
 
 def test_a_dry_run_opens_no_device(project, dry_run):
