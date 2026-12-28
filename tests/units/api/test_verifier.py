@@ -57,6 +57,90 @@ class TestAssertPresence:
         assert verifier(Node("Submit", SUBMIT)).assert_presence(f"{first}|Submit", "0") is True
 
 
+class TestLocatorsOfSeveralTypes:
+    """Under ``any`` every locator is looked for in each round. Text used to be looked for until the timeout before
+    an XPath was tried at all, so an element listed as its XPath and a wrong text took the whole timeout to find."""
+
+    FIELD = "//android.widget.EditText"
+
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility", "validate_screen"])
+    @pytest.mark.parametrize("elements", [
+        pytest.param(f"{FIELD}|Account number box", id="the XPath first"),
+        pytest.param(f"Account number box|{FIELD}", id="the wrong text first"),
+    ])
+    def test_a_wrong_text_does_not_hold_up_an_xpath_on_the_screen(self, verifier, fake_time, check, elements):
+        assert getattr(verifier(Node(self.FIELD, SUBMIT)), check)(elements, "30") is True
+        assert fake_time.slept == []
+
+    @pytest.mark.parametrize("shown", [
+        pytest.param(FIELD, id="the XPath"),
+        pytest.param("Pay", id="the text"),
+    ])
+    def test_the_step_ends_as_soon_as_any_locator_appears(self, tmp_path, fake_time, shown):
+        phone = Phone([])
+        sleep = fake_time.sleep
+
+        def appear(seconds):
+            sleep(seconds)
+            if fake_time.now >= 3 and not phone.app:
+                phone.app.append(Node(shown, SUBMIT))
+
+        fake_time.sleep = appear
+        assert phone_keywords(phone, tmp_path).verifier.assert_presence(f"Pay|{self.FIELD}", "30") is True
+        assert 3 <= fake_time.now < 4
+
+    def test_none_shown_waits_one_timeout_and_names_the_first_type(self, verifier, fake_time):
+        expect_failure(lambda: verifier().assert_presence(f"{self.FIELD}|Pay", "5"), Code.E0201, "'Pay' is not on the screen.")
+        assert 5 <= fake_time.now < 6
+
+    def test_a_zero_timeout_still_looks_for_every_type(self, verifier):
+        assert verifier(Node(self.FIELD, SUBMIT)).assert_presence(f"Pay|{self.FIELD}", "0") is True
+
+    def test_an_ended_session_fails_the_step_at_once(self, tmp_path, fake_time):
+        phone = Phone([])
+        phone.gone = True
+        verifier = phone_keywords(phone, tmp_path).verifier
+        with pytest.raises(OpticsError) as failure:
+            verifier.assert_presence(f"Pay|{self.FIELD}", "30")
+        assert failure.value.code == Code.E0106
+        assert fake_time.slept == []
+
+    def test_a_blind_camera_does_not_end_the_wait_for_a_text(self, tmp_path, fake_time):
+        phone = Phone([])
+        verifier = phone_keywords(phone, tmp_path, images=True).verifier
+        sleep = fake_time.sleep
+
+        def blind():
+            raise OpticsError(Code.E0305, "the camera does not see the screen")
+
+        def appear(seconds):
+            sleep(seconds)
+            phone.app = [Node("Pay", SUBMIT)]
+
+        verifier.strategy_manager.capture_screenshot = blind
+        with pytest.raises(OpticsError) as failure:
+            verifier.assert_presence("Pay|logo.png", "2")
+        assert failure.value.code == Code.E0305
+        fake_time.sleep = appear
+        assert verifier.assert_presence("Pay|logo.png", "30") is True
+
+    def test_a_text_only_locator_needs_ocr_for_itself_alone(self, verifier, fake_time):
+        assert verifier(Node("Pay", SUBMIT)).assert_presence("text_only:Total|Pay", "5") is True
+        assert fake_time.slept == []
+
+    def test_an_element_in_the_page_but_not_visible(self, verifier):
+        phone = verifier(Node("Submit", SUBMIT, hidden=True))
+        assert phone.assert_presence("Submit|//gone", "0") is True
+        expect_failure(lambda: phone.assert_visibility("Submit|//gone", "0"), Code.E0201, "'Submit' is not on the screen.")
+
+    def test_a_type_nothing_can_look_for_does_not_stop_the_others(self, verifier):
+        assert verifier(Node("Submit", SUBMIT)).assert_presence("button.png|Submit", "0") is True
+
+    def test_all_still_needs_every_type(self, verifier):
+        expect_failure(lambda: verifier(Node("Pay", SUBMIT)).assert_presence(f"Pay|{self.FIELD}", "0", rule="all"),
+                       Code.E0201, f"'{self.FIELD}' is not on the screen.")
+
+
 class TestIsElement:
     @pytest.mark.parametrize("node", [
         pytest.param(Node("Submit", SUBMIT), id="an element"),

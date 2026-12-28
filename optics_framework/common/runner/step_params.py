@@ -93,8 +93,43 @@ def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | N
     test_context.element_names.set(names)
 
 
-def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
-    """Each param's values for the fallback ladder: every value of a whole ``${name}`` param, else the param itself."""
+def _takes_any_locator(method: Callable, params: List[Any]) -> bool:
+    """Whether ``method`` looks for its first param's locators together; under rule ``all`` it would want every one."""
+    if not getattr(method, "_looks_for_any_locator", False):
+        return False
+    signature = readable_signature(method)
+    names = list(signature.parameters) if signature else []
+    positional, named = split_params_by_signature(method, [str(param) for param in params])
+    rule = named.get("rule") or dict(zip(names, positional)).get("rule", "any")
+    return rule.strip().lower() == "any"
+
+
+def _is_broken_xpath(locator: str) -> bool:
+    if utils.determine_element_type(locator) != "XPath":
+        return False
+    try:
+        return utils.xpath_problem(utils.resolve_locator(locator)) is not None
+    except OpticsError:
+        return True
+
+
+def _joined(locators: List[str]) -> List[str]:
+    """``locators`` as one ``|``-separated value, or as they are when a broken one would spoil the others."""
+    if any(_is_broken_xpath(locator) for locator in locators):
+        return locators
+    together = "|".join(locators)
+    apart = [part for locator in locators for part in utils.split_locators(locator)]
+    return [together] if utils.split_locators(together) == apart else locators
+
+
+def step_candidates(
+    method: Callable, params: List[Any], elements: ElementData,
+    undefined: Callable[[str], OpticsError] = undefined_element, join_locators: bool = True,
+) -> List[List[Any]]:
+    """Each param's values for the fallback ladder: every value of a whole ``${name}`` param, else the param itself.
+
+    ``params`` without their names cannot say which rule they ask for, so such a caller turns ``join_locators`` off.
+    """
     raw = utils.raw_param_indices(method)
     candidates = []
     for i, param in enumerate(params):
@@ -102,7 +137,8 @@ def step_candidates(method: Callable, params: List[Any], elements: ElementData, 
         values = [param] if name is None else elements.get_element(name)
         if not values:
             raise undefined(str(name))
-        candidates.append(list(values))
+        together = join_locators and i == 0 and len(values) > 1 and _takes_any_locator(method, params)
+        candidates.append(_joined(list(values)) if together else list(values))
     name_locators(params, elements.get_element)
     return candidates
 

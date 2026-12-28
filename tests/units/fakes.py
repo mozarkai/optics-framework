@@ -73,7 +73,7 @@ def elements(**values):
 @dataclass(eq=False)
 class Node:
     """One element on the phone. A tap on it ``closes`` its layer or ``opens`` another. Only OCR reads an ``ocr`` node,
-    template matching finds an ``image`` node by that template's name, and a ``web`` node is found as a web page's
+    template matching finds an ``image`` node by that template's name, a ``hidden`` node is present but not visible, and a ``web`` node is found as a web page's
     point, which carries its text and state, not as an element handle."""
 
     text: str
@@ -88,6 +88,7 @@ class Node:
     value: str = ""
     enabled: bool = True
     readable: bool = True
+    hidden: bool = False
 
 
 @dataclass
@@ -271,7 +272,8 @@ class PhoneSource(ElementSourceInterface):
         return _box(element)
 
     def check_elements(self, elements, visible=False):
-        return [self.phone.find(element) is not None for element in elements]
+        nodes = [self.phone.find(element) for element in elements]
+        return [node is not None and not (visible and node.hidden) for node in nodes]
 
     def assert_elements(self, elements, timeout=30, rule="any"):
         if not any(self.check_elements(elements)):

@@ -12,6 +12,7 @@ from optics_framework.api.verifier import Verifier
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common import utils
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
@@ -66,6 +67,12 @@ class Device:
     @staticmethod
     def _assert_step(keyword, element, look):
         return look()
+
+    @utils.looks_for_any_locator
+    def assert_presence(self, elements, timeout_str="30", rule="any", event_name=None, fail=True):
+        self.calls.append(("assert_presence", elements))
+        if not any(locator in SCREEN for locator in utils.split_locators(elements)):
+            raise OpticsError(Code.E0201, message=f"Not on screen: {elements}")
 
     def validate_element(self, element, timeout="10", rule="all", event_name=None):
         self.calls.append(("validate_element", element))
@@ -181,6 +188,22 @@ def test_a_variable_listed_as_secret_is_masked_whatever_its_name_and_length(run,
     after_read = _logs(tmp_path).partition("Entering text")[2]
     assert not [value for value in ("7Q", "Pune42", "bob@example.com") if value in after_read]
     assert "Set **** = ****" in after_read
+
+
+@pytest.mark.parametrize("step,locators,calls", [
+    pytest.param(("Assert Presence", "${pay}"), ["//old", "#title"], ["//old|#title"], id="any: all in one look"),
+    pytest.param(("Assert Presence", "${pay}", "5", "all"), ["//old", "#title"], ["//old", "#title"], id="all: in turn, so one is enough"),
+    pytest.param(("Assert Presence", "${pay}", "rule=ALL"), ["//old", "#title"], ["//old", "#title"], id="all by name"),
+    pytest.param(("Assert Presence", "${pay}"), ["//old[@a='", "#title"], ["//old[@a='", "#title"], id="an unclosed XPath does not take in the next"),
+    pytest.param(("Assert Presence", "${pay}"), ["//old[@=1]", "#title"], ["//old[@=1]", "#title"], id="an invalid XPath does not spoil the next"),
+    pytest.param(("Assert Presence", "${pay}"), ["id:", "#title"], ["id:", "#title"], id="an empty id does not spoil the next"),
+    pytest.param(("Get Text", "${pay}"), ["//old", "#title"], ["//old", "#title"], id="a keyword that uses one element"),
+])
+def test_an_element_with_several_locators(run, device, step, locators, calls):
+    results = run({"M": [step]}, {"TC": ["M"]}, elements={"pay": "\npay,".join(locators)})
+
+    assert results["TC"].status == "PASS"
+    assert [call[1] for call in device.calls] == calls
 
 
 def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):

@@ -105,6 +105,15 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+def looks_for_any_locator(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The keyword's first param takes ``|``-separated locators, so the runner hands it all of an element's at once.
+
+    One at a time, a locator that is gone costs the whole timeout, and a soft check that returns False hides the next one.
+    """
+    func._looks_for_any_locator = True  # type: ignore[attr-defined]
+    return func
+
+
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]

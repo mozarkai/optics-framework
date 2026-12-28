@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import raw_params
-from optics_framework.common import test_context
+from optics_framework.common import test_context, utils
 from optics_framework.common.agent_core import Focus
-from optics_framework.common.error import Code
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import ActionStatus, LiveController
@@ -55,6 +55,21 @@ def test_an_agent_call_keeps_the_suite_name_when_other_params_follow():
     ctrl._agent_call("press_element", {"element": "${login_button}", "timeout": "5"})
 
     assert seen == ["login_button"]
+
+
+def test_an_agent_call_tries_an_elements_locators_in_turn_as_rule_all_needs_one_of_them():
+    seen = []
+
+    @utils.looks_for_any_locator
+    def assert_presence(elements, timeout_str="30", rule="any"):
+        seen.append((elements, rule))
+        if elements == "//old":
+            raise OpticsError(Code.E0201, message="not on the screen")
+
+    ctrl = _controller({"assert_presence": assert_presence})
+    ctrl.session.elements.elements["pay"] = ["//old", "Pay"]
+    ctrl._agent_call("assert_presence", {"elements": "${pay}", "rule": "all"})
+    assert seen == [("//old", "all"), ("Pay", "all")]
 
 
 def test_a_live_keyword_gets_its_raw_params_unresolved():

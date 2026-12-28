@@ -684,7 +684,7 @@ class LiveController:
         """Run one agent call as ``name=value`` params, each list a fallback; returns its value and strategy."""
         method = self.keyword_map[keyword]
         values = [v for v in params.values() if not isinstance(v, list)]
-        expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element))
+        expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element, join_locators=False))
         candidates = [
             [f"{name}={v}" for v in (value if isinstance(value, list) else next(expanded))]
             for name, value in params.items()
