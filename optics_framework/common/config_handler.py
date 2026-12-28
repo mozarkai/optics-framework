@@ -515,6 +515,14 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, L
         holders.append((where, identifier))
 
 
+# The settings only a run of test cases reads, with what to do where a script or a Robot suite runs the tests instead.
+RUN_ONLY_SETTINGS = {
+    "include": "Choose the tests with your test runner: pytest -k, or robot --test.",
+    "exclude": "Choose the tests with your test runner: pytest --deselect, or robot --exclude.",
+    "case_isolation": "Optics does not know where your tests start, so call setup again before one that needs a fresh session.",
+}
+
+
 class Config(BaseModel):
     """Default configuration structure."""
     console: bool = True
