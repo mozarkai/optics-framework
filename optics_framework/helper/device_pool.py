@@ -1,8 +1,10 @@
 """``optics execute --on``: run a suite across pooled devices in separate processes with shared reporting."""
 import asyncio
 import multiprocessing
+import os
 import signal
 import sys
+import threading
 import time
 from collections import Counter, defaultdict, deque
 from contextlib import suppress
@@ -17,17 +19,19 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.error_detection import is_incomplete_error_check_case
-from optics_framework.common.events import EntityType, Event, EventStatus
+from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber, get_event_manager
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, silence_console_logs
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
+from optics_framework.helper import execute as execute_module
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import (
-    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
+    BaseRunner, DryRunRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords,
+    run_until_stopped, stops,
 )
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -672,6 +676,232 @@ def pool_main(
         sys.exit(1)
 
 
+class _DryLink:
+    """Thread-safe pipe to the pool: the event loop forwards events while the main thread reports the result."""
+
+    def __init__(self, link: Connection):
+        self.link = link
+        self._lock = threading.Lock()
+
+    def send(self, message: tuple) -> None:
+        with self._lock:
+            self.link.send(message)
+
+
+class _DryForward(EventSubscriber):
+    """One worker's events to the pool, which is the only process that prints."""
+
+    def __init__(self, link: _DryLink):
+        self.link = link
+        self.gone = False
+
+    async def on_event(self, event: Event) -> None:
+        if self.gone:
+            return
+        try:
+            self.link.send((Ask.EVENT, event.model_dump(mode="json")))
+        except OSError:
+            self.gone = True
+
+
+def _dry_run_stop_wait(link: Connection) -> None:
+    """Raise a stop the pool forwards in this worker's main thread, as a terminal stop does.
+
+    The pipe closing without a stop means the pool is gone (killed outright): exit at
+    once without publishing, so no orphan worker outlives its parent to overwrite a
+    retry's report at the same entry path. A forwarded user stop, by contrast, raises
+    in the main thread and keeps its graceful report write — and the watcher keeps
+    monitoring afterwards, so a parent dying during that cleanup still exits unpublished.
+    """
+    while True:
+        try:
+            (signum,) = link.recv()
+        except (EOFError, OSError):
+            os._exit(128 + signal.SIGTERM)
+        if sys.platform == "win32":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            signal.pthread_kill(threading.main_thread().ident, signum)
+
+
+def _dry_run_entry(link_connection: Connection, stop_connection: Connection, args: RunnerArgs) -> None:
+    """A worker: one entry's dry run, printing nothing; the pool prints its events and it writes its own report."""
+    silence_console_logs()
+    link = _DryLink(link_connection)
+    threading.Thread(target=_dry_run_stop_wait, args=(stop_connection,), daemon=True).start()
+    worker_args = args.model_copy(update={"output": OutputMode.NONE, "use_printer": False})
+    # Startup aborts render a panel and exit in the serial path; in a worker they must
+    # reach the parent as a problem message instead, with their message and code intact.
+    original_abort = execute_module.abort_with_panel
+
+    def _forward_abort(lines, code=None, status=1):
+        try:
+            error_code = Code(code) if code else Code.E0701
+        except ValueError:
+            error_code = Code.E0701
+        raise OpticsError(error_code, "\n".join(lines))
+
+    execute_module.abort_with_panel = _forward_abort
+    try:
+        runner = DryRunRunner(worker_args)
+    except OpticsError as error:
+        with suppress(OSError):
+            link.send(("problem", [error.summary], error.code.value))
+        return
+    except SystemExit as exit_:
+        with suppress(OSError):
+            link.send(("problem", [f"worker exited ({exit_.code})"], ""))
+        return
+    finally:
+        execute_module.abort_with_panel = original_abort
+    get_event_manager(runner.session_id).subscribe("dry_run_pool", _DryForward(link))
+    passed = False
+    try:
+        results = run_until_stopped(runner.execute())
+        passed = isinstance(results, dict) and all(
+            getattr(case, "status", None) == "PASS" for case in results.values()
+        )
+    except (KeyboardInterrupt, SystemExit):
+        passed = False
+    with suppress(OSError):
+        link.send(("result", passed))
+
+
+@dataclass
+class _DryWorker:
+    entry: str
+    process: BaseProcess
+    link: Connection
+    stops: Connection
+    passed: Optional[bool] = None
+    problems: list[str] = field(default_factory=list)
+
+
+class _DryRunPool:
+    """Check device entries in worker processes, showing every entry through the one parent view."""
+
+    def __init__(self, args: RunnerArgs, entries: list[str], jobs: int, view: PoolView):
+        self.args, self.entries, self.jobs, self.view = args, entries, jobs, view
+        self.pending: deque[str] = deque(entries)
+        self.active: dict[Connection, _DryWorker] = {}
+        self.failed: set[str] = set()
+        self.stopping = 0
+        self._stops_seen = 0
+        self.loop = asyncio.new_event_loop()
+
+    def run(self) -> list[str]:
+        context = multiprocessing.get_context("spawn")
+        try:
+            with stops(self._stop):
+                with self.view:
+                    self._serve(context)
+        finally:
+            self.loop.close()
+        if self.stopping:
+            raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
+        return [entry for entry in self.entries if entry in self.failed]
+
+    def _serve(self, context) -> None:
+        try:
+            self._start_due(context)
+            while self.active:
+                for connection in wait(list(self.active), timeout=_STOP_CHECK_S):
+                    self._read(self.active[connection])
+                self._reap()
+                self._start_due(context)
+        finally:
+            self._terminate()
+
+    def _start_due(self, context) -> None:
+        while self.pending and len(self.active) < self.jobs and not self.stopping:
+            entry = self.pending.popleft()
+            ours, theirs = context.Pipe()
+            stop_read, stop_write = context.Pipe(duplex=False)
+            entry_args = self.args.model_copy(update={"device": entry})
+            process = context.Process(
+                target=_dry_run_entry, args=(theirs, stop_read, entry_args), name=f"optics dry-run {entry}"
+            )
+            process.start()
+            theirs.close()
+            stop_read.close()
+            worker = _DryWorker(entry, process, ours, stop_write)
+            self.active[ours] = worker
+            if self.stopping:
+                # A stop that arrived while this worker started missed the forwarding in
+                # _stop: replay it now (or kill, when a second stop already arrived).
+                if self._stops_seen >= 2:
+                    if process.is_alive():
+                        process.kill()
+                else:
+                    _tell(worker.stops, (self.stopping,))
+
+    def _read(self, worker: _DryWorker) -> None:
+        try:
+            while worker.link.poll():
+                kind, *body = worker.link.recv()
+                if kind == Ask.EVENT:
+                    event = Event.model_validate(body[0])
+                    event = event.model_copy(update={"extra": {**event.extra, "device": worker.entry}})
+                    self.loop.run_until_complete(self.view.on_event(event))
+                elif kind == "problem":
+                    worker.problems.extend(body[0])
+                    self.view.note(worker.entry, " ".join(body[0]), body[1] or None)
+                elif kind == "result":
+                    worker.passed = bool(body[0])
+                    return
+        except (EOFError, OSError):
+            return
+
+    def _reap(self) -> None:
+        for worker in list(self.active.values()):
+            if worker.passed is None and worker.process.is_alive():
+                continue
+            self._settle(worker)
+
+    def _settle(self, worker: _DryWorker) -> None:
+        if worker.passed is None:
+            # The worker may have sent its result and exited since the last read: drain
+            # its buffered events and result before calling the entry failed.
+            self._read(worker)
+        worker.process.join(timeout=10.0)
+        if worker.process.is_alive():
+            worker.process.kill()
+            worker.process.join(timeout=1.0)
+        if worker.passed is not True:
+            self.failed.add(worker.entry)
+            if worker.passed is None and not worker.problems and not self.stopping:
+                self.view.note(worker.entry, "the dry-run worker ended without a result")
+        for connection in (worker.link, worker.stops):
+            with suppress(OSError):
+                connection.close()
+        del self.active[worker.link]
+
+    def _stop(self, signum: int, _frame: object) -> None:
+        self._stops_seen += 1
+        if self._stops_seen >= 2:
+            for worker in self.active.values():
+                if worker.process.is_alive():
+                    worker.process.kill()
+            return
+        self.stopping = signum
+        for worker in self.active.values():
+            _tell(worker.stops, (signum,))
+
+    def _terminate(self) -> None:
+        for worker in self.active.values():
+            if worker.process.is_alive():
+                worker.process.terminate()
+        for worker in self.active.values():
+            worker.process.join(timeout=5.0)
+            if worker.process.is_alive():
+                worker.process.kill()
+                worker.process.join(timeout=1.0)
+            for connection in (worker.link, worker.stops):
+                with suppress(OSError):
+                    connection.close()
+        self.active.clear()
+
+
 def dry_run_pool_main(
     folder_path: str,
     on: list[str],
@@ -679,15 +909,28 @@ def dry_run_pool_main(
     exclude: Optional[list[str]] = None,
     output: Optional[OutputMode] = None,
     runner: str = "test_runner",
+    *,
+    jobs: int = 1,
 ) -> None:
-    """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened."""
+    """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened.
+
+    Each entry's check is independent, so ``jobs`` of them can run at once in worker processes; the workers
+    print nothing, and their events reach the one parent view over pipes, as in ``optics execute --on``.
+    """
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
     args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
     # The devices that one entry leases share its settings, so the entry is checked once.
-    entries = dict.fromkeys(_Project(args, on).entries.values())
-    failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    project = _Project(args, on)
+    entries = list(dict.fromkeys(project.entries.values()))
+    if jobs > 1 and len(entries) > 1:
+        cases = [case.name for case in run_plan(project.execution_queue) if case.kind not in _WRAPPED]
+        failed = _DryRunPool(args, entries, jobs, _view(mode, cases, entries)).run()
+    else:
+        if jobs > 1:
+            internal_logger.warning("--jobs %d ignored: only one device entry is selected", jobs)
+        failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
     dry_run_note(mode)
     if failed:
         sys.exit(1)
