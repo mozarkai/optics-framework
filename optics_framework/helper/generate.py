@@ -1288,7 +1288,7 @@ def _redact_config_value(value: Any, name: str, path: str, redacted: List[str]) 
 def _test_file_name(name: str, folder_path: str) -> str:
     """``name`` when it is a file under ``<folder_path>/generated/Tests``, as ``--output`` promises; ValueError otherwise."""
     tests = Path(os.path.abspath(os.path.join(folder_path, "generated", "Tests")))
-    if tests not in Path(os.path.abspath(tests / name)).parents:
+    if Path(os.path.realpath(tests)) not in Path(os.path.realpath(tests / name)).parents:
         raise ValueError(f"Cannot generate: --output {name} must name a file inside {tests}.")
     return name
 
@@ -1307,6 +1307,17 @@ def generate_test_file(
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    if framework == "pytest":
+        generator = PytestGenerator(keep_secrets=keep_secrets)
+        default_filename = f"test_{os.path.basename(folder_path)}.py"
+    elif framework == "robot":
+        generator = RobotGenerator(keep_secrets=keep_secrets)
+        default_filename = f"test_{os.path.basename(folder_path)}.robot"
+    else:
+        raise ValueError(
+            f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
+    output_filename = _test_file_name(output_filename or default_filename, folder_path)
+
     all_files = find_all_files(folder_path)
 
     required = {
@@ -1321,17 +1332,6 @@ def generate_test_file(
             f"Cannot generate: missing {', '.join(missing)} in {folder_path}. "
             "Run `optics init <name>` to scaffold a complete project, or check the path."
         )
-
-    if framework == "pytest":
-        generator = PytestGenerator(keep_secrets=keep_secrets)
-        default_filename = f"test_{os.path.basename(folder_path)}.py"
-    elif framework == "robot":
-        generator = RobotGenerator(keep_secrets=keep_secrets)
-        default_filename = f"test_{os.path.basename(folder_path)}.robot"
-    else:
-        raise ValueError(
-            f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
-    output_filename = _test_file_name(output_filename or default_filename, folder_path)
 
     test_cases = read_mixed_data(all_files["test_cases"], "test_cases")
     modules = read_mixed_data(all_files["modules"], "modules")

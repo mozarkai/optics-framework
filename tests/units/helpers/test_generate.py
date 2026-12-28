@@ -227,9 +227,18 @@ class TestGenerateTestFile:
         assert ("optics_framework.optics.Optics.Run And Store    Get Text    css\\=input[name\\=email]    store_as=label"
                 in suite)
 
-    @pytest.mark.parametrize("escape", ["..", "../..", "absolute"])
+    @pytest.mark.parametrize("escape", ["..", "../..", "absolute", "symlinked folder"])
     def test_an_output_name_outside_generated_tests_is_refused(self, csv_project, escape):
-        target = str(csv_project.parent / "escaped.py" if escape == "absolute" else Path(escape) / "escaped.py")
+        if escape == "symlinked folder":
+            (csv_project.parent / "outside").mkdir()
+            (csv_project / "generated" / "Tests").mkdir(parents=True)
+            try:
+                (csv_project / "generated" / "Tests" / "link").symlink_to(csv_project.parent / "outside", True)
+            except OSError:
+                pytest.skip("this platform cannot create a directory symlink")
+            target = str(Path("link") / "escaped.py")
+        else:
+            target = str(csv_project.parent / "escaped.py" if escape == "absolute" else Path(escape) / "escaped.py")
         folder = str(csv_project)
         with pytest.raises(ValueError, match=r"--output .* inside .*Tests"):
             generate_test_file(folder, framework="pytest", output_filename=target)
