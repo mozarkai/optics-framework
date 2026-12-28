@@ -390,7 +390,6 @@ def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
 @pytest.mark.parametrize(("during_the_hold", "shown"), [
     pytest.param("setTimeout(() => { const end = performance.now() + 900; while (performance.now() < end); }, 300)",
                  "Editing then released", id="the page freezes until after the release is due"),
-    pytest.param("window.setTimeout = () => 0", "Editing then released", id="the page runs no more timers"),
     pytest.param("setTimeout(() => location.reload(), 700)", "Waiting", id="the page reloads"),
 ])
 def test_a_long_press_counts_and_ends_whatever_the_page_does_during_it(tmp_path, server_url, during_the_hold, shown):
@@ -405,16 +404,49 @@ def test_a_long_press_counts_and_ends_whatever_the_page_does_during_it(tmp_path,
         document.addEventListener("pointerup", () => {{ clearTimeout(timer); shown.textContent += " then released"; }});
     </script>""", encoding="utf-8")
     project = _project(tmp_path, server_url, ["Long Press Element,Hold to edit", f"Assert Presence,{shown},3"],
-                       config=CONFIG.replace("pageLoad: 30000", "pageLoad: 30000\n          script: 2000"), launch_url=page.as_uri())
+                       launch_url=page.as_uri())
     assert run_project(project, use_printer=False) is True
+
+
+def _driver_on(page, server_url, capabilities):
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"url": server_url, "capabilities": {**CAPABILITIES, **capabilities}},
+                            event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app(page.as_uri())
+    return driver
 
 
 def test_a_long_press_that_opens_an_alert_the_session_keeps_open_passes(tmp_path, server_url):
     page = tmp_path / "alert.html"
-    page.write_text("<button onpointerdown=\"alert('Edit?')\">Hold to edit</button>", encoding="utf-8")
-    project = _project(tmp_path, server_url, ["Long Press Element,Hold to edit"], launch_url=page.as_uri(),
-                       config=CONFIG.replace("browserName: chrome", "browserName: chrome\n        unhandledPromptBehavior: ignore"))
-    assert run_project(project, use_printer=False) is True
+    page.write_text("""<button id="first" onpointerdown="alert('Edit?')">First</button><button id="second">Second</button><script>
+        document.getElementById("second").addEventListener("pointerdown", () => { window.pressed = true; });
+    </script>""", encoding="utf-8")
+    driver = _driver_on(page, server_url, {"unhandledPromptBehavior": "ignore"})
+    browser = driver.require_webdriver()
+    try:
+        driver.long_press(browser.find_element("id", "first"), 0.2)
+        browser.switch_to.alert.accept()
+        driver.long_press(browser.find_element("id", "second"), 0.2)
+        assert browser.execute_script("return window.pressed") is True
+    finally:
+        driver.terminate()
+
+
+def test_a_long_press_ends_on_a_stopped_page_when_the_session_never_times_a_script_out(tmp_path, server_url):
+    page = tmp_path / "stopped.html"
+    page.write_text("<button onpointerdown='window.setTimeout = () => 0' onpointerup='window.released = true'>Hold</button>",
+                    encoding="utf-8")
+    driver = _driver_on(page, server_url, {"timeouts": {"script": None}, "element_timeout_ms": 1000})
+    browser = driver.require_webdriver()
+    try:
+        driver.long_press(browser.find_element("css selector", "button"), 0.2)
+        assert browser.execute_script("return window.released") is True
+        assert browser.execute("getTimeouts")["value"]["script"] is None
+    finally:
+        driver.terminate()
 
 
 def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):

@@ -710,11 +710,17 @@ class SeleniumDriver(DriverInterface):
 
         self._perform(hold, "long press", event_name, send)
 
-    @staticmethod
-    def _run_due_timers(driver: Any) -> None:
-        """Let a page that was busy during a hold run its overdue timers: it would handle the release before them."""
+    def _run_due_timers(self, driver: Any) -> None:
+        """Let a page that was busy during a hold run its overdue timers: it would handle the release before them.
+
+        It takes at most the element timeout, because a session's own script timeout may be none at all."""
         try:
-            driver.execute_async_script("setTimeout(arguments[0])")
+            script_ms = driver.execute(Command.GET_TIMEOUTS)["value"]["script"]
+            driver.execute(Command.SET_TIMEOUTS, {"script": int(self.element_timeout_s * 1000)})
+            try:
+                driver.execute_async_script("setTimeout(arguments[0])")
+            finally:
+                driver.execute(Command.SET_TIMEOUTS, {"script": script_ms})
         except WebDriverException as e:
             raise_if_session_dead(e)
             internal_logger.debug(f"Releasing a long press on a page that runs no timers: {plain(e)}")
