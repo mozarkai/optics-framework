@@ -1,9 +1,9 @@
 from uuid import uuid4
 from enum import Enum
-from typing import Optional, Dict, List, Callable, Any, Literal
+from typing import Optional, Dict, Iterable, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
 # State Enum
@@ -175,7 +175,22 @@ class ElementData(BaseModel):
     """
     elements: Dict[str, List[str]] = Field(default_factory=dict)
     secrets: set[str] = Field(default_factory=set, exclude=True)
+    secret_names: set[str] = Field(default_factory=set, exclude=True)
+
+    def mark_secret(self, names: Iterable[str]) -> None:
+        """Mask what ``names`` hold, now and whenever they are set, however short it is."""
+        self.secret_names.update(names)
+        for name in self.secret_names:
+            for value in self.elements.get(name, []):
+                self._mask_if_secret(name, value)
+
+    def _mask_if_secret(self, name: str, value: Any) -> None:
+        text = str(value).removeprefix(SENSITIVE_PREFIX)
+        if name in self.secret_names and text:
+            self.secrets.add(text)
+
     def store(self, name: str, value: str) -> None:
+        self._mask_if_secret(name, value)
         self.elements[name] = [value]
 
     def add_element(self, name: str, value: str):
@@ -186,6 +201,7 @@ class ElementData(BaseModel):
             value: locator or representation string (xpath, image path, text, etc.)
         """
         register_marked_secret(value)
+        self._mask_if_secret(name, value)
         if name not in self.elements:
             self.elements[name] = []
         self.elements[name].append(value)

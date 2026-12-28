@@ -252,6 +252,13 @@ json_path: "./logs/test_logs.json"
 halt_duration: 0.1  # 100ms pause between actions
 ```
 
+### secret_variables
+- What it does: Lists variables whose values are masked in logs and reports, whatever they are named.
+```bash
+secret_variables:
+  - customer_id
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash

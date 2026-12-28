@@ -143,6 +143,8 @@ class Session:
         self.test_cases = test_cases
         self.modules = modules
         self.elements = elements
+        if isinstance(elements, ElementData):
+            elements.mark_secret(self.config.secret_variables)
         self.apis = apis
         self.templates = templates
         self.error_definitions = error_definitions
