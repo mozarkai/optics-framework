@@ -20,6 +20,17 @@ class TestPressElement:
         action.press_element("Pay")
         assert phone.taps == [(60, 80)]
 
+    @pytest.mark.parametrize("label", [
+        pytest.param("Cart [3]", id="brackets"),
+        pytest.param(".NET", id="a leading dot"),
+        pytest.param("#Trending", id="a hash"),
+    ])
+    def test_a_text_only_label_is_pressed_and_asserted_whatever_it_looks_like(self, tmp_path, label):
+        phone = Phone([Node(label, (60, 80), ocr=True)])
+        keywords = phone_keywords(phone, tmp_path, ocr=True)
+        keywords.action_keyword.press_element(f"TEXT_ONLY:{label}")
+        assert (phone.taps, keywords.verifier.assert_presence(f"TEXT_ONLY:{label}", "0")) == ([(60, 80)], True)
+
 
 class TestLongPressElement:
     @pytest.mark.parametrize("duration", ["soon", "-1", "61", "nan"])
