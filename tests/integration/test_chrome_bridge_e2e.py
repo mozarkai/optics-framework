@@ -864,12 +864,21 @@ def test_swipe_element_scrolls_the_page(bridge, chrome):
     assert wait_until(lambda: bridge.value(token, "scrollY") > 0, timeout=3.0, what="the page to scroll")
 
 
-def test_long_press_holds_for_requested_duration(bridge):
+# A minute's hold in 0.6 s.
+QUICK_HOLDS = "self.opticsDelay = delay; delay = (ms) => self.opticsDelay(ms > 20000 ? ms / 100 : ms)"
+
+
+@pytest.mark.parametrize(("duration", "clock"), [("0.6", "null"), ("60", QUICK_HOLDS)], ids=["a short hold", "the longest hold"])
+def test_long_press_holds_for_requested_duration(bridge, duration, clock):
     url, token = bridge.url("gestures.html")
-    with _optics() as optics:
-        optics.launch_app(url)
-        optics.long_press_element("css=#hold", duration="0.6")
-        state = bridge.value(token, "window.hold")
+    bridge.devtools.evaluate("runtime-worker.js", clock, kind="service_worker")
+    try:
+        with _optics() as optics:
+            optics.launch_app(url)
+            optics.long_press_element("css=#hold", duration=duration)
+            state = bridge.value(token, "window.hold")
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "delay = self.opticsDelay ?? delay", kind="service_worker")
     assert state["heldMs"] >= 500, f"long press released too early: {state}"
     assert state["down"] is False
 
