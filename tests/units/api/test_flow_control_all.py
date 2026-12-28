@@ -164,6 +164,12 @@ class TestReadData:
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
 
+    def test_utf8_bom_csv_with_non_ascii_text(self, tmp_path, flow_control):
+        csv_file = tmp_path / "cities.csv"
+        csv_file.write_text("name,city\ncafé,東京\n", encoding="utf-8-sig")
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        assert flow_control.read_data("e", "cities.csv", "name == 'café';select=city") == ["東京"]
+
 
 _ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
 

@@ -38,9 +38,9 @@ class EventSDK:
             execution_logger.info("Event attributes JSON file path is not set")
             return {}
         try:
-            with open(self.event_attributes_json_path, 'r') as f:
+            with open(self.event_attributes_json_path, 'r', encoding='utf-8-sig') as f:
                 data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError) as e:
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as e:
             execution_logger.error(f"Failed to load event attributes JSON from {self.event_attributes_json_path}: {e}")
             return {}
         if not isinstance(data, dict):

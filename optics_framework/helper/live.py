@@ -1703,7 +1703,7 @@ def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
     except (AttributeError, OSError):
         # sys.stderr is a non-fd stream (e.g. test harness); Python-level swap is sufficient.
         saved_sys_stderr = sys.stderr
-        log_file = open(target_path, "w", buffering=1)
+        log_file = open(target_path, "w", encoding="utf-8", buffering=1)
         sys.stderr = log_file
         try:
             yield
@@ -1712,7 +1712,7 @@ def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
             log_file.close()
         return
     saved_fd = os.dup(real_stderr_fd)
-    log_file = open(target_path, "w", buffering=1)  # line-buffered for tail-ability
+    log_file = open(target_path, "w", encoding="utf-8", buffering=1)  # line-buffered for tail-ability
     saved_sys_stderr = sys.stderr
     try:
         os.dup2(log_file.fileno(), real_stderr_fd)
