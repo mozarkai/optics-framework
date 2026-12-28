@@ -19,10 +19,13 @@ FIELD = {
 def test_a_secret_field_gets_no_text_ocr_or_image_locator_and_no_value(extra, offered):
     row = {**FIELD, "text": extra.get("placeholder", FIELD["text"]), "extra": {**FIELD["extra"], **extra}}
     target = target_at([row], (50, 10))
-    found = candidates_for(target, ocr=True, image="locator_0.png")
+    saved = ["id:code", "Pay now", "TEXT_ONLY:secret_ocr", "secret_btn.png"] if extra.get("type") == "password" else ()
+    found = candidates_for(target, saved=saved, ocr=True, image="locator_0.png")
 
     assert {c.kind for c in found} == offered
     assert not any("4711" in c.locator for c in found)
+    if saved:
+        assert [c.locator for c in found if c.saved] == ["id:code"]
 
 
 @pytest.mark.parametrize(("row", "secret", "label"), [

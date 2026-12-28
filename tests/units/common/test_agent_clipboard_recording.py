@@ -216,3 +216,53 @@ def test_typing_a_recorded_secret_ref_into_a_password_field_keeps_that_ref():
     assert secrets == {held}
     assert "invite-token" not in dumped
     assert REDACTED in elements_csv
+
+
+@pytest.mark.parametrize(
+    ("keyword", "expected_acts"),
+    [
+        ("mock_response", False),
+        ("clear_mocks", False),
+        ("use_virtual_authenticator", False),
+        ("handle_dialogs", False),
+        ("press_element", True),
+    ],
+)
+def test_setup_keywords_do_not_mark_acting_or_wait_to_settle_when_screen_stays_same(monkeypatch, keyword, expected_acts):
+    from optics_framework.api.action_keyword import ActionKeyword
+    from optics_framework.api.keywords import acts
+    from optics_framework.common import agent_core
+
+    assert acts(keyword, ActionKeyword) is expected_acts
+
+    sleeps: list[float] = []
+    reads = 0
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(agent_core.asyncio, "sleep", fake_sleep)
+
+    async def read(png=None):
+        nonlocal reads
+        reads += 1
+        return [_PASSWORD_ROW]
+
+    async def run(kw, params):
+        return None, None
+
+    def setup_stub():
+        return None
+
+    async def go():
+        session = AgentSession(read, run, {keyword: setup_stub})
+        return await session.act(Action("keyword", keyword=keyword, params={}))
+
+    step = asyncio.run(go())
+    assert step.ok
+    if expected_acts:
+        assert len(sleeps) > 0
+        assert reads > 2
+    else:
+        assert sleeps == []
+        assert reads == 2

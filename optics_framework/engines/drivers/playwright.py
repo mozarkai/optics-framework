@@ -144,7 +144,7 @@ class Playwright(DriverInterface):
     DEFAULT_SETTLE_TIMEOUT_MS = 3000
     DEFAULT_ACTION_TIMEOUT_MS = 15000
     DEFAULT_CONNECT_TIMEOUT_MS = 90000
-    TRACE_EXPORT_TIMEOUT_S = 5.0
+    TRACE_EXPORT_TIMEOUT_S = 15.0
     # Asked to stop, Playwright's driver exits at most this long after, killing a browser it launched that has not closed.
     DRIVER_EXIT_S = 30
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}

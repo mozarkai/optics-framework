@@ -106,8 +106,13 @@ _CODE_KINDS = {
 }
 _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
+# Setup keywords arm driver/page state without touching the screen directly.
+_SETUP_KEYWORDS = frozenset({"mock_response", "clear_mocks", "use_virtual_authenticator", "handle_dialogs"})
 # Their effect is not on the screen, so an unchanged screen is no sign that they ran in vain.
-_UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep", "speak", "send_tones", "dial", "answer_call", "end_call", "start_assistant"})
+_UNGUARDED_KEYWORDS = frozenset({
+    "press_keycode", "sleep", "speak", "send_tones", "dial", "answer_call", "end_call", "start_assistant",
+    *_SETUP_KEYWORDS,
+})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
 ELEMENT_SLOTS = ("element", "elements")
 # Keywords that act on a second element; elsewhere a param of that name is no element (Run Loop's target is a module).
@@ -294,8 +299,8 @@ def is_idempotent(keyword: str) -> bool:
 
 
 def _waits_for_change(p: "Prepared") -> bool:
-    """Whether settling waits for the screen to change: not for reads and scripts, which usually leave it."""
-    return not all(is_read_only(c.keyword) or c.keyword == "execute_script" for c in p.calls)
+    """Whether settling waits for the screen to change: not for reads, scripts, or setup-only keywords."""
+    return not all(is_read_only(c.keyword) or c.keyword == "execute_script" or c.keyword in _SETUP_KEYWORDS for c in p.calls)
 
 
 def _awaits_expectation(action: Action, after: Snapshot | None, verdict: Verdict) -> bool:

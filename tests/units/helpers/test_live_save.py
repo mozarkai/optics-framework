@@ -113,3 +113,29 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+def test_live_save_preserves_json_mock_response_clear_mocks_and_virtual_authenticator(tmp_path, driverless_session):
+    from optics_framework.api.action_keyword import ActionKeyword
+    from optics_framework.common.runner.data_reader import CSVDataReader
+
+    c = _Controller(str(tmp_path), driverless_session())
+    c.keyword_map.update({
+        "use_virtual_authenticator": ActionKeyword.use_virtual_authenticator.__get__(object()),
+        "mock_response": ActionKeyword.mock_response.__get__(object()),
+        "clear_mocks": ActionKeyword.clear_mocks.__get__(object()),
+    })
+    c.device = ""
+    json_body = '{"error": "down", "items": [1, 2], "note": "a, b"}'
+    c.recorded = [
+        ("use_virtual_authenticator", []),
+        ("mock_response", ["/api/orders", "503", json_body, "application/json"]),
+        ("clear_mocks", []),
+    ]
+    saved = c.save("MockFlow", "mock_mod")
+    modules = CSVDataReader().read_modules(saved.modules_path)
+
+    steps = modules["mock_mod"]
+    assert steps[0] == ("Use Virtual Authenticator", [])
+    assert steps[1] == ("Mock Response", ["/api/orders", "503", json_body, "application/json"])
+    assert steps[2] == ("Clear Mocks", [])

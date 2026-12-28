@@ -202,6 +202,7 @@ class Session:
         self.cancel_event = threading.Event()
         self.audio: Optional[SessionAudio] = None
         self.driver: Any = None
+        self.mock_urls: set[str] = set()
         self.timeline = Timeline()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:

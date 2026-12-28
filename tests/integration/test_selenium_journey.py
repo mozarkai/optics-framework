@@ -612,6 +612,7 @@ def test_oversized_responses_keep_only_metadata_whether_compressed_or_not(tmp_pa
 
 def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, browser_server, shop):
     project = _network_project(tmp_path, browser_server, shop, [
+        "Assert Presence,Loaded on arrival",
         _step("Execute Script", "return (async () => { await fetch('/api/stream'); await fetch('/api/orders'); })();"),
         "Wait For Response,/api/orders,path=$.n,condition=$ == 2,timeout=3",
         "Wait For Response,/api/stream,timeout=1",

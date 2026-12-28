@@ -567,3 +567,49 @@ elements_sources:
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_generates_chrome_wait_mock_response_clear_mocks_and_virtual_authenticator(tmp_path, framework):
+    import csv
+    from optics_framework.common.utils import escape_csv_value
+
+    json_body = '{"error": "down", "items": [1, 2]}'
+    _write(tmp_path, "test_cases.yaml", "Test Cases:\n  - Checkout:\n      - mock_flow\n")
+    with (tmp_path / "modules.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["module_name", "module_step", "param_1", "param_2", "param_3", "param_4"])
+        writer.writerow(["mock_flow", "Use Virtual Authenticator", "", "", "", ""])
+        writer.writerow(["mock_flow", "Mock Response", "/api/orders", "503", escape_csv_value(json_body), "application/json"])
+        writer.writerow(["mock_flow", "Wait For Response", "/api/orders", "", "", ""])
+        writer.writerow(["mock_flow", "Clear Mocks", "", "", "", ""])
+    _write(tmp_path, "elements.yaml", "Elements:\n  dummy: id=dummy\n")
+    _write(
+        tmp_path,
+        "config.yaml",
+        """\
+driver_sources:
+  - chrome:
+      enabled: true
+      capabilities:
+        auto_setup: false
+        auto_launch: false
+        capture_responses: true
+elements_sources:
+  - chrome_screen:
+      enabled: true
+""",
+    )
+    generate_test_file(str(tmp_path), framework=framework)
+    code = _generated_output(tmp_path, framework)
+    if framework == "pytest":
+        compile(code, "<generated_chrome>", "exec")
+        for call in ("use_virtual_authenticator", "mock_response", "wait_for_response", "clear_mocks"):
+            assert call in code
+        assert "capture_responses" in code
+        assert '"error": "down"' in code or "'error': 'down'" in code
+    else:
+        for kw in ("Use Virtual Authenticator", "Mock Response", "Wait For Response", "Clear Mocks"):
+            assert kw in code
+        assert "capture_responses" in code
+        assert '{"error": "down", "items": [1, 2]}' in code

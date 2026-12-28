@@ -5,6 +5,7 @@ from contextlib import suppress
 import fnmatch
 import ipaddress
 import os
+import re
 import socket
 import struct
 import sys
@@ -84,12 +85,19 @@ def refuse_unscoped_logs(config: Any, driver: Any) -> bool:
     return True
 
 
+_SCHEME_PREFIX_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
 def _local_scheme(target: Any) -> str | None:
     """The scheme of a URL that opens a local resource of the browser's machine, else None."""
     if not isinstance(target, str):
         return None
     url = target.strip()
-    scheme = urlsplit(url).scheme.lower()
+    try:
+        scheme = urlsplit(url).scheme.lower()
+    except ValueError:
+        matched = _SCHEME_PREFIX_RE.match(url)
+        scheme = matched.group(1).lower() if matched else ""
     return scheme if scheme in _LOCAL_RESOURCE_SCHEMES and url.lower() != "about:blank" else None
 
 
@@ -97,6 +105,28 @@ def refuse_local_resource(config: Any, target: Any) -> None:
     """Refuse a URL that opens a local resource of the browser's machine when the caller is remote."""
     if _is_remote(config) and (scheme := _local_scheme(target)):
         raise OpticsError(Code.E0501, f"A remote session cannot open {scheme}: URLs; use an http(s) URL")
+
+
+REMOTE_MOCK_BODY_BYTES = 1_048_576
+REMOTE_MOCK_MAX_RULES = 32
+
+
+def refuse_excessive_mock(config: Any, url: str, body: str, active_urls: set[str]) -> None:
+    """Enforce SSRF scheme checks and per-session mock bounds for untrusted remote callers."""
+    if not _is_remote(config):
+        return
+    refuse_local_resource(config, url)
+    body_bytes = len(body.encode("utf-8"))
+    if body_bytes > REMOTE_MOCK_BODY_BYTES:
+        raise OpticsError(
+            Code.E0501,
+            f"A remote session mock body is at most {REMOTE_MOCK_BODY_BYTES} bytes, and this body is {body_bytes} bytes",
+        )
+    if url not in active_urls and len(active_urls) >= REMOTE_MOCK_MAX_RULES:
+        raise OpticsError(
+            Code.E0501,
+            f"A remote session allows at most {REMOTE_MOCK_MAX_RULES} active mock rules; call Clear Mocks first",
+        )
 
 
 def refuse_local_capabilities(name: str, capabilities: dict[str, Any]) -> None:

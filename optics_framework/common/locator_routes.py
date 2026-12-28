@@ -115,7 +115,8 @@ def check(session: Session, body: LocatorCheck, sharing: list[Session]) -> dict[
     saved = _saved(session, body.element) if body.element else []
     target = _target(manager, manager.get_interactive_elements(), body, saved)
     image = _image_name(manager, target, sharing)
-    candidates = locator_checks.candidates_for(target, saved, ocr=locator_checks.reads_text(manager), image=image)
+    extra = [] if (target.secret or not body.locator) else [body.locator]
+    candidates = locator_checks.candidates_for(target, saved or extra, ocr=locator_checks.reads_text(manager), image=image)
     report = locator_checks.measure(
         locator_checks.screen_of(manager, session.driver), target, candidates, looks, body.timeout_s, deadline=deadline,
     )
