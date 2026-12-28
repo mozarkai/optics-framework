@@ -83,6 +83,13 @@ class TestSelectDropdownOption:
         assert phone.swipes == [(50, 60, "up", 5)]
 
 
+class TestSwipeSeekbarToRightAndroid:
+    def test_the_seekbar_is_found_by_name_and_swiped_from(self, keywords):
+        phone, action = keywords(Node("Volume", (20, 80)))
+        action.swipe_seekbar_to_right_android("Volume", event_name="louder")
+        assert (phone.swipes, phone.named) == ([((20, 80), "right", 50)], ["louder"])
+
+
 class TestSwipeUntilElementAppears:
     def test_an_element_already_shown(self, keywords):
         phone, action = keywords(Node("Terms", (50, 50)))
