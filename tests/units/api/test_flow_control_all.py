@@ -175,11 +175,28 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", path, "tier == 'gold';select=email") == ["ana@birch.example"]
 
-    def test_a_file_with_a_very_long_cell_is_read(self, tmp_path, flow_control):
-        photo = "x" * 200_000
-        (tmp_path / "people.csv").write_text(f"email,photo\nana@birch.example,{photo}\n")
+    @pytest.mark.parametrize("path, as_csv, expected", [
+        pytest.param("people.csv", f"email,photo\n{'x' * 200_000},a\n", ["x" * 200_000], id="very_long_cell"),
+        pytest.param("people.csv", "email,photo\rana,a\rben,b\r", ["ana", "ben"], id="carriage_return_line_ends_in_a_file"),
+        pytest.param("ENV:PEOPLE_CSV", "email,photo\rana,a\rben,b\r", ["ana", "ben"], id="carriage_return_line_ends_in_a_variable"),
+        pytest.param("people.csv", 'email\nana\n""\n\nben\n', ["ana", "", "ben"], id="quoted_empty_cell_kept_and_blank_line_skipped"),
+    ])
+    def test_every_row_of_a_csv_is_read(self, tmp_path, flow_control, monkeypatch, path, as_csv, expected):
+        if path == "people.csv":
+            (tmp_path / path).write_text(as_csv, newline="")
+        else:
+            monkeypatch.setenv("PEOPLE_CSV", as_csv)
         flow_control.session.config_handler.config.project_path = str(tmp_path)
-        assert flow_control.read_data("e", "people.csv", "select=email,photo") == ["ana@birch.example", photo]
+        assert flow_control.read_data("e", path, "select=email") == expected
+
+    @pytest.mark.parametrize("extra, warnings", [(",", 0), (",Smith", 1)], ids=["trailing_comma", "value"])
+    def test_a_value_past_the_header_is_reported(self, tmp_path, flow_control, monkeypatch, extra, warnings):
+        logged = []
+        monkeypatch.setattr("optics_framework.api.flow_control.internal_logger.warning", lambda text, *_: logged.append(text))
+        (tmp_path / "people.csv").write_text(f"email,name\nben,Ben\nana,Ana{extra}\n")
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        assert flow_control.read_data("e", "people.csv", "select=name") == ["Ben", "Ana"]
+        assert len([text for text in logged if "more fields than its header" in text]) == warnings
 
 
 _ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'

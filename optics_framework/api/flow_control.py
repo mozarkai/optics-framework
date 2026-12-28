@@ -27,9 +27,7 @@ from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
 )
-import csv
 import time
-import warnings
 
 # Read Data is the only user, and the CLI imports this module for every command.
 pd = utils.LazyModule("pandas")
@@ -1921,15 +1919,18 @@ def _send_api_request(
 
 
 def _csv_rows(source: Any, name: str) -> "pd.DataFrame":
-    """A CSV's rows under its header. A field past the header, such as the empty one a trailing comma adds,
-    is dropped, whichever rows have one: pandas would otherwise read the first column as the index and shift
-    every column by one, and its C parser refuses a row longer than the first."""
-    # The Python parser reads through csv, which refuses a cell over 128 KB unless told otherwise; the most a C long holds
-    # on every platform.
-    csv.field_size_limit(2**31 - 1)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", pd.errors.ParserWarning)
-        rows = pd.read_csv(source, dtype=str, keep_default_na=False, index_col=False, engine="python")
-    if any(issubclass(warning.category, pd.errors.ParserWarning) for warning in caught):
+    """A CSV's rows under its header. A field past the header, such as the empty one a trailing comma adds, is dropped,
+    whichever rows have one: pandas would otherwise read the first column as the index and shift every column by one."""
+    options = {"dtype": str, "keep_default_na": False, "index_col": False, "low_memory": False}
+    # pandas refuses a row longer than the ones before it unless told which columns to use, even when that is all of them.
+    rows = pd.read_csv(source, usecols=lambda _: True, **options)
+    if isinstance(source, StringIO):
+        source.seek(0)
+    # pandas names every column of the header, so the empty name is free for the field past it.
+    try:
+        past = pd.read_csv(source, header=0, names=[*rows.columns, ""], usecols=[""], **options)[""]
+    except pd.errors.ParserError:
+        return rows  # no row has a field there
+    if past.fillna("").ne("").any():
         internal_logger.warning(f"[READ_DATA] {name} has a row with more fields than its header; the fields past the header are ignored.")
     return rows
