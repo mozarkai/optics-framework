@@ -257,6 +257,26 @@ def test_a_page_element_that_appears_while_ocr_reads_still_wins(web, monkeypatch
     assert phone.taps == [dom_pos]
 
 
+@pytest.mark.parametrize("appears_at", [0.3, 0.75])
+def test_a_page_element_that_appears_within_the_head_start_wins_over_text_ocr_already_sees(web, appears_at):
+    dom_pos = (20, 20)
+
+    class LateButtonSource(PollingSource):  # the page's own "Pay" button mounts at ``appears_at``
+        def locate(self, element, index=None):
+            looks = poll_wait.Looks(0.25, poll_wait.time.monotonic() + TIMEOUT_S)
+            while poll_wait.time.now < appears_at:
+                if looks.over():
+                    return None
+            return Node("Pay", dom_pos)
+
+    # A decorative "Pay" that only OCR reads is on screen from the start.
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=LateButtonSource)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [dom_pos]
+
+
 def test_an_error_logged_by_worker_ocr_does_not_fail_the_step(web, monkeypatch):
     phone, action = web.build(Node("Pay", PAY, ocr=True))
     detect = PhoneOCR.detect_text
