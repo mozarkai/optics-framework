@@ -54,20 +54,6 @@ def secret_texts(value: Any, key: str | None = None) -> set[str]:
     return {text} if names_a_secret(key) and credential else set()
 
 
-def _under_secret_keys(value: Any) -> list[Any]:
-    """What the outermost keys in ``value`` that name a secret hold, at any depth, and each item of a list whose items
-    name secrets, since such an item that names none is one whole. A key that describes a secret (``token_type``,
-    ``key_expires_in``) names none; ``value`` beside a key that holds one (``{"value": ..., "passphrase": ...}``) does."""
-    if isinstance(value, dict):
-        named = {key for key in value if names_a_secret(str(key))}
-        if any(named_texts(value[key]) for key in named):
-            named |= {key for key in value if str(key).lower() == "value"}
-        return [found for key, item in value.items() for found in ([item] if key in named else _under_secret_keys(item))]
-    if isinstance(value, list):
-        return list(value) if any(_under_secret_keys(item) for item in value) else []
-    return []
-
-
 def named_texts(value: Any) -> set[str]:
     """Every text and number in a value the test stores under a secret name.
 
@@ -77,15 +63,34 @@ def named_texts(value: Any) -> set[str]:
     secret hold. Inside an object, a list counts as a list of secrets when one of its items names one, and each of its
     items is then judged the same way.
     """
-    if not isinstance(value, (list, dict)):
-        text = scalar_text(value)
-        return set() if text is None else {text}
+    return _named_texts(value)[0]
+
+
+def _named_texts(value: Any) -> tuple[set[str], set[str], bool]:
+    """What ``named_texts`` gives for ``value``, the part of it that keys naming a secret hold, at any depth, and whether
+    ``value`` has such a key. One pass gives all three, since asking a child for each apart doubles the work at every level.
+
+    A key that describes a secret (``token_type``, ``key_expires_in``) names none; ``value`` beside a key that holds one
+    (``{"value": ..., "passphrase": ...}``) does. Each item of a list whose items name secrets counts as held by such a key,
+    since an item that names none is one whole.
+    """
     if isinstance(value, list):
-        return {text for item in value for text in named_texts(item)}
+        items = [_named_texts(item) for item in value]
+        texts = {text for whole, _, _ in items for text in whole}
+        names_one = any(names for _, _, names in items)
+        return texts, texts if names_one else set(), names_one
+    if not isinstance(value, dict):
+        text = scalar_text(value)
+        return set() if text is None else {text}, set(), False
+    children = {str(key): _named_texts(item) for key, item in value.items()}
+    named = {key for key in children if names_a_secret(key)}
+    if any(children[key][0] for key in named):
+        named |= {key for key in children if key.lower() == "value"}
+    held = {text for key, (whole, under, _) in children.items() for text in (whole if key in named else under)}
+    names_one = bool(named) or any(names for _, _, names in children.values())
     # Keys that name a secret but hold no text ({"refresh_token": null}) name none, so the object stays a secret whole.
-    if found := {text for item in _under_secret_keys(value) for text in named_texts(item)}:
-        return found
-    return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
+    texts = held or {text for key, (whole, _, _) in children.items() if not describes_a_secret(key) for text in whole}
+    return texts, held, names_one
 
 
 def _form_view(body: Any, content_type: str) -> Any:

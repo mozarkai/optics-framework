@@ -1,4 +1,5 @@
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -357,3 +358,14 @@ def test_a_jsonpath_condition_reads_json_literals(flow_control, monkeypatch, fak
          jsonpath=[{"path": "$.data.value", "condition": condition}],
          resp=fake_response(json_data={"data": {"value": value}}))
     assert flow_control.invoke_api("testcol.bar")["body"] == {"data": {"value": value}}
+
+
+@pytest.mark.parametrize("innermost", ["swordfish-24", None], ids=["a_text", "null"])
+def test_a_secret_extract_of_a_deeply_nested_response_is_read_at_once(flow_control, monkeypatch, fake_response, innermost):
+    nested = innermost
+    for _ in range(24):
+        nested = {"password": nested}
+    _api(flow_control, monkeypatch, fake_response, extract={"login_password": "$.login"}, resp=fake_response(json_data={"login": nested}))
+    started = time.perf_counter()
+    assert flow_control.invoke_api("testcol.bar")["body"] == {"login": nested}
+    assert time.perf_counter() - started < 5
