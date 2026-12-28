@@ -16,6 +16,8 @@ _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
+# These hold variable names, which are not secret themselves.
+_NAME_LIST_FIELDS = frozenset({"secret_variables"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {"playwright": frozenset({"url", "headers"})}
 _BASE_KEY = "$from"
@@ -96,7 +98,7 @@ def resolve_config_file(data: dict, base_dir: str) -> dict:
         data.setdefault("elements_sources", data.pop("element_sources"))
     resolver = _Resolver(base_dir)
     resolved = {key: _resolve_field(resolver, key, value) for key, value in data.items()}
-    _register_secret_values(resolved)
+    _register_secret_values({key: value for key, value in resolved.items() if key not in _NAME_LIST_FIELDS})
     return resolved
 
 

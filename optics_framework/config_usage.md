@@ -253,7 +253,7 @@ halt_duration: 0.1  # 100ms pause between actions
 ```
 
 ### secret_variables
-- What it does: Lists variables whose values are masked in logs and reports, whatever they are named.
+- What it does: Lists variables whose values are masked in logs and reports, whatever they are named and however short. A short value hides the same text everywhere else too, except in the error codes the project defines.
 ```bash
 secret_variables:
   - customer_id

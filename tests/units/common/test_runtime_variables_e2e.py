@@ -187,7 +187,28 @@ def test_a_variable_listed_as_secret_is_masked_whatever_its_name_and_length(run,
     assert "4Z" not in _logs(tmp_path).replace("pins.csv", "")
     after_read = _logs(tmp_path).partition("Entering text")[2]
     assert not [value for value in ("7Q", "Pune42", "bob@example.com") if value in after_read]
-    assert "Set **** = ****" in after_read
+    assert "Set customer = ****" in after_read
+
+
+@pytest.mark.parametrize("secret", ["91", "UPI_91", "ERR_UPI_91: Bank down"])
+def test_a_secret_inside_an_error_code_leaves_the_code_readable(run, device, tmp_path, secret):
+    (tmp_path / "error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nERR_UPI_91,Bank down,The bank is down,high\n", encoding="utf-8")
+    run({"M": [("Enter Text", "#title", "${branch}"), ("Enter Text", "#title", "ERR_UPI_91")]}, {"TC": ["M"]},
+        elements={"branch": secret}, config=CONFIG + "secret_variables: [branch]\n")
+
+    logs = _logs(tmp_path)
+    assert "Entering text '****'" in logs
+    assert "Entering text 'ERR_UPI_91'" in logs
+
+
+def test_a_listed_secret_is_masked_from_the_first_line_of_a_debug_log(run, device, tmp_path):
+    config = CONFIG.replace("log_level: INFO", "log_level: DEBUG") + "secret_variables: [customer]\n"
+    run({"M": [("Enter Text", "#title", "${customer}")]}, {"TC": ["M"]}, elements={"customer": "Asha Rao"}, config=config)
+
+    logs = _logs(tmp_path)
+    assert "Resolved '${customer}' to '****'" in logs
+    assert "Asha" not in logs
 
 
 @pytest.mark.parametrize("step,locators,calls", [
@@ -197,6 +218,9 @@ def test_a_variable_listed_as_secret_is_masked_whatever_its_name_and_length(run,
     pytest.param(("Assert Presence", "${pay}"), ["//old[@a='", "#title"], ["//old[@a='", "#title"], id="an unclosed XPath does not take in the next"),
     pytest.param(("Assert Presence", "${pay}"), ["//old[@=1]", "#title"], ["//old[@=1]", "#title"], id="an invalid XPath does not spoil the next"),
     pytest.param(("Assert Presence", "${pay}"), ["id:", "#title"], ["id:", "#title"], id="an empty id does not spoil the next"),
+    pytest.param(("Assert Presence", "${pay}"), ["old.png", "#title"], ["old.png|#title"], id="one image with another type"),
+    pytest.param(("Assert Presence", "${pay}"), ["old.png", "new.png", "#title"], ["old.png", "new.png", "#title"], id="an unreadable image file does not spoil the next"),
+    pytest.param(("Assert Presence", "${pay}"), ["android.widget.Button", "#title"], ["android.widget.Button", "#title"], id="a class name, which nothing looks for"),
     pytest.param(("Get Text", "${pay}"), ["//old", "#title"], ["//old", "#title"], id="a keyword that uses one element"),
 ])
 def test_an_element_with_several_locators(run, device, step, locators, calls):

@@ -106,6 +106,14 @@ class TestLocatorsOfSeveralTypes:
         finally:
             test_context.element_names.reset(named)
 
+    @pytest.mark.parametrize("elements", ["Login|id:", "id:|Login"])
+    def test_an_id_locator_without_an_id_does_not_stop_the_look_for_the_rest(self, verifier, fake_time, elements):
+        assert verifier(Node("Login", SUBMIT)).assert_presence(elements, "1") is True
+        expect_failure(lambda: verifier().assert_presence(elements, "1"), Code.E0205, "'id:' names no id; write it as id:<id>.")
+
+    def test_an_unreadable_image_does_not_stop_the_look_for_the_text(self, verifier, fake_time):
+        assert verifier(Node("Login", SUBMIT)).assert_presence("missing.png|Login", "1") is True
+
     def test_a_missing_ocr_engine_is_the_reason_when_the_rest_missed(self, verifier, fake_time):
         keywords = verifier()
         with pytest.raises(OpticsError) as failure:

@@ -112,6 +112,7 @@ SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", 
 # Shorter values, like otp_length=6, would mask digits all over the log.
 MIN_SECRET_LENGTH = 4
 _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", default=None)
+_error_codes: ContextVar[tuple[str, ...]] = ContextVar("_error_codes", default=())
 # Replaced, never mutated, so a reader on another thread always sees a whole collection.
 _config_secrets: frozenset[str] = frozenset()
 _unscoped_secrets: tuple[str, ...] = ()
@@ -141,6 +142,19 @@ def is_secret_name(name: str | None) -> bool:
 def use_secrets(secrets: set[str]) -> None:
     """Mask this session's secrets in logs written from the current context."""
     _active_secrets.set(secrets)
+
+
+def keep_error_codes(codes: Collection[str]) -> None:
+    """Leave the project's error codes readable in the current context when a short secret is part of one, as 91 is of ERR_91."""
+    _error_codes.set(tuple(sorted(filter(None, codes), key=len, reverse=True)))
+
+
+def _mask_secret(text: str, secret: str) -> str:
+    codes = [code for code in _error_codes.get() if secret in code and secret != code]
+    if not codes:
+        return text.replace(secret, "****")
+    pattern = "|".join(map(re.escape, (*codes, secret)))
+    return re.sub(pattern, lambda found: "****" if found.group() == secret else found.group(), text)
 
 
 def _is_secret(name: str | None, text: str) -> bool:
@@ -213,7 +227,7 @@ def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
     for secret in ordered:
-        text = text.replace(secret, "****")
+        text = _mask_secret(text, secret)
     text = _URL_PASSWORD.sub(r"\1****@", text)
     text = _QUERY_PARAM.sub(_mask_secret_param, text)
     # A marked value logged before its keyword registers it, or in a process that never does.

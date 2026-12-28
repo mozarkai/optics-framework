@@ -113,15 +113,22 @@ def _is_broken_xpath(locator: str) -> bool:
         return True
 
 
+def _spoil_each_other(locators: List[str]) -> bool:
+    """Whether a look for all ``locators`` at once could miss one that a look for it alone finds."""
+    types = [utils.determine_element_type(locator) for locator in locators]
+    # One unreadable image file ends the look for every image, and nothing looks for a class name.
+    return types.count("Image") > 1 or "Class" in types or any(map(_is_broken_xpath, locators))
+
+
 def _joined(locators: List[str]) -> List[str]:
-    """``locators`` as one ``|``-separated value, or as they are when a broken one would spoil the others.
+    """``locators`` as one ``|``-separated value, or as they are when one could spoil the others.
 
     That value is there once per locator, so the step still waits its timeout as many times as it has locators.
     """
-    if any(_is_broken_xpath(locator) for locator in locators):
+    apart = [part for locator in locators for part in utils.split_locators(locator)]
+    if _spoil_each_other(apart):
         return locators
     together = "|".join(locators)
-    apart = [part for locator in locators for part in utils.split_locators(locator)]
     return [together] * len(locators) if utils.split_locators(together) == apart else locators
 
 

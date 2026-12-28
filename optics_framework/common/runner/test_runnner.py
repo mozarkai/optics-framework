@@ -20,6 +20,7 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX,
     mask_secret_values,
+    keep_error_codes,
     mask_secrets,
     use_secrets,
     internal_logger,
@@ -73,6 +74,11 @@ class Runner:
     keyword_map: Dict[str, Callable[..., Any]]
     apis: ApiData
     elements: ElementData
+
+    def _use_masking(self) -> None:
+        use_secrets(self.elements.secrets)
+        error_definitions = getattr(self.session, "error_definitions", None)
+        keep_error_codes(error_definitions.get_all() if error_definitions else ())
 
     def _clear_failure(self) -> None:
         self._last_failure_reason: Optional[str] = None
@@ -247,6 +253,7 @@ class TestRunner(Runner):
                 self.modules.modules.keys(),
                 len(self.modules.modules)
             )
+        self._use_masking()
         self._initialize_test_state()
 
     def _safe_resolve_param(self, param: str) -> str:
@@ -815,11 +822,11 @@ class TestRunner(Runner):
             internal_logger.warning("Error detection after '%s' failed: %s", test_case.name, e)
         return errors
 
-    def _fail_on_screen_errors(self, test_case: TestCaseNode, code: Optional[str] = None) -> bool:
+    def _fail_on_screen_errors(self, test_case: TestCaseNode) -> bool:
         """Make the errors on the final screen the reason ``test_case`` failed; whether there were any."""
         errors = self._screen_errors_after(test_case)
         if errors:
-            self._note_failure(screen_error_reason(errors), code)
+            self._note_failure(screen_error_reason(errors), errors[0]["error_code"])
         return bool(errors)
 
     async def _run_end_of_run_detection(
@@ -937,7 +944,7 @@ class TestRunner(Runner):
     ) -> TestCaseResult:
         start_time = time.time()
         self._clear_failure()
-        use_secrets(self.elements.secrets)
+        self._use_masking()
         testcase_id = str(uuid.uuid4())
         extra = self._extra(test_case)
         test_case_result = self._init_test_case(test_case)
@@ -1010,7 +1017,7 @@ class TestRunner(Runner):
                 ):
                     current.state = State.COMPLETED_FAILED
                     self._capture_failure_artifacts(current.name)
-                    self._fail_on_screen_errors(current, self._last_failure_code)
+                    self._fail_on_screen_errors(current)
                     await self._send_event(
                         EntityType.TEST_CASE,
                         current,
@@ -1045,6 +1052,7 @@ class TestRunner(Runner):
             test_case,
             EventStatus.FAIL if failed else EventStatus.PASS,
             reason=self._last_failure_reason if failed else None,
+            code=self._last_failure_code if failed else None,
             start_time=start_time,
             end_time=time.time(),
             elapsed=elapsed,
@@ -1475,7 +1483,7 @@ class PytestRunner(Runner):
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
         start_time = time.time()
-        use_secrets(self.elements.secrets)
+        self._use_masking()
         testcase_id = str(uuid.uuid4())
         result = TestCaseResult(
             id=testcase_id, name=test_case, elapsed="0.00s", status="NOT_RUN"
