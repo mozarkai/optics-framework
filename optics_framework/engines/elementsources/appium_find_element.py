@@ -10,7 +10,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium import in_app_area
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -265,8 +265,7 @@ class AppiumFindElement(ElementSourceInterface):
                 return False
             if self.driver is None:
                 return False
-            (x1, y1), (x2, y2) = bbox
-            return largest_part({"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}, self.driver.app_areas()) is not None
+            return in_app_area(bbox, self.driver.app_areas())
         except (OpticsError, WebDriverException):
             return False
 

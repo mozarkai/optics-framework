@@ -3,11 +3,13 @@ from typing import Optional, Any, Tuple, List
 from lxml import etree  # type: ignore
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import NoSuchElementException, WebDriverException
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common.error import ElementNotFound
+from optics_framework.common.error import ElementNotFound, OpticsError
+from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.engines.drivers.appium import in_app_area
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
@@ -233,10 +235,17 @@ class AppiumPageSource(ElementSourceInterface):
         Raises:
             Exception: If elements are not found based on the rule within the timeout.
         """
+        return self._wait_for(elements, timeout, rule, visible=False)
+
+    def assert_elements_visible(self, elements, timeout=30, rule='any'):
+        """Like :meth:`assert_elements`, for texts displayed inside the screen."""
+        return self._wait_for(elements, timeout, rule, visible=True)
+
+    def _wait_for(self, elements, timeout, rule, visible: bool):
         self._validate_rule(rule)
         start_time = time.time()
         while time.time() - start_time < timeout:
-            if (all if rule == "all" else any)(self.check_elements(elements)):
+            if (all if rule == "all" else any)(self.check_elements(elements, visible)):
                 return True, utils.get_timestamp()
             time.sleep(0.3)
 
@@ -247,9 +256,23 @@ class AppiumPageSource(ElementSourceInterface):
         )
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
+        if visible:
+            return [self._is_text_shown(element) for element in elements]
         self.get_page_source()
         strict = self._strict_element_match()
         return [self._in_page_source(element, strict) for element in elements]
+
+    def _is_text_shown(self, element: str) -> bool:
+        """An XPath is left to the source that asks the driver for it."""
+        if self.driver is None or utils.determine_element_type(element) != "Text":
+            return False
+        try:
+            located = self.locate(element)
+            bbox = self.get_bbox_for_element(located) if located is not None and located.is_displayed() else None
+            return bbox is not None and in_app_area(bbox, self.driver.app_areas())
+        except (OpticsError, WebDriverException, RuntimeError) as e:
+            raise_if_session_dead(e)
+            return False
 
     def _in_page_source(self, element: str, strict: bool) -> bool:
         element_type = utils.determine_element_type(element)
