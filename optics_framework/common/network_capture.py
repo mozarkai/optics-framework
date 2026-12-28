@@ -16,6 +16,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 
 from optics_framework.common import expression
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.http_message import media_type
 from optics_framework.common.logging_config import mask_secret_values, mask_secrets, masked_excerpt
 
 BODY_LIMIT = 1_000_000
@@ -152,10 +153,6 @@ def _safe_url(url: str) -> str:
     ).geturl()
 
 
-def _media_type(header: str) -> str:
-    return header.partition(";")[0].strip().lower()
-
-
 def _declared_length_reason(headers: dict[str, str]) -> str | None:
     length = headers.get("content-length", "").strip()
     if not (length.isascii() and length.isdecimal()):
@@ -175,7 +172,7 @@ def _body_skip_reason(response: RawResponse) -> str | None:
         return _TOO_LARGE
     if reason := _declared_length_reason(response.headers):
         return reason
-    content_type = _media_type(response.headers.get("content-type", ""))
+    content_type = media_type(response.headers.get("content-type", ""))
     if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
         return "binary"
     return None
@@ -190,7 +187,7 @@ def _decode(raw: bytes, content_type: str) -> Any:
             text = raw.decode(named[1] if named else "utf-8", errors="replace")
         except (LookupError, ValueError):
             text = raw.decode("utf-8", errors="replace")
-    if "json" in _media_type(content_type):
+    if "json" in media_type(content_type):
         with suppress(ValueError, RecursionError):
             return json.loads(text)
     return text

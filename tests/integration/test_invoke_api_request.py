@@ -61,6 +61,8 @@ def backend() -> Iterator[_Server]:
 
 _JSON = "application/json"
 _FORM = "application/x-www-form-urlencoded"
+# A password the JSON text escapes as half of an emoji.
+_SURROGATE_PASSWORD = "the-pass\\ud83dword"
 
 
 class _Unquoted(str):
@@ -107,8 +109,8 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
     pytest.param({}, {"body": '{"n": 1e2}'}, {"Content-Type": _JSON}, b'{"n": 1e2}', id="exponent_number_text_body"),
     pytest.param({}, {"body": "null"}, {"Content-Type": _JSON}, b"null", id="null_text_body"),
     # A secret the text escapes as half of an emoji is learned without stopping the call.
-    pytest.param({}, {"body": '{"password": "the-pass\\ud83dword"}'}, {"Content-Type": _JSON}, rb'{"password": "the-pass\ud83dword"}',
-                 id="secret_with_a_lone_surrogate_escape"),
+    pytest.param({}, {"body": f'{{"password": "{_SURROGATE_PASSWORD}"}}'}, {"Content-Type": _JSON},
+                 f'{{"password": "{_SURROGATE_PASSWORD}"}}'.encode(), id="secret_with_a_lone_surrogate_escape"),
     pytest.param({}, {}, {"Content-Type": None}, None, id="omitted_body"),
     # Under a content type that is not JSON, the text is the body.
     pytest.param({}, {"headers": {"content-type": _FORM}, "body": "sku=A1&qty=${qty}"}, {"Content-Type": _FORM}, b"sku=A1&qty=2",
@@ -143,9 +145,9 @@ def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_he
     [(headers, raw)] = backend.received
     body = json.loads(raw) if isinstance(sent_body, (dict, list)) else raw or None
     assert ({name: headers.get(name) for name in sent_headers}, body) == (sent_headers, sent_body)
-    # The HAR records the body as it went, under its Content-Type.
+    # The HAR records the body as it went, under its Content-Type, with a secret masked.
     [entry] = json.loads((tmp_path / "execution_output" / "api_details.har").read_text())["log"]["entries"]
-    recorded = None if sent_body is None else {"mimeType": headers.get("Content-Type"), "text": raw.decode()}
+    recorded = None if sent_body is None else {"mimeType": headers.get("Content-Type"), "text": raw.decode().replace(_SURROGATE_PASSWORD, "****")}
     assert (entry["request"]["postData"], entry["request"]["bodySize"]) == (recorded, len(raw))
 
 
