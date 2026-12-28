@@ -31,7 +31,7 @@ from optics_framework.common.logging_config import (
 from optics_framework.common import session_owners
 from optics_framework.common.http_guard import add_http_guards, check_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
-from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
+from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached, rest_event_capacity
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import api_schema, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
@@ -68,6 +68,7 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
     check_http_guards()  # here, not at import: every optics command imports this module
     session_owners.max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     session_manager.limit = max_sessions()
+    rest_event_capacity()  # validate the operator's setting before accepting sessions
     try:
         yield
     finally:
@@ -848,6 +849,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         devices = await asyncio.to_thread(config.device_entries)
         session_config = config_from({
             "remote_caller": not server_reads_allowed,
+            "rest_event_capacity": rest_event_capacity(),
             "driver_sources": driver_sources,
             "elements_sources": elements_sources,
             "text_detection": text_detection,
@@ -1071,11 +1073,11 @@ async def _setup_request_template_overrides(
     return [temp_dir]
 
 
-async def _handle_execution_failure(
+def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
+    session.event_queue.put_nowait(ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
@@ -1108,7 +1110,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
+        session.event_queue.put_nowait(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_RUNNING,
             message=f"Starting keyword: {request.keyword}"
@@ -1132,7 +1134,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
 
-        await session.event_queue.put(ExecutionEvent(
+        session.event_queue.put_nowait(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
             message=f"Keyword {request.keyword} executed successfully"
@@ -1145,7 +1147,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         )
 
     except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
+        _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
         session.request_template_overrides.clear()
         for dir_path in request_temp_dirs:
@@ -1712,60 +1714,41 @@ _SESSION_END_POLL_S = 0.5
 
 
 async def event_generator(session: Session):
-    """Stream a session's execution events, and a heartbeat when it has none, until the session ends."""
-    HEARTBEAT_INTERVAL = 15  # seconds
+    """Drain retained execution events and send heartbeats while the session is open."""
+    heartbeat_interval = 15
     loop = asyncio.get_running_loop()
     last_sent = loop.time()
-    # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
-    while session_manager.get_session(session.session_id) is not None or not session.event_queue.empty():
+    buffer = session.event_queue
+    # Poll for closure so an open SSE connection cannot delay server shutdown.
+    while not buffer.closed or buffer.qsize():
         try:
-            try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=_SESSION_END_POLL_S)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                yield {KEY_DATA: json.dumps(event)}
-                last_sent = loop.time()
-            except asyncio.TimeoutError:
-                if loop.time() - last_sent < HEARTBEAT_INTERVAL:
-                    continue
-                last_sent = loop.time()
-                internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_HEARTBEAT,
-                    status=STATUS_HEARTBEAT,
-                    message="No new event, sending heartbeat"
-                ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
-                ).model_dump())}
-                break
-        except AttributeError as attr_err:
-            internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
+            event = await asyncio.wait_for(buffer.get(), timeout=_SESSION_END_POLL_S)
+        except asyncio.TimeoutError:
+            if buffer.closed or loop.time() - last_sent < heartbeat_interval:
+                continue
             yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
+                execution_id=EXECUTION_ID_HEARTBEAT,
+                status=STATUS_HEARTBEAT,
+                message="No new event, sending heartbeat",
             ).model_dump())}
-            break
-        except asyncio.CancelledError as cancel_err:
-            internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_CANCELLED,
-                message=f"Event streaming cancelled: {cancel_err}"
-            ).model_dump())}
+            last_sent = loop.time()
+            continue
+        except asyncio.CancelledError:
+            internal_logger.debug("Event stream cancelled for session %s", session.session_id)
             raise
-        except Exception as e:
-            internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
+        except Exception as exc:
+            internal_logger.error("Execution event stream failed: %s", exc)
             yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
+                execution_id=EXECUTION_ID_UNKNOWN, status=STATUS_ERROR,
+                message="Execution event stream failed.",
             ).model_dump())}
-            break
+            return
+        dropped = buffer.take_dropped()
+        if dropped:
+            yield {"event": "overflow", KEY_DATA: json.dumps({"dropped": dropped})}
+        yield {KEY_DATA: json.dumps(event)}
+        last_sent = loop.time()
+
 
 _STOP_DRAIN_TIMEOUT_S = 2.0
 

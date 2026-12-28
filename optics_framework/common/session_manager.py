@@ -105,6 +105,7 @@ def _terminate_drivers(session: "Session") -> None:
 def _end(session: "Session") -> None:
     """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
     session.cancel_event.set()
+    session.event_queue.close()
     # An audio source reads through its driver's link, so it stops before the driver closes that link.
     if session.audio is not None:
         session.audio.close()
@@ -364,7 +365,7 @@ class Session:
         if audio_configs and open_devices:
             self.audio = SessionAudio(
                 AudioSourceFactory.get_sources(audio_configs, self.driver), Recorder(self.config.audio_buffer_s))
-        self.event_queue = asyncio.Queue()
+        self.event_queue = RestEventBuffer(self.config.rest_event_capacity)
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()
 
@@ -489,3 +490,41 @@ def _shared_thing(driver: str, other: str) -> str:
     if driver == "chrome":
         return f"it connected to the browser profile of {other}; set its own capabilities.profile in the entry of each device"
     return f"the server gave it the phone of {other}; set the udid of its own phone in the entry of each device"
+
+
+class RestEventBuffer:
+    """Bounded FIFO for REST/SSE; publication never waits for a reader."""
+
+    def __init__(self, capacity: int):
+        if capacity < 1:
+            raise ValueError("REST event capacity must be positive.")
+        self._queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=capacity)
+        self._dropped = 0
+        self.closed = False
+
+    def put_nowait(self, event: dict) -> None:
+        """Publish on the REST event loop without suspending the producer."""
+        if self.closed:
+            return
+        if self._queue.full():
+            self._queue.get_nowait()
+            self._queue.task_done()
+            self._dropped += 1
+        self._queue.put_nowait(event)
+
+    async def get(self) -> dict:
+        event = await self._queue.get()
+        self._queue.task_done()
+        return event
+
+    def qsize(self) -> int:
+        return self._queue.qsize()
+
+    def take_dropped(self) -> int:
+        dropped, self._dropped = self._dropped, 0
+        return dropped
+
+    def close(self) -> None:
+        # Session termination can run in a worker thread. Do not mutate the
+        # asyncio queue or its waiters from that thread.
+        self.closed = True
