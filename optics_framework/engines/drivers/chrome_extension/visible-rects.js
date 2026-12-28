@@ -78,6 +78,9 @@ function opticsVisibleRect(el, onScreen, page) {
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   var style = window.getComputedStyle(el);
   if (style.visibility === 'hidden') return null;
+  // A closed details element hides its content through a slot of its own shadow tree, which the walk up from the
+  // element cannot reach, so the content keeps its box. A browser without checkVisibility hides it with display: none.
+  if (el.checkVisibility && !el.checkVisibility()) return null;
   if (!onScreen) return [rect.left, rect.top, rect.right, rect.bottom];
   if (style.opacity === '0') return null;
   var clipped = opticsClipByAncestors(el, style.position, [rect.top, rect.left, rect.bottom, rect.right], page);
