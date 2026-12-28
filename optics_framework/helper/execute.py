@@ -480,16 +480,30 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
+    # Link each list in one pass (built backwards, then spliced): appending through
+    # add_module/add_keyword walks to the tail every time, which is quadratic in the
+    # steps of a large module.
+    built = []
     for module_name in modules:
         module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
-        tc_node.add_module(module_node)
-
         module_definition = modules_data.get_module_definition(module_name)
-
         if module_definition:
-            for keyword_name, keyword_params in module_definition:
-                keyword_node = KeywordNode(name=keyword_name, params=keyword_params)
-                module_node.add_keyword(keyword_node)
+            head = None
+            for keyword_name, keyword_params in reversed(module_definition):
+                head = KeywordNode(name=keyword_name, params=keyword_params, next=head)
+            module_node.keywords_head = head
+        built.append(module_node)
+    if not built:
+        return
+    tail = tc_node.modules_head
+    if tail is None:
+        tc_node.modules_head = built[0]
+    else:
+        while tail.next:
+            tail = tail.next
+        tail.next = built[0]
+    for previous, current in zip(built, built[1:]):
+        previous.next = current
 
 
 def _tag_case_owners(cases: list[tuple[str, Any, CaseKind]]) -> list[tuple[tuple[str, Any, CaseKind], str]]:
