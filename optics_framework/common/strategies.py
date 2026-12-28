@@ -1166,14 +1166,21 @@ class StrategyManager:
         deadline = time.monotonic() + timeout
         states: list["_AssertState"] = []
         misses: list[OpticsError] = []
+        malformed: list[OpticsError] = []
         for element_type, elements in groups:
             try:
                 states.append(self._start_assert(elements, element_type, timeout, deadline, "any", method_name))
             except NoLocatorSource as e:
                 misses.append(e)
+            except OpticsError as e:
+                if e.code != Code.E0205:
+                    raise
+                malformed.append(e)
         result = self._poll_rounds(states, deadline)
         if result is not None:
             return result
+        if malformed:
+            raise malformed[0]
         misses = [_assert_miss(state) for state in states] or misses
         for miss in misses:
             if _is_blind(miss):  # A blind camera says more than "not on the screen".

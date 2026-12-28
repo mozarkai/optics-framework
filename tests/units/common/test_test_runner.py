@@ -230,7 +230,7 @@ class TestFailOnScreenError:
 
     async def test_a_test_that_passed_its_steps_fails(self, run):
         ended, [detected] = await run("Issuer unavailable. Busy")
-        assert ended == [record("test_case", "T", FAIL, "ERR_91: The issuer is down; ERR_5: Busy", extra=TEST)]
+        assert ended == [record("test_case", "T", FAIL, "ERR_91: The issuer is down; ERR_5: Busy", "ERR_91", extra=TEST)]
         assert [(error["error_code"], error["test_case"]) for error in detected] == [("ERR_91", "T"), ("ERR_5", "T")]
         assert self.runner.session.test_cases.state == State.COMPLETED_FAILED
         assert self.runner.result_printer.test_state["T"].status == "FAIL"
@@ -250,12 +250,13 @@ class TestFailOnScreenError:
 
     async def test_it_replaces_the_failed_steps_reason(self, run):
         [ended], _ = await run("issuer UNAVAILABLE", errors=["No receipt"])
-        assert (ended["status"], ended["message"], ended["code"]) == (FAIL, "ERR_91: The issuer is down", Code.E0201)
+        assert (ended["status"], ended["message"], ended["code"]) == (FAIL, "ERR_91: The issuer is down", "ERR_91")
+        assert "hint" not in ended["extra"]
 
     async def test_the_file_keeps_the_errors_of_every_test(self, run):
         ended, [detected] = await run("Busy", errors=["No receipt", None])
         assert [(event["name"], event["message"], event["code"]) for event in ended] == [
-            ("T", "ERR_5: Busy", Code.E0201), ("U", "ERR_5: Busy", None)]
+            ("T", "ERR_5: Busy", "ERR_5"), ("U", "ERR_5: Busy", "ERR_5")]
         assert [error["test_case"] for error in detected] == ["T", "U"]
 
     async def test_a_clean_screen_changes_nothing(self, run):
