@@ -10,7 +10,7 @@ import numpy as np
 from optics_framework.common.driver_interface import AlertButton
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import test_context, utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -543,6 +543,19 @@ def _assert_miss(state: "_AssertState") -> OpticsError:
     if len(missing) == 1:
         return ElementNotFound(elements[missing[0]], cause=state.last_exception, hint=hint)
     return OpticsError(Code.E0201, message=_absent([elements[i] for i in missing], state.rule), cause=state.last_exception, hint=hint)
+
+
+def _miss_of_all(elements: list[str], misses: list[OpticsError]) -> OpticsError:
+    """One error for groups that all missed: a setup problem first, then every locator of a named element."""
+    for miss in misses:
+        if isinstance(miss, ElementNotFound) and miss.specific is not None:
+            return miss
+    names = test_context.element_names.get({})
+    if len(elements) == 1 or not all(element in names for element in elements):
+        return misses[0]
+    cause = next((miss.__cause__ for miss in misses if miss.__cause__), None)
+    hint = next((miss.own_hint for miss in misses if miss.own_hint), None)
+    return ElementNotFound.for_any(tuple(sorted(elements, key=list(names).index)), cause, hint)
 
 
 def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
@@ -1165,7 +1178,7 @@ class StrategyManager:
         for miss in misses:
             if _is_blind(miss):  # A blind camera says more than "not on the screen".
                 raise miss
-        raise misses[0]
+        raise _miss_of_all([element for _, elements in groups for element in elements], misses)
 
     def _assert(self, elements: list, element_type: str, timeout: float, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""

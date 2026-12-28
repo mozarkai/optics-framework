@@ -48,7 +48,7 @@ class FallbackExhausted(OpticsError):
         return f" (tried {self.tried} of {self.total} combinations)" if self.total > self.tried else ""
 
     def _describe(self, subject: str, failures: Sequence[tuple[Combo, OpticsError]]) -> str:
-        if self.tried == 1:
+        if all(combo == failures[0][0] for combo, _ in failures):
             return self.last.summary
         errors = [error for _, error in failures]
         merged = ElementNotFound.merge(errors) if self.tried == len(failures) else None

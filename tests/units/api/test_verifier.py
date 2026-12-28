@@ -1,6 +1,7 @@
 """Verifier on a fake phone: the real strategies over a fake driver, element source and OCR engine."""
 import pytest
 
+from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fakes import Node, Phone, phone_keywords
 
@@ -92,6 +93,24 @@ class TestLocatorsOfSeveralTypes:
     def test_none_shown_waits_one_timeout_and_names_the_first_type(self, verifier, fake_time):
         expect_failure(lambda: verifier().assert_presence(f"{self.FIELD}|Pay", "5"), Code.E0201, "'Pay' is not on the screen.")
         assert 5 <= fake_time.now < 6
+
+    @pytest.mark.parametrize("locators", [
+        pytest.param([FIELD, "Pay"], id="of two types"),
+        pytest.param(["Pay", "Pay now"], id="of one type"),
+    ])
+    def test_a_named_elements_miss_names_every_locator(self, verifier, fake_time, locators):
+        named = test_context.element_names.set(dict.fromkeys(locators, "pay_button"))
+        try:
+            expect_failure(lambda: verifier().assert_presence("|".join(locators), "1"), Code.E0201,
+                           f"pay_button is not on the screen. Looked for '{locators[0]}' and '{locators[1]}'.")
+        finally:
+            test_context.element_names.reset(named)
+
+    def test_a_missing_ocr_engine_is_the_reason_when_the_rest_missed(self, verifier, fake_time):
+        keywords = verifier()
+        with pytest.raises(OpticsError) as failure:
+            keywords.assert_presence("Pay|text_only:Total", "1")
+        assert "No text detection (OCR) engine is configured" in failure.value.summary
 
     def test_a_zero_timeout_still_looks_for_every_type(self, verifier):
         assert verifier(Node(self.FIELD, SUBMIT)).assert_presence(f"Pay|{self.FIELD}", "0") is True
