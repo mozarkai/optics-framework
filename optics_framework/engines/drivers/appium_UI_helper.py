@@ -454,13 +454,15 @@ def _element_xpath(element) -> str:
     return "//" + "/".join(steps)
 
 
+_UNSET = object()
+
+
 class UIHelper:
     def __init__(self, appium_driver):
         """Initialize with the Optics ``Appium`` wrapper (not a raw WebDriver)."""
         self.driver = appium_driver
-        self.tree = None
-        self.root = None
-        self.prev_hash = None
+        self._thread_state = threading.local()
+        self._latest_snapshot = (None, None)
         self._held = threading.local()
 
     @contextmanager
@@ -478,6 +480,52 @@ class UIHelper:
             if depth == 0:
                 self._held.read = None
 
+    def _state(self) -> threading.local:
+        local = self.__dict__.get("_thread_state")
+        if local is None:
+            local = self.__dict__.setdefault("_thread_state", threading.local())
+        return local
+
+    def _latest_pair(self) -> tuple[Any, Any]:
+        return self.__dict__.get("_latest_snapshot", (None, None))
+
+    def _publish_parsed(self, tree, root) -> None:
+        state = self._state()
+        state.tree = tree
+        state.root = root
+        self.__dict__["_latest_snapshot"] = (tree, root)
+
+    @property
+    def tree(self):
+        value = getattr(self._state(), "tree", _UNSET)
+        return self._latest_pair()[0] if value is _UNSET else value
+
+    @tree.setter
+    def tree(self, value) -> None:
+        self._state().tree = value
+        _, root = self._latest_pair()
+        self.__dict__["_latest_snapshot"] = (value, root)
+
+    @property
+    def root(self):
+        value = getattr(self._state(), "root", _UNSET)
+        return self._latest_pair()[1] if value is _UNSET else value
+
+    @root.setter
+    def root(self, value) -> None:
+        self._state().root = value
+        tree, _ = self._latest_pair()
+        self.__dict__["_latest_snapshot"] = (tree, value)
+
+    @property
+    def prev_hash(self):
+        value = getattr(self._state(), "prev_hash", _UNSET)
+        return None if value is _UNSET else value
+
+    @prev_hash.setter
+    def prev_hash(self, value) -> None:
+        self._state().prev_hash = value
+
     def get_page_source(self):
         page_source, time_stamp, _ = self.read()
         return page_source, time_stamp
@@ -493,7 +541,7 @@ class UIHelper:
             if getattr(self._held, "depth", 0):
                 self._held.read = (page_source, time_stamp, tree)
             internal_logger.debug(f"Page source fetched at: {time_stamp}")
-        self.tree, self.root = tree, tree.getroot()
+        self._publish_parsed(tree, tree.getroot())
         return page_source, time_stamp, tree
 
     def _parsed(self, page_source: str) -> Tuple[Any, str]:
