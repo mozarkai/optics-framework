@@ -1,16 +1,21 @@
 import hashlib
+import inspect
+import math
 import threading
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from functools import wraps
 from typing import Any, Optional, Tuple, List
 
 import numpy as np
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.text_match import find_text
+from optics_framework.common.utils import cached_signature
 
 FRAMES_REMEMBERED = 4
 _reads_lock = threading.Lock()
@@ -136,3 +141,134 @@ class TextInterface(ABC):
         Each result is a tuple: (bbox, text, confidence) where bbox is a list of (x,y) tuples.
         """
         pass
+
+
+def parse_timeout_s(
+    caps: Mapping[str, Any],
+    engine_name: str,
+    *,
+    default: float,
+    key: str = "timeout_s",
+) -> float:
+    """Validate ``caps[key]`` as a finite positive number of seconds within ``threading.TIMEOUT_MAX``."""
+    value = caps.get(key, default)
+    if isinstance(value, bool):
+        seconds = math.nan
+    else:
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            seconds = math.nan
+    if not math.isfinite(seconds) or not 0 < seconds <= threading.TIMEOUT_MAX:
+        raise OpticsError(
+            Code.E0501,
+            message=(
+                f"{engine_name}: capabilities.{key} must be a finite positive number "
+                f"no greater than {threading.TIMEOUT_MAX:g}, got {value!r}."
+            ),
+        )
+    return seconds
+
+
+def accepts_kwarg(method: Any, name: str) -> bool:
+    """Whether ``method`` accepts ``name`` either explicitly or via ``**kwargs``."""
+    sig = cached_signature(method)
+    if sig is None:
+        return False
+    return name in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
+
+
+class TimedTextInterface(TextInterface):
+    """Text detector whose reads run off-thread within one shared ``capabilities.timeout_s`` budget."""
+
+    engine_name = "ocr"
+    default_timeout_s = 10.0
+
+    def _busy_read_error(self) -> OpticsError:
+        return OpticsError(Code.E0401, message=f"{self.engine_name}: the previous OCR request is still running.")
+
+    def _read_wait_s(self) -> float:
+        return self._timeout_s
+
+    def _init_timeout(self, config: Any = None, *, timeout_s: float | None = None) -> None:
+        if timeout_s is None:
+            caps = (config or {}).get("capabilities") or {}
+            timeout_s = parse_timeout_s(caps, self.engine_name, default=self.default_timeout_s)
+        self._timeout_s = timeout_s
+        self._inflight = threading.Lock()
+
+    def _time_left_or_raise(self) -> float:
+        """Seconds left on the active read deadline; raises ``E0401`` once exhausted."""
+        remaining = read_time_left(self._timeout_s)
+        if remaining <= 0:
+            raise OpticsError(
+                Code.E0401,
+                message=f"{self.engine_name}: OCR request timed out after {self._timeout_s:g}s.",
+            )
+        return remaining
+
+    @contextmanager
+    def _read_deadline_scope(self):
+        existing = _read_deadline.get()
+        deadline = (time.monotonic() + self._timeout_s) if existing is None else existing
+        token = _read_deadline.set(deadline) if existing is None else None
+        try:
+            yield deadline
+        finally:
+            if token is not None:
+                _read_deadline.reset(token)
+
+    def _spawn_worker(
+        self,
+        read_fn: Callable[[Any], Any],
+        payload: Any,
+        errors: list[Exception],
+        results: list[Any],
+        done: threading.Event,
+    ) -> None:
+        def read(frame: Any) -> None:
+            try:
+                results.append(read_fn(frame))
+            except Exception as error:
+                # A traceback must not keep native/framework buffers alive on the caller's thread.
+                errors.append(error.with_traceback(None))
+            finally:
+                self._inflight.release()
+                done.set()
+
+        ctx = copy_context()
+        worker = threading.Thread(
+            target=ctx.run,
+            args=(read, payload),
+            daemon=True,
+            name=f"{self.engine_name} OCR",
+        )
+        worker.start()
+
+    def _run_bounded(self, read_fn: Callable[[Any], Any], input_data: Any) -> Any:
+        # The read slot is held here, so the worker is busy only while a read that already timed out runs.
+        with self._read_deadline_scope() as deadline:
+            if deadline - time.monotonic() <= 0 or not self._inflight.acquire(blocking=False):
+                raise self._busy_read_error()
+            try:
+                done, results, errors = threading.Event(), [], []
+                payload = input_data.copy() if isinstance(input_data, (np.ndarray, bytearray)) else input_data
+                self._time_left_or_raise()
+                self._spawn_worker(read_fn, payload, errors, results, done)
+            except BaseException:
+                self._inflight.release()
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not done.wait(remaining) or time.monotonic() >= deadline:
+                raise OpticsError(
+                    Code.E0401,
+                    message=(
+                        f"{self.engine_name}: OCR request timed out after {self._timeout_s:g}s; "
+                        "the worker call may still be running."
+                    ),
+                )
+            if errors:
+                raise errors[0]
+            return results[0]

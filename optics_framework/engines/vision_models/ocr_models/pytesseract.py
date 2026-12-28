@@ -1,17 +1,39 @@
-from optics_framework.common.text_interface import TextInterface
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.text_interface import TimedTextInterface, accepts_kwarg
 from optics_framework.common.logging_config import internal_logger
 import pytesseract
 import cv2
 
 
-class PytesseractHelper(TextInterface):
+class PytesseractHelper(TimedTextInterface):
+    engine_name = "pytesseract"
+
     def __init__(self, config=None):
+        self._init_timeout(config)
         self.pytesseract_config = "--oem 3 --psm 6"
 
     def detect_text(self, image):
+        return self._run_bounded(self._recognize, image)
+
+    def _recognize(self, image):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         _, binary_image = cv2.threshold(image, 150, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        data = pytesseract.image_to_data(binary_image, config=self.pytesseract_config, output_type=pytesseract.Output.DICT)
+        remaining = self._time_left_or_raise()
+        kwargs = {"timeout": remaining} if accepts_kwarg(pytesseract.image_to_data, "timeout") else {}
+        try:
+            data = pytesseract.image_to_data(
+                binary_image,
+                config=self.pytesseract_config,
+                output_type=pytesseract.Output.DICT,
+                **kwargs,
+            )
+        except RuntimeError as exc:
+            if "timeout" in str(exc).lower():
+                raise OpticsError(
+                    Code.E0401,
+                    message=f"{self.engine_name}: OCR request timed out after {remaining:g}s.",
+                ) from exc
+            raise
         detected_texts = []
         for i in range(len(data["text"])):
             text = data["text"][i].strip()
