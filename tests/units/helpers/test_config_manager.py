@@ -5,7 +5,8 @@ import asyncio
 import pytest
 import yaml
 
-from optics_framework.common.config_handler import config_from, load_project_yaml
+from optics_framework.common.config_handler import ProjectYamlError, config_from, load_project_yaml
+from optics_framework.common.error import Code
 from optics_framework.helper import config_manager
 
 BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
@@ -79,3 +80,42 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
+
+
+@pytest.mark.parametrize("levels", [1000, 5000])
+def test_a_project_yaml_that_nests_too_deep_is_refused_not_skipped(tmp_path, levels):
+    path = tmp_path / "api.yaml"
+    path.write_text("x: " + "[" * levels + "]" * levels + "\n", encoding="utf-8")
+    name = str(path)
+
+    with pytest.raises(ProjectYamlError, match="nests too deep") as refused:
+        load_project_yaml(name)
+    assert refused.value.code == Code.E0501
+    assert isinstance(refused.value, yaml.YAMLError)
+
+
+def test_the_editor_refuses_a_config_that_nests_too_deep_instead_of_opening_defaults(tmp_path):
+    (tmp_path / "config.yaml").write_text("x: " + "[" * 1000 + "]" * 1000 + "\n", encoding="utf-8")
+    folder = str(tmp_path)
+
+    with pytest.raises(ProjectYamlError, match="nests too deep"):
+        config_manager._load_project_config(folder)
+
+
+@pytest.mark.parametrize("text", ["project_name: [unclosed\n", "- just\n- a list\n"])
+def test_the_editor_warns_about_a_config_it_cannot_read_and_will_not_save_over_it(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    loaded = config_manager._load_project_config(str(tmp_path))
+    assert loaded.unreadable
+    assert "could not be read" in loaded.warning
+
+    editor = config_manager.ProjectConfigTUI(str(tmp_path))
+    with pytest.raises(OSError, match="left unchanged"):
+        editor._save_to_disk()
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_a_readable_config_is_not_flagged_unreadable(tmp_path):
+    (tmp_path / "config.yaml").write_text("project_name: demo\n", encoding="utf-8")
+    assert not config_manager._load_project_config(str(tmp_path)).unreadable

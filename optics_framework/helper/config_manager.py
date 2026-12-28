@@ -10,7 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, ListView, ListItem, Static
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, config_from, load_project_yaml, parse_yaml
+from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, ProjectYamlError, config_from, load_project_yaml, parse_yaml
 from optics_framework.common.error import OpticsError
 
 _CONFIG_LIST_ID = "#config-list"
@@ -24,6 +24,7 @@ class ProjectConfig(NamedTuple):
     config: Config
     refused: dict[str, Any]
     warning: str | None
+    unreadable: bool = False
 
 
 def _load_project_config(folder: str) -> ProjectConfig:
@@ -33,16 +34,23 @@ def _load_project_config(folder: str) -> ProjectConfig:
         return ProjectConfig(Config(), {}, None)
     try:
         data = load_project_yaml(path) or {}
-    except (yaml.YAMLError, OSError):
-        return ProjectConfig(Config(), {}, None)
+    except ProjectYamlError:
+        raise  # saving defaults would overwrite a file the loader refuses to read
+    except (yaml.YAMLError, OSError) as error:
+        return _unreadable(path, str(error))
     if not isinstance(data, dict):
-        return ProjectConfig(Config(), {}, None)
+        return _unreadable(path, f"top level is a {type(data).__name__}, not a mapping")
     try:
         return ProjectConfig(config_from(data), {}, None)
     except OpticsError as error:
         refused = _refused_fields(data)
         kept = {key: value for key, value in data.items() if key not in refused}
         return ProjectConfig(Config(**kept), refused, f"{error.code.value} in {path}: {error.message}")
+
+
+def _unreadable(path: str, reason: str) -> ProjectConfig:
+    """Defaults for a config.yaml that could not be read, flagged so nothing saves them over the file."""
+    return ProjectConfig(Config(), {}, f"{path} could not be read ({reason}); fix or remove it, saving now would replace it with defaults", True)
 
 
 def _refused_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -178,7 +186,7 @@ class ProjectConfigTUI(App):
         super().__init__()
         self.folder = folder
         self.config_path = _project_config_path(folder)
-        self.config, self.refused, self.warning = _load_project_config(folder)
+        self.config, self.refused, self.warning, self.unreadable = _load_project_config(folder)
         self.options = list(self.config.model_fields.keys())
         self._editing_key: str | None = None
 
@@ -295,6 +303,8 @@ class ProjectConfigTUI(App):
                 f"Error saving config: {e}"), lambda _: None)
 
     def _save_to_disk(self) -> None:
+        if self.unreadable:
+            raise OSError(f"{self.config_path} was not read, so it was left unchanged; fix or remove it first")
         # NOTE: rewriting config.yaml via yaml.safe_dump loses any YAML comments
         # the user wrote. This is acceptable for the --edit power-user path; the
         # beginner path (`optics configure`) writes a freshly rendered config.
