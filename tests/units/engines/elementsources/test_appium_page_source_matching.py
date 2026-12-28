@@ -89,3 +89,13 @@ def test_an_index_picks_that_match_of_a_repeated_name(source):
 
 def test_one_look_answers_each_element(source):
     assert source().check_elements(["Buy 101 devices", "Checkout"]) == [True, False]
+
+
+@pytest.mark.parametrize(("bounds", "displayed", "shown"), [
+    pytest.param("[0,0][200,50]", "true", True, id="on the screen"),
+    pytest.param("[0,3000][200,3050]", "true", False, id="scrolled below the screen"),
+    pytest.param("[0,0][200,50]", "false", False, id="hidden"),
+])
+def test_a_text_is_visible_only_where_the_user_sees_it(source, bounds, displayed, shown):
+    page = f'<hierarchy><t class="t" text="Total" content-desc="" resource-id="" bounds="{bounds}" displayed="{displayed}"/></hierarchy>'
+    assert source(strict=True, page=page).check_elements(["Total", "Not there"], visible=True) == [shown, False]
