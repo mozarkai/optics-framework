@@ -215,6 +215,17 @@ class TestGenerateTestFile:
             generate_test_file(folder, framework="pytest")
         assert not (csv_project / "generated").exists()
 
+    @pytest.mark.parametrize("name, written, refusal", [
+        ("elements.csv", (CSV_ELEMENTS + "caf\u00e9,//cafe\n").encode("latin-1"), "elements.csv is not UTF-8 text"),
+        ("test_cases.csv", b"test_case,test_step\nLogin Test,Login Module\n,Verify Module\n", "row 3 has steps but no test_case"),
+    ], ids=["not utf-8", "a step with no test case"])
+    def test_generation_refuses_a_project_csv_the_runner_refuses(self, csv_project, name, written, refusal):
+        (csv_project / name).write_bytes(written)
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match=f"Cannot generate: .*{refusal}"):
+            generate_test_file(folder, framework="pytest")
+        assert not (csv_project / "generated").exists()
+
     def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
         # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
         # unescaped "=".

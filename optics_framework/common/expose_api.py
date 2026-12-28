@@ -43,7 +43,7 @@ from optics_framework.common.caller_policy import (
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from
+from optics_framework.common.runner.data_reader import CsvRow, api_data_from, column_key, csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import split_store_as_params
 from optics_framework.common import utils
@@ -1258,26 +1258,26 @@ async def recent_audio(session_id: str, last: Annotated[float, Query(gt=0, le=60
 _REQUIRED_COLUMNS = {"modules_csv": ("module_name", "module_step"), "elements_csv": ("element_name",)}
 
 
-def _request_rows(text: str, field: str) -> list:
+def _request_rows(text: str, field: str) -> list[CsvRow]:
     """A request CSV's rows; a row a project file would skip is refused instead of silently dropping what it held."""
     text = text.lstrip("\ufeff")
     required = _REQUIRED_COLUMNS[field]
-    headers = {h.strip().lower() for h in next(csv.reader(io.StringIO(text)), [])}
+    headers = {column_key(h) for h in next(csv.reader(io.StringIO(text)), [])}
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
-    rows = csv_rows(io.StringIO(text))
-    for n, row in enumerate(rows, 1):
+    rows = csv_rows(io.StringIO(text), field)
+    for row in rows:
         filled = any(str(value).strip() for key, value in row.items() if key is not None)
         if filled and not all(row.get(column, "").strip() for column in required):
-            raise OpticsError(Code.E0501, message=f"{field} row {n} needs {' and '.join(required)}")
+            raise OpticsError(Code.E0501, message=f"{field} row {row.number} needs {' and '.join(required)}")
     return rows
 
 
 def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional[ModuleData], ElementData]:
     """The modules and elements the CSV text holds, parsed as a project's own CSV files are."""
     try:
-        modules = modules_from_rows(_request_rows(modules_csv, "modules_csv"))
-        elements = elements_from_rows(_request_rows(elements_csv, "elements_csv"))
+        modules = modules_from_rows(_request_rows(modules_csv, "modules_csv"), "modules_csv")
+        elements = elements_from_rows(_request_rows(elements_csv, "elements_csv"), "elements_csv")
     except (csv.Error, ValueError, KeyError, TypeError) as e:
         raise OpticsError(Code.E0501, message="The modules or elements CSV could not be read", cause=e) from e
     return (ModuleData(modules=modules) if modules else None), ElementData(elements=elements)
@@ -1286,7 +1286,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
 @app.put(
     "/v1/sessions/{session_id}/modules",
     responses={
-        400: {"description": "Modules or elements that cannot be read (E0501)"},
+        400: {"description": "Modules or elements that cannot be read (E0501, E0503)"},
         404: {"description": SESSION_NOT_FOUND},
     },
 )

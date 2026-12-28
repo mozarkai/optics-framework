@@ -62,19 +62,25 @@ devices:
         assert "Device PH2: optics live supports exactly one enabled driver; found: playwright, selenium." in " ".join(capsys.readouterr().err.split())
 
 
-    def test_a_refused_elements_file_fails_the_step_until_it_is_fixed(self):
+    @pytest.mark.parametrize("name, written, refusal", [
+        ("elements.yaml", b"Elements:\n  - start: '1'\n  - start: '2'\n  - other: '5'\n", "[E0501] {}: element 'start' is written twice"),
+        ("elements.csv", b"Element_Name,Element_ID\nother,5\n,6\n", "[E0503] {} row 3 holds a locator but no Element_Name"),
+        ("elements.csv", "Element_Name,Element_ID\nother,5\ncaf\u00e9,6\n".encode("latin-1"), "[E0503] {} is not UTF-8 text"),
+        ("elements.csv", b"Element_Name,Element_ID\nother,5\nnul\x00,6\n", "[E0503] {} holds a NUL byte"),
+    ], ids=["yaml name written twice", "csv row with no name", "csv not utf-8", "csv with a NUL byte"])
+    def test_a_refused_elements_file_fails_the_step_until_it_is_fixed(self, name, written, refusal):
         project = _project("driver_sources: []\nelements_sources: []\n")
-        elements = os.path.join(project, "elements.yaml")
-        with open(elements, "w", encoding="utf-8") as fh:
-            fh.write("Elements:\n  - start: '1'\n  - start: '2'\n  - other: '5'\n")
+        elements = os.path.join(project, name)
+        with open(elements, "wb") as fh:
+            fh.write(written)
         ctrl = LiveController(project)
         try:
             refused = ctrl.run_keyword("Evaluate ${total} ${other}+1")
             assert (refused.status, refused.recorded) == (live_mod.ActionStatus.FAIL, False)
-            assert f"[E0501] {elements}: element 'start' is written twice" in refused.message
+            assert refusal.format(elements) in refused.message
 
             with open(elements, "w", encoding="utf-8") as fh:
-                fh.write("Elements:\n  - start: '1'\n  - other: '5'\n")
+                fh.write("Elements:\n  - other: '5'\n" if name.endswith(".yaml") else "Element_Name,Element_ID\nother,5\n")
             fixed = ctrl.run_keyword("Evaluate ${total} ${other}+1")
             assert (fixed.status, fixed.value) == (live_mod.ActionStatus.PASS, 6)
         finally:

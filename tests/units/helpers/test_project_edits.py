@@ -233,6 +233,29 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
     assert (positional, named) == (["${user}"], {"offset_x": "5"})
 
 
+ADD_PRESS = {"add": "steps", "module": "Login", "steps": [
+    {"keyword": "Enter Text", "params": {"element": "${user}", "text": "standard user"}}]}
+LOGIN_READ = ({}, {"Login": [("Launch App", []), ("Enter Text", ["${user}", "standard user"])]}, {})
+
+
+@pytest.mark.parametrize("files, change, read", [
+    ({"modules.csv": "Module Name,Module Step,Param 1,Param 2\nLogin,Launch App,,\n"}, ADD_PRESS, LOGIN_READ),
+    ({"modules.csv": "module-name,module-step,param-1,param-2\nLogin,Launch App,,\n"}, ADD_PRESS, LOGIN_READ),
+    ({"modules.csv": "module_name,module_step,param1\nLogin,Launch App,\n"}, ADD_PRESS, LOGIN_READ),
+    ({"modules.csv": "module_name,module_step,param_1,,\nLogin,Launch App,,,\n"}, ADD_PRESS, LOGIN_READ),
+    ({"modules.csv": "module_name,module_step\nLogin,Launch App\n", "elements.csv": "Element Name,Element ID\nhome,//home\n"},
+     {"add": "element", "name": "user", "locators": ["css=#user", "//input"]},
+     ({}, {"Login": [("Launch App", [])]}, {"home": ["//home"], "user": ["css=#user", "//input"]})),
+    ({"modules.csv": "module_name,module_step\nLogin,Launch App\nHome,Launch App\n", "test_cases.csv": "Test Case,Test Step\nSmoke,Home\n"},
+     {"add": "test_step", "test_case": "Smoke", "module": "Login"},
+     ({"Smoke": ["Home", "Login"]}, {"Login": [("Launch App", [])], "Home": [("Launch App", [])]}, {})),
+], ids=["spaced", "hyphenated", "param1", "padded header", "spaced elements", "spaced test cases"])
+def test_a_csv_header_the_runner_reads_gets_rows_it_reads_back(tmp_path, files, change, read):
+    reply = edits(files, [change])
+    assert reply.status_code == 200, reply.text
+    assert saved(tmp_path, files, reply) == read
+
+
 @pytest.mark.parametrize("files, change, names", [
     (MODULE_FILES["csv"], {"add": "steps", "module": "Type", "steps": [{"keyword": "Enter Text", "params": {"element": "${pw}", "text": "@:hunter2"}}]}, ["@:"]),
     (MODULE_FILES["csv"], {"add": "element", "name": "token", "locators": ["@:abc123"]}, ["@:"]),
