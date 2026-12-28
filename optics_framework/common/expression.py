@@ -384,10 +384,12 @@ def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
 
 def _closing(text: str, start: int) -> int | None:
     """The end of the literal or backtick-quoted name opened at ``start``, or ``None`` when nothing closes it."""
-    quote, at = text[start], start + 1
+    triple = text[start:start + 3] in ("'''", '"""')
+    quote = text[start:start + 3] if triple else text[start]
+    at = start + len(quote)
     while at < len(text):
-        if text[at] == quote:
-            return at + 1
+        if text.startswith(quote, at):
+            return at + len(quote)
         at += 2 if text[at] == "\\" and quote != "`" else 1
     return None
 
