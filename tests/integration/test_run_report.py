@@ -1,3 +1,4 @@
+import _thread
 import io
 import os
 import signal
@@ -270,6 +271,30 @@ def test_a_live_tree_shows_the_running_step_while_it_waits_for_http(tmp_path, sl
     finally:
         slow_api.release.set()
         watcher.join(timeout=30)
+
+
+def test_a_live_tree_lets_go_of_the_console_when_the_run_is_stopped_in_process(tmp_path, slow_api, monkeypatch):
+    terminal = io.StringIO()
+    console = Console(file=terminal, width=120, height=20, force_terminal=True, force_interactive=True,
+                      legacy_windows=False)
+    monkeypatch.setattr(printers, "get_console", lambda: console)
+
+    def stop_when_called():
+        if slow_api.called.wait(60):
+            _thread.interrupt_main()
+        slow_api.release.set()
+    stopper = threading.Thread(target=stop_when_called, daemon=True)
+    stopper.start()
+    folder = str(tmp_path)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_project(folder, output=OutputMode.TREE)
+    finally:
+        stopper.join(timeout=30)
+
+    shown = len(terminal.getvalue())
+    console.print("after the run")
+    assert "TC Hang" not in terminal.getvalue()[shown:], "a stopped run must not keep redrawing its tree"
 
 
 def _unreachable_appium(tmp_path) -> None:
