@@ -443,6 +443,12 @@ class _Pool:
             self._note(device.name, f"lost: {gone}")
         for event in held:
             self._commit(event)
+        if self.split and not any(event.entity_type == EntityType.TEST_CASE and event.name == case for event in held):
+            # The device ended in the case's own setup, so no event tells of the case itself.
+            self.report.plan_run(
+                device.name, [planned for planned in self.plan if planned.name == case],
+                start_error=f"{device.name} was lost before this test case started: {gone}" if gone and not self.stopping else None,
+                start_code=Code.E0106.value)
 
     def _note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
         self.notes[device].append(message + (f" [{code}]" if code else ""))
