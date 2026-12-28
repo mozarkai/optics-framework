@@ -421,7 +421,12 @@ def _driver_on(page, server_url, capabilities):
 
 def test_a_long_press_that_opens_an_alert_the_session_keeps_open_passes(tmp_path, server_url):
     page = tmp_path / "alert.html"
-    page.write_text("""<button id="first" onpointerdown="alert('Edit?')">First</button><button id="second">Second</button><script>
+    # The page is busy when the hold ends, so the alert opens while the driver waits for the page's due timers.
+    page.write_text("""<button id="first">First</button><button id="second">Second</button><script>
+        document.getElementById("first").addEventListener("pointerdown", () => {
+          setTimeout(() => { const end = performance.now() + 600; while (performance.now() < end); }, 50);
+          setTimeout(() => alert("Edit?"), 100);
+        });
         document.getElementById("second").addEventListener("pointerdown", () => { window.pressed = true; });
     </script>""", encoding="utf-8")
     driver = _driver_on(page, server_url, {"unhandledPromptBehavior": "ignore"})
@@ -429,6 +434,7 @@ def test_a_long_press_that_opens_an_alert_the_session_keeps_open_passes(tmp_path
     try:
         driver.long_press(browser.find_element("id", "first"), 0.2)
         browser.switch_to.alert.accept()
+        assert browser.execute("getTimeouts")["value"]["script"] == 30000
         driver.long_press(browser.find_element("id", "second"), 0.2)
         assert browser.execute_script("return window.pressed") is True
     finally:
