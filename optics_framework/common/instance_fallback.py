@@ -73,15 +73,20 @@ class InstanceFallback(BaseModel, Generic[T]):
                     f"Attempted to call '{attr}' but no valid instances exist.")
                 return None
             last_exception = None
-            for instance in self.instances:
+            for position, instance in enumerate(self.instances):
                 self.current_instance = instance
                 try:
                     method = getattr(instance, attr)
                     return method(*args, **kwargs)
                 except Exception as e:
                     last_exception = e
-                    internal_logger.error(
-                        f"Error calling '{attr}' on {instance}: {e}")
+                    if position + 1 < len(self.instances):
+                        internal_logger.warning(
+                            f"'{attr}' failed on {type(instance).__name__}, "
+                            f"trying {type(self.instances[position + 1]).__name__}: {e}")
+                    else:
+                        internal_logger.error(
+                            f"Error calling '{attr}' on {type(instance).__name__}: {e}")
             self.current_instance = None
             if last_exception:
                 raise last_exception
