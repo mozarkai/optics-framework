@@ -75,9 +75,11 @@ def _named_texts(value: Any) -> tuple[set[str], set[str], bool]:
     since an item that names none is one whole.
     """
     if isinstance(value, list):
-        items = [_named_texts(item) for item in value]
-        texts = {text for whole, _, _ in items for text in whole}
-        names_one = any(names for _, _, names in items)
+        texts, names_one = set(), False
+        for item in value:
+            whole, _, names = _named_texts(item)
+            texts |= whole
+            names_one = names_one or names
         return texts, texts if names_one else set(), names_one
     if not isinstance(value, dict):
         text = scalar_text(value)
