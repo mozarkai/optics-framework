@@ -865,7 +865,7 @@ def test_swipe_element_scrolls_the_page(bridge, chrome):
 
 
 # A minute's hold in 0.6 s.
-QUICK_HOLDS = "self.opticsDelay = delay; delay = (ms) => self.opticsDelay(ms > 20000 ? ms / 100 : ms)"
+QUICK_HOLDS = "self.opticsDelay = delay; delay = (ms) => self.opticsDelay(ms > 1000 ? ms / 100 : ms)"
 
 
 @pytest.mark.parametrize(("duration", "clock"), [("0.6", "null"), ("60", QUICK_HOLDS)], ids=["a short hold", "the longest hold"])
