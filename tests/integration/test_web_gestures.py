@@ -88,10 +88,10 @@ def config(request):
     return CONFIG.format(driver=driver, name=request.param)
 
 
-def _project(tmp_path, config, steps):
+def _project(tmp_path, config, steps, url=GESTURES_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Gestures,Launch App,{GESTURES_URL}",
+        f"Open Gestures,Launch App,{url}",
         *(f"Gestures,{step}" for step in steps),
         "Close Gestures,Close And Terminate App",
     ]
@@ -123,6 +123,30 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
         "Switch Window,Gestures",
         "Assert Presence,Released after opening help,5",
     ])
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize(("during_the_hold", "shown"), [
+    pytest.param("setTimeout(() => { const end = performance.now() + 900; while (performance.now() < end); }, 300)",
+                 "Editing then released", id="the page freezes until after the release is due"),
+    pytest.param("setTimeout(() => alert('Edit?'), 700)", "Editing then released", id="the page shows a dialog"),
+    pytest.param("window.setTimeout = () => 0", "Editing then released", id="the page runs no more timers"),
+    pytest.param("setTimeout(() => location.reload(), 700)", "Waiting", id="the page reloads"),
+])
+def test_a_long_press_counts_and_ends_whatever_the_page_does_during_it(tmp_path, during_the_hold, shown):
+    _require_chromium()
+    page = tmp_path / "hold.html"
+    page.write_text(f"""<!doctype html><button>Hold to edit</button><p id="shown">Waiting</p><script>
+        const shown = document.getElementById("shown");
+        let timer;
+        document.addEventListener("pointerdown", () => {{
+          timer = setTimeout(() => {{ shown.textContent = "Editing"; }}, 600);
+          {during_the_hold};
+        }});
+        document.addEventListener("pointerup", () => {{ clearTimeout(timer); shown.textContent += " then released"; }});
+    </script>""", encoding="utf-8")
+    config = CONFIG.format(name="playwright", driver=DRIVERS["playwright"] + "        action_timeout_ms: 6000\n")
+    project = _project(tmp_path, config, ["Long Press Element,Hold to edit", f"Assert Presence,{shown},3"], url=page.as_uri())
     assert run_project(project, use_printer=False) is True
 
 
