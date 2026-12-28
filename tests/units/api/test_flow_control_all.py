@@ -175,6 +175,12 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", path, "tier == 'gold';select=email") == ["ana@birch.example"]
 
+    def test_a_file_with_a_very_long_cell_is_read(self, tmp_path, flow_control):
+        photo = "x" * 200_000
+        (tmp_path / "people.csv").write_text(f"email,photo\nana@birch.example,{photo}\n")
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        assert flow_control.read_data("e", "people.csv", "select=email,photo") == ["ana@birch.example", photo]
+
 
 _ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
 

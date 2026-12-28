@@ -27,6 +27,7 @@ from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
 )
+import csv
 import time
 import warnings
 
@@ -1923,6 +1924,9 @@ def _csv_rows(source: Any, name: str) -> "pd.DataFrame":
     """A CSV's rows under its header. A field past the header, such as the empty one a trailing comma adds,
     is dropped, whichever rows have one: pandas would otherwise read the first column as the index and shift
     every column by one, and its C parser refuses a row longer than the first."""
+    # The Python parser reads through csv, which refuses a cell over 128 KB unless told otherwise; the most a C long holds
+    # on every platform.
+    csv.field_size_limit(2**31 - 1)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", pd.errors.ParserWarning)
         rows = pd.read_csv(source, dtype=str, keep_default_na=False, index_col=False, engine="python")
