@@ -200,6 +200,7 @@ class Session:
         self.device: Optional[str] = None
         self.idle = IdleDevices()
         self.cancel_event = threading.Event()
+        self._error_lock = threading.Lock()
         self.audio: Optional[SessionAudio] = None
         self.driver: Any = None
         self.timeline = Timeline()
@@ -331,7 +332,7 @@ class Session:
         self.elements = elements
         self.apis = apis
         self.templates = templates
-        self.error_definitions = error_definitions
+        self.error_definitions = error_definitions if error_definitions is not None else ErrorDefinitions()
         self.request_template_overrides: Dict[str, str] = {}
         self.inline_templates: Dict[str, str] = {}
         self._template_resolver = SessionTemplateResolver(self)

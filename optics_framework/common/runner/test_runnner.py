@@ -1340,6 +1340,7 @@ class PytestRunner(TestRunner):
         )
         self._guard = SetupGuard()
         self._stop: Optional[BaseException] = None
+        self._end_of_run_captured = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._active_future: Optional[Future] = None
         self._loop_lock = threading.Lock()
@@ -1358,9 +1359,17 @@ class PytestRunner(TestRunner):
     def _save_failure_elements(self, test_case: str, step: str) -> None:
         pass
 
+    async def _capture_end_of_run_once(self) -> None:
+        if self._end_of_run_captured:
+            return
+        self._end_of_run_captured = True
+        await self._capture_end_of_run_artifacts()
+
     async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
         with test_context.case_scope(test_case):
             node = self._cases.get(test_case) or TestCaseNode(name=test_case)
+            if not dry_run and node.kind is CaseKind.SUITE_TEARDOWN:
+                await self._capture_end_of_run_once()
             skip = self._guard.reason(node.kind) or self._case_start_skip(node.kind)
             if skip is not None:
                 await self._skip_test_case(node, skip)
@@ -1414,6 +1423,7 @@ class PytestRunner(TestRunner):
         """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
         self._guard = SetupGuard()
         self._stop = None
+        self._end_of_run_captured = False
         use_secrets(self.elements.secrets)
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
@@ -1476,15 +1486,20 @@ def runner():
                         self._loop = None
                         if self._active_future is not None:
                             self._active_future.cancel()
+            if not dry_run and self._stop is None:
+                await self._capture_end_of_run_once()
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
             self._log_summaries()
         if self._stop is not None:
             raise self._stop
 
+        succeeded = result == 0 and not any(
+            case.status in ("FAIL", "ERROR") for case in self.result_printer.test_state.values()
+        )
         log, log_msg, status, msg = (
             (internal_logger.info, "Pytest execution completed successfully", EventStatus.PASS, "Pytest execution completed")
-            if result == 0
+            if succeeded
             else (internal_logger.error, _PYTEST_FAILED, EventStatus.FAIL, _PYTEST_FAILED)
         )
         log(log_msg)
