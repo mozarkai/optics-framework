@@ -530,18 +530,19 @@ def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Ex
     return ElementNotFound(element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint)
 
 
-def _assert_miss(
-    elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
-) -> OpticsError:
+def _assert_miss(state: "_AssertState") -> OpticsError:
+    if state.blind is not None:
+        return state.blind
+    elements, parsed, effective = state.elements, state.parsed, state.effective
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
     if first is not None:
         return ElementNotFound(elements[first[0]], cause=first[1])
-    hint = OCR_NOT_TRIED_MSG if ocr_skipped else None
+    hint = OCR_NOT_TRIED_MSG if state.ocr_skipped else None
     if len(missing) == 1:
         return ElementNotFound(elements[missing[0]], cause=state.last_exception, hint=hint)
-    return OpticsError(Code.E0201, message=_absent([elements[i] for i in missing], rule), cause=state.last_exception, hint=hint)
+    return OpticsError(Code.E0201, message=_absent([elements[i] for i in missing], state.rule), cause=state.last_exception, hint=hint)
 
 
 def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
@@ -694,6 +695,10 @@ class _AssertState:
     visible: bool
     rule: str
     deadline: float
+    parsed: list[tuple[str, bool]]
+    effective: list[str]
+    ocr_skipped: bool
+    blind: OpticsError | None = None
     first_round: bool = True
     last_vision: float | None = None
     last_exception: Exception | None = None
@@ -1138,10 +1143,43 @@ class StrategyManager:
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
 
-    def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
+    def assert_any(self, groups: list[tuple[str, list[str]]], timeout: float, visible: bool = False):
+        """Assert that one element of ``groups``, each with its element type, is present, or ``visible``.
+
+        Each round looks for every group, so a group that is not on the screen never holds up one that is.
+        """
+        self.require_screen()
+        method_name = "assert_elements_visible" if visible else "assert_elements"
+        deadline = time.monotonic() + timeout
+        states: list["_AssertState"] = []
+        misses: list[OpticsError] = []
+        for element_type, elements in groups:
+            try:
+                states.append(self._start_assert(elements, element_type, timeout, deadline, "any", method_name))
+            except NoLocatorSource as e:
+                misses.append(e)
+        result = self._poll_rounds(states, deadline)
+        if result is not None:
+            return result
+        misses = [_assert_miss(state) for state in states] or misses
+        for miss in misses:
+            if _is_blind(miss):  # A blind camera says more than "not on the screen".
+                raise miss
+        raise misses[0]
+
+    def _assert(self, elements: list, element_type: str, timeout: float, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()
-        rule = checked_rule(rule)
+        deadline = time.monotonic() + timeout
+        state = self._start_assert(elements, element_type, timeout, deadline, checked_rule(rule), method_name)
+        result = self._poll_rounds([state], deadline)
+        if result is None:
+            raise _assert_miss(state)
+        return result
+
+    def _start_assert(
+        self, elements: list, element_type: str, timeout: float, deadline: float, rule: str, method_name: str
+    ) -> "_AssertState":
         execution_logger.info(
             f"Asserting ({method_name}) elements: {elements} with rule: {rule} and timeout: {timeout}s")
 
@@ -1165,24 +1203,42 @@ class StrategyManager:
             # OCR with no engine fails at once, and its error would hide the native lookups' miss.
             strategies = native
 
-        state = _AssertState(
+        return _AssertState(
             elements, dict.fromkeys(effective_elements, False), strategies,
-            visible=method_name == "assert_elements_visible", rule=rule, deadline=time.monotonic() + timeout,
+            visible=method_name == "assert_elements_visible", rule=rule, deadline=deadline,
+            parsed=parsed, effective=effective_elements, ocr_skipped=ocr_skipped,
         )
-        while state.strategies:
-            round_start = time.monotonic()
-            result = self._assert_round(state)
-            if result is not None:
-                return result
-            state.first_round = False
-            now = time.monotonic()
-            if now >= state.deadline:
-                break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
 
-        for strategy in state.strategies:
-            execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
-        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+    def _poll_rounds(self, states: list["_AssertState"], deadline: float) -> tuple[bool, str, np.ndarray | None] | None:
+        """Give each state one look per round; the first result, or None once ``deadline`` passes."""
+        while looking := [state for state in states if state.strategies]:
+            round_start = time.monotonic()
+            for state in looking:
+                result = self._look_once(state)
+                if result is not None:
+                    return result
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), deadline - now))
+
+        for state in states:
+            for strategy in state.strategies:
+                execution_tracer.log_attempt(strategy, str(state.elements), "fail", error="Elements not found.")
+        return None
+
+    def _look_once(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
+        try:
+            return self._assert_round(state)
+        except OpticsError as e:
+            if not _is_blind(e):
+                raise
+            # Only this state's lookups need the camera; the others go on.
+            state.blind = e
+            state.strategies.clear()
+            return None
+        finally:
+            state.first_round = False
 
     def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""

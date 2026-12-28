@@ -261,6 +261,7 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return True
 
+    @utils.looks_for_any_locator
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
@@ -278,6 +279,7 @@ class Verifier:
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_presence"))
 
+    @utils.looks_for_any_locator
     def assert_visibility(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts that elements are actually rendered/visible on screen right now -- distinct
@@ -324,41 +326,37 @@ class Verifier:
         self._handle_result(result, timestamps, event_name, fail, rule, method_name)
         return result
 
-    def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+    def _group_elements_by_type(self, elements_list: list) -> List[Tuple[str, List[str]]]:
+        """Group elements by their type (Text, XPath, Image); ``text_only:`` ones apart, as only they need OCR."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
-        return {
-            'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
-            'XPath': [el for el in elements_list if types[el] == 'XPath'],
-            'Image': [el for el in elements_list if types[el] == 'Image'],
-        }
+        texts = [el for el in elements_list if types[el] in ('Text', 'CSS')]
+        groups = [
+            ('Text', [el for el in texts if not utils.parse_text_only_prefix(el)[1]]),
+            ('Text', [el for el in texts if utils.parse_text_only_prefix(el)[1]]),
+            ('XPath', [el for el in elements_list if types[el] == 'XPath']),
+            ('Image', [el for el in elements_list if types[el] == 'Image']),
+        ]
+        return [(elem_type, group) for elem_type, group in groups if group]
 
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
-        """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
-        result_parts, timestamps, misses = [], [], []
+    def _process_element_groups(self, groups: List[Tuple[str, List[str]]], timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
+        """Look for every group within one shared deadline; under ``any`` the first group on the screen is enough."""
+        timestamps: list = []
+        if not groups:
+            return [], timestamps
+        if rule == "any":
+            found = self.strategy_manager.assert_any(groups, timeout, visible=method_name == "assert_visibility")
+            return [self._record_look(found, timestamps)], timestamps
+
         deadline = time.monotonic() + timeout
-
-        for elem_type, elem_group in grouped_elements.items():
-            if not elem_group:
-                continue
-            try:
-                status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
-            except OpticsError as e:
-                if rule != "any" or not _is_miss(e):
-                    raise
-                misses.append(e)
-                continue
-            result_parts.append(status)
-            if rule == "any" and status:
-                break
-
-        if misses and not any(result_parts):
-            raise misses[0]
+        look = getattr(self.strategy_manager, method_name)
+        result_parts = [
+            self._record_look(look(group, elem_type, max(0.0, deadline - time.monotonic()), rule), timestamps)
+            for elem_type, group in groups
+        ]
         return result_parts, timestamps
 
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
-        status, timestamp, annotated_frame = getattr(self.strategy_manager, method_name)(
-            elements, element_type, max(0.0, deadline - time.monotonic()), rule)
+    def _record_look(self, look: tuple, timestamps: list) -> bool:
+        status, timestamp, annotated_frame = look
         if timestamp:
             timestamps.append(timestamp)
         if annotated_frame is not None:
