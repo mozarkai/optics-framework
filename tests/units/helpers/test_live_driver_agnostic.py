@@ -4,11 +4,13 @@ import tempfile
 import textwrap
 import threading
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from prompt_toolkit.keys import Keys
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.helper import cli, live_tui
 from optics_framework.helper import live as live_mod
 from optics_framework.helper.live import LiveController
 
@@ -79,6 +81,32 @@ devices:
             assert (fixed.status, fixed.value) == (live_mod.ActionStatus.PASS, 6)
         finally:
             ctrl.teardown()
+
+
+class TestCaptureResponses:
+    @pytest.mark.parametrize(("capabilities", "flag", "offered"), [
+        ("{platformName: Android}", ["--capture-responses"], True),
+        ("{platformName: Android}", [], False),
+        ("{platformName: Android, capture_responses: false}", ["--capture-responses"], False),
+    ], ids=["Android with --capture-responses", "Android without it", "Android whose config turns capture off"])
+    def test_optics_live_capture_responses_lets_wait_for_response_read_android_responses(self, monkeypatch, capabilities, flag, offered):
+        d = _project(f"""
+driver_sources:
+  - appium: {{enabled: true, capabilities: {capabilities}}}
+elements_sources:
+  - appium_find_element: {{enabled: true}}
+""")
+        seen = []
+
+        def tui(controller):
+            seen.append(controller.session.driver.active_instance.supports("wait_for_response"))
+            return SimpleNamespace(run=lambda: None)
+
+        monkeypatch.setenv("OPTICS_NO_UPDATE_CHECK", "1")
+        monkeypatch.setattr(live_tui, "LiveTUI", tui)
+        with patch.object(cli.sys, "argv", ["optics", "live", d, *flag]):
+            cli.main()
+        assert seen == [offered]
 
 
 class TestApiOnlyLiveMode:

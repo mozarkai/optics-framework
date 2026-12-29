@@ -3,7 +3,10 @@
 import csv
 import io
 import json
+import os
 import pathlib
+import subprocess
+import sys
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -12,6 +15,7 @@ pytest.importorskip("selenium")
 
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.generate import generate_test_file  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
 from tests.integration import network_checks  # noqa: E402
 from tests.integration.network_shop import COOKIE, SECRET_KEY, SECRET_NUMBER, SECRET_VALUE, TICKET  # noqa: E402
@@ -213,6 +217,26 @@ async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monk
             )
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+async def test_an_mcp_session_without_capture_responses_names_it_where_wait_for_response_is_refused(server_url, monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper.mcp_server import build_server
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool(
+            "start_session", {"driver": "selenium", "url": server_url, "capabilities": {**CAPABILITIES, "browserURL": STORE_URL}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            refused = await client.call_tool("run_keyword", {
+                "session_id": session_id, "keyword": "wait_for_response", "params": {"url": "/api/orders"},
+            }, raise_on_error=False)
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "Next: Start a new session with capabilities.capture_responses: true" in refused.content[0].text
 
 
 def test_a_journey_moves_between_windows(tmp_path, server_url):
@@ -431,10 +455,11 @@ def _sources(capabilities):
     }
 
 
-def _network_project(tmp_path, browser_server, shop, steps):
+def _network_project(tmp_path, browser_server, shop, steps, capture=True):
     url, capabilities = browser_server
     # JSON is YAML, and the doubled braces survive _project's format().
-    config = json.dumps(_sources({**capabilities, "capture_responses": True})).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+    config = json.dumps(_sources({**capabilities, **({"capture_responses": True} if capture else {})}))
+    config = config.replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
     return _project(tmp_path, url, steps, config=config, launch_url=f"{shop}/network.html")
 
 
@@ -496,6 +521,31 @@ def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, browser_
     ])
 
     assert run_project(project, use_printer=False) is True
+
+
+# The page fetched /api/orders itself on arrival (n=1), so n=2 is the press's response.
+PRESS_AND_WAIT = ["Press Element,Load orders", "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2"]
+
+
+def test_a_journey_reads_the_response_it_waits_for_with_no_capture_responses_in_its_config(tmp_path, browser_server, shop):
+    project = _network_project(tmp_path, browser_server, shop, PRESS_AND_WAIT, capture=False)
+
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_a_generated_suite_reads_the_response_it_waits_for_with_no_capture_responses_in_its_config(tmp_path, server_url, shop, framework):
+    project = _network_project(tmp_path, (server_url, CAPABILITIES), shop, PRESS_AND_WAIT, capture=False)
+    # One test case: a generated Robot suite sets Optics up again for each test case, and with it the browser.
+    pathlib.Path(project, "test_cases", "test_cases.csv").write_text("test_case,test_step\nShop,Open Store\nShop,Journey\n", encoding="utf-8")
+    generate_test_file(project, framework=framework)
+    suite = next(pathlib.Path(project, "generated", "Tests").glob("test_*.*"))
+    command = {"pytest": ["pytest", "-q", "-p", "no:cacheprovider", "--no-cov"],
+               "robot": ["robot", "--output", "NONE", "--log", "NONE", "--report", "NONE"]}[framework]
+    ran = subprocess.run([sys.executable, "-m", *command, suite.name], cwd=suite.parent, capture_output=True, text=True,
+                         env={**os.environ, "OPTICS_NO_UPDATE_CHECK": "1"}, timeout=300)
+
+    assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
 
 
 def test_wait_filters_the_status_and_method_and_reports_the_response_seen(tmp_path, browser_server, shop):
