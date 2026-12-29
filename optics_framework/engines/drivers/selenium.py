@@ -12,7 +12,6 @@ from selenium.common.exceptions import (
     ElementClickInterceptedException,
     ElementNotInteractableException,
     InvalidSessionIdException,
-    NoSuchElementException,
     NoSuchWindowException,
     TimeoutException,
     WebDriverException,
@@ -30,7 +29,6 @@ except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
     _SeleniumClientConfig = None  # type: ignore[assignment, misc]
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 from optics_framework.common import test_context
@@ -611,10 +609,20 @@ class SeleniumDriver(DriverInterface):
         if element.tag_name.lower() != "select":
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
-        try:
-            Select(element).select_by_visible_text(option)
-        except NoSuchElementException as exc:
-            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+        # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same, trimmed.
+        # The matched options themselves are clicked, so a page that adds or removes options meanwhile cannot shift the choice.
+        matches = self.require_webdriver().execute_script(
+            "return Array.from(arguments[0].options).filter(o => o.label.trim() === arguments[1].trim());", element, option,
+        )
+        if not matches:
+            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
+        # A multiple select takes every option of that label, as Select.select_by_visible_text did; a single one, the first.
+        chosen = matches if element.get_attribute("multiple") is not None else matches[:1]
+        if not all(match.is_enabled() for match in chosen):  # a disabled option, or any option of a disabled dropdown
+            raise OpticsError(Code.E0201, f"Could not select option {option!r}: the option or its dropdown is disabled")
+        for match in chosen:
+            if not match.is_selected():
+                match.click()
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
