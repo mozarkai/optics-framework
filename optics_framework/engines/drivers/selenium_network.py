@@ -374,15 +374,13 @@ class BidiNetworkSource:
 
         async def read_body() -> Optional[bytes]:
             nonlocal read
-            if unread:
-                return None
             read = True
             return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
 
         async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
             return RawResponse(
                 str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
-                _headers(response), read_body, redirected,
+                _headers(response), None if unread else read_body, redirected,
             )
 
         try:

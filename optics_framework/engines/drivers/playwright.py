@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
@@ -603,7 +603,7 @@ class Playwright(DriverInterface):
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", self._request_ended)
+        page.on("requestfailed", self._on_request_failed)
         page.on("response", self._on_response)
         page.on("framenavigated", self._on_frame_navigated)
 
@@ -626,24 +626,34 @@ class Playwright(DriverInterface):
         elif request.is_navigation_request():
             self._documents.add(request)
 
-    async def _on_frame_navigated(self, frame: Frame):
-        """Report the responses that ``frame``'s last document had begun to get when it left: Chromium says no more of them.
+    # These three pick their requests as the event comes and leave only the report, the coroutine they return, for later:
+    # by then the next document's own requests can have been answered.
+    def _on_frame_navigated(self, frame: Frame) -> Awaitable[None] | None:
+        """Report the responses that ``frame``'s last document had begun to get when it left: Chromium may say no more of them.
 
         The event also comes when a page only changes its URL, so it counts once the next document's answer has begun.
         """
         arrived = [request for request in self._documents if request.frame is frame]
         if not arrived:
-            return
+            return None
         self._documents.difference_update(arrived)
         left = [request for request in self._answered if request.frame is frame]
-        for request, start in [(request, self._request_ended(request)) for request in left]:
+        return self._report_unread([(request, self._request_ended(request)) for request in left])
+
+    async def _report_unread(self, left: list[tuple[Request, RequestStart | None]]) -> None:
+        for request, start in left:
             if start is not None:
                 await self._report_response(start, request, unread=True)
 
-    async def _on_request_finished(self, request: Request):
+    def _on_request_failed(self, request: Request) -> Awaitable[None] | None:
+        """Report a response that ends while the next document arrives: Chromium may drop it just before the page changes."""
+        left = request in self._answered and any(document.frame is request.frame for document in self._documents)
         start = self._request_ended(request)
-        if start is not None:
-            await self._report_response(start, request)
+        return self._report_response(start, request, unread=True) if left and start is not None else None
+
+    def _on_request_finished(self, request: Request) -> Awaitable[None] | None:
+        start = self._request_ended(request)
+        return None if start is None else self._report_response(start, request)
 
     async def _report_response(self, start: RequestStart, request: Request, *, unread: bool = False) -> None:
         async def describe() -> RawResponse | None:
@@ -652,8 +662,6 @@ class Playwright(DriverInterface):
                 return None
 
             async def read() -> bytes | None:
-                if unread:
-                    return None
                 try:
                     return await response.body()
                 except PlaywrightError:
@@ -661,7 +669,8 @@ class Playwright(DriverInterface):
 
             return RawResponse(
                 response.url, request.method, response.status,
-                dict(response.headers) if unread else await response.all_headers(), read, request.redirected_to is not None,
+                dict(response.headers) if unread else await response.all_headers(), None if unread else read,
+                request.redirected_to is not None,
             )
 
         try:

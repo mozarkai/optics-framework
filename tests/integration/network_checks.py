@@ -22,10 +22,13 @@ invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
 CANCELLED_EARLY = (
     "fetch('/api/slow', {signal: stop.signal}).catch(() => 0); setTimeout(() => { stop.abort(); leave(); }, 50);", "/api/slow",
 )
-cancelled_requests = pytest.mark.parametrize("script,url", [
+# A page that leaves while a stream is still coming.
+OPEN_STREAM = "fetch('/api/stream').then(leave);", "/api/stream"
+unclaimed_requests = pytest.mark.parametrize("script,url", [
     CANCELLED_EARLY,
     ("fetch('/api/stream', {signal: stop.signal}).then(() => { stop.abort(); leave(); });", "/api/stream"),
-], ids=["before its answer", "after its answer"])
+    OPEN_STREAM,
+], ids=["cancelled before its answer", "cancelled after its answer", "a stream"])
 
 decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
@@ -109,7 +112,7 @@ def check_a_response_is_claimed_when_the_page_leaves_on_it(sdk):
     assert sdk.wait_for_response("/api/orders", timeout="5")["body"]["items"] == ["tea", "milk", "rice"]
 
 
-def check_a_request_the_page_cancelled_is_not_claimed_when_it_leaves(sdk, script, url):
+def check_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(sdk, script, url):
     sdk.execute_script(
         f"const stop = new AbortController(), leave = () => {{ location.href = '/network.html?welcome'; }}; {script} null"
     )

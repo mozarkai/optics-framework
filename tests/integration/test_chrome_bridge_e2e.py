@@ -1398,9 +1398,9 @@ def test_a_response_is_claimed_when_the_page_leaves_on_it(orders_sdk):
     network_checks.check_a_response_is_claimed_when_the_page_leaves_on_it(orders_sdk)
 
 
-@network_checks.cancelled_requests
-def test_a_request_the_page_cancelled_is_not_claimed_when_it_leaves(orders_sdk, script, url):
-    network_checks.check_a_request_the_page_cancelled_is_not_claimed_when_it_leaves(orders_sdk, script, url)
+@network_checks.unclaimed_requests
+def test_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(orders_sdk, script, url):
+    network_checks.check_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(orders_sdk, script, url)
 
 
 def test_a_new_url_on_the_same_page_keeps_the_body(orders_sdk):

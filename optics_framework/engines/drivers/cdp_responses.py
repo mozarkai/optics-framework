@@ -122,7 +122,7 @@ class CdpResponses:
             return
         for left_id, pending in tuple(self._pending.items()):
             if pending.document[0] == frame and pending.document[1] != loader and pending.response is not None:
-                self._store(left_id, pending, pending.response, lambda _request_id: None)
+                self._store(left_id, pending, pending.response, None)
                 del self._pending[left_id]
 
     def _update(
@@ -138,7 +138,7 @@ class CdpResponses:
             self._pending.pop(request_id, None)
 
     def _store(
-        self, request_id: str, pending: _Pending, response: dict[str, Any], read_body: ReadBody,
+        self, request_id: str, pending: _Pending, response: dict[str, Any], read_body: ReadBody | None,
         *, redirected: bool = False,
     ) -> None:
         url, status = response.get("url"), response.get("status")
@@ -149,6 +149,6 @@ class CdpResponses:
         body_size = 0 if pending.empty_body else pending.decoded_bytes or None
         raw = RawResponse(
             url, pending.method, int(status), headers,
-            lambda: read_body(request_id), redirected, body_size,
+            read_body and (lambda: read_body(request_id)), redirected, body_size,
         )
         self._capture.record_response(pending.start, raw)
