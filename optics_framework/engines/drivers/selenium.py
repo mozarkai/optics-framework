@@ -304,14 +304,13 @@ class SeleniumDriver(DriverInterface):
         return self.driver
 
     def _prepare_downloads(self, browser: str, options: Any) -> None:
-        """Send a local Chrome's downloads to a folder of this session; ask any other server to keep them for it."""
+        """Learn where a local Chrome downloads: the folder its capabilities name, else one of this session's own."""
         # A remote caller's server URL is only reached through the checked executor, so it is never probed here.
         if browser == "chrome" and not self._is_remote_caller() and is_local_driver_server(self.selenium_server_url):
-            folder = FolderDownloads()
+            prefs = options.experimental_options.get("prefs", {})
+            folder = FolderDownloads(prefs.get("download.default_directory"))
             self._downloads = folder
-            options.add_experimental_option("prefs", {**options.experimental_options.get("prefs", {}), **folder.prefs()})
-        elif "se:downloadsEnabled" not in options.capabilities:
-            options.set_capability("se:downloadsEnabled", True)
+            options.add_experimental_option("prefs", {**folder.prefs(), **prefs})
 
     def _claim_grid_downloads(self) -> None:
         if self._downloads is None and self.driver.capabilities.get("se:downloadsEnabled"):
@@ -453,7 +452,8 @@ class SeleniumDriver(DriverInterface):
         if self._downloads is None:
             raise OpticsError(Code.E0105, message=(
                 "Wait For Download on Selenium needs Chrome through a chromedriver on this machine, or a Selenium Grid "
-                "with managed downloads (start its node with --enable-managed-downloads true)"))
+                "with managed downloads (start its node with --enable-managed-downloads true, and set the capability "
+                "se:downloadsEnabled: true)"))
         return self._downloads.wait(name, timeout_s, folder)
 
     def connect(self) -> Optional[tuple[str, str]]:

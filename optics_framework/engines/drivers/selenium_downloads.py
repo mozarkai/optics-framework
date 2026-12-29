@@ -3,24 +3,30 @@ finished download whose file name holds the name asked for, saved under the last
 a browser's when the folder has the name already."""
 import json
 import pathlib
+import re
 import shutil
 import tempfile
 import time
 import urllib.request
+from contextlib import suppress
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from selenium.webdriver.remote.command import Command
+
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import execution_logger
 
 DOWNLOAD_POLL_S = 0.2
-# A file the browser still writes: Chrome's .crdownload and hidden temp file, Firefox's .part.
-_PARTIAL_SUFFIXES = (".crdownload", ".part", ".tmp", ".download")
+# A file the browser still writes: Chrome's .crdownload, hidden temp file and (on Windows) <GUID>.tmp, Firefox's .part.
+_PARTIAL_SUFFIXES = (".crdownload", ".part", ".download")
+_CHROME_TEMP = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp", re.IGNORECASE)
 _STATUS_TIMEOUT_S = 3
 
 
 def _finished(name: str) -> bool:
-    return not name.startswith(".") and not name.lower().endswith(_PARTIAL_SUFFIXES)
+    return not name.startswith(".") and not name.lower().endswith(_PARTIAL_SUFFIXES) and not _CHROME_TEMP.fullmatch(name)
 
 
 def is_local_driver_server(server_url: str) -> bool:
@@ -71,24 +77,49 @@ class Downloads:
 
 
 class FolderDownloads(Downloads):
-    """Chrome through a chromedriver on this machine downloads into a folder of the session's own; a download is
-    moved out of it when taken, so the folder holds only what no wait took yet. The folder is never one the
-    capabilities name, so a caller of optics serve cannot make Wait For Download read a folder of the server's."""
+    """Chrome through a chromedriver on this machine. In a folder the capabilities name, only what comes after the start
+    counts, and a taken download is copied, so the folder keeps every file as without Optics. Otherwise Chrome gets a
+    folder of the session's own, which a taken download is moved out of and which goes with the session, unless it
+    still holds a download that no wait took."""
 
-    def __init__(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(prefix="optics-downloads-"))
+    def __init__(self, configured: Optional[str] = None):
+        self._own = not configured
+        self.folder = pathlib.Path(configured or tempfile.mkdtemp(prefix="optics-downloads-"))
+        self._seen = {(path.name, changed) for changed, path in self._files()}
 
     def prefs(self) -> dict[str, Any]:
         return {"download.default_directory": str(self.folder), "download.prompt_for_download": False}
 
+    def _files(self) -> list[tuple[int, pathlib.Path]]:
+        if not self.folder.is_dir():
+            return []
+        found = []
+        for path in self.folder.iterdir():
+            # The browser renames and removes its temp files while the folder is read.
+            with suppress(FileNotFoundError):
+                if _finished(path.name) and path.is_file():
+                    found.append((path.stat().st_mtime_ns, path))
+        return sorted(found)
+
     def names(self) -> list[str]:
-        files = [path for path in self.folder.iterdir() if path.is_file() and _finished(path.name)]
-        return [path.name for path in sorted(files, key=lambda path: path.stat().st_mtime)]
+        return [path.name for changed, path in self._files() if (path.name, changed) not in self._seen]
 
     def _save(self, name: str, target: pathlib.Path) -> None:
-        shutil.move(str(self.folder / name), str(target))
+        source = self.folder / name
+        if self._own:
+            shutil.move(str(source), str(target))
+            return
+        changed = source.stat().st_mtime_ns
+        shutil.copy2(source, target)
+        self._seen.add((name, changed))
 
     def close(self) -> None:
+        if not self._own:
+            return
+        left = self.names()
+        if left:
+            execution_logger.warning("Downloads that no Wait For Download took are kept in %s: %s", self.folder, ", ".join(left))
+            return
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
@@ -101,7 +132,13 @@ class GridDownloads(Downloads):
         self._taken: set[str] = set()
 
     def names(self) -> list[str]:
-        return [name for name in self._driver.get_downloadable_files() if _finished(name) and name not in self._taken]
+        return [name for name in self._listed() if _finished(name) and name not in self._taken]
+
+    def _listed(self) -> list[str]:
+        """The node's files, oldest first: it lists the names in no order, and a Grid that gives times gives them beside."""
+        listing = self._driver.execute(Command.GET_DOWNLOADABLE_FILES)["value"]
+        times = {file["name"]: file["lastModifiedTime"] for file in listing.get("files", ())}
+        return sorted(listing["names"], key=lambda name: times.get(name, float("inf")))
 
     def _save(self, name: str, target: pathlib.Path) -> None:
         with tempfile.TemporaryDirectory(prefix="optics-download-") as unpacked:
