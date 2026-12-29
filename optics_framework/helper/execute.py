@@ -138,6 +138,16 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
     return (*collections, config_obj)
 
 
+def find_api_files(folder_path: str) -> list[str]:
+    """The API files ``find_files`` finds, in its order, without loading the config or checking any other file: those stop the process."""
+    return [
+        path
+        for root, _dirs, files in walk_project(folder_path)
+        for name in files
+        if name.lower().endswith((".yml", ".yaml")) and "api" in identify_file_content(path := os.path.join(root, name))
+    ]
+
+
 def _find_files_with_config_path(
     folder_path: str,
 ) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None, str | None]:

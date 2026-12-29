@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api, http_guard, server_ops, trajectory
 from optics_framework.common.error import Code, OpticsError
@@ -733,3 +734,60 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def _api_project(folder, base_url):
+    """A project folder whose one API file defines the shop collection's session API at ``base_url``."""
+    (folder / "api.yaml").write_text(
+        "api:\n  collections:\n    shop:\n      name: Shop\n      base_url: " + base_url + "\n"
+        "      apis:\n        session:\n          name: Session\n          endpoint: /session\n"
+        "          request:\n            method: GET\n",
+        encoding="utf-8",
+    )
+    return str(folder)
+
+
+async def _local_session(client, project_path) -> str:
+    """An Android session of optics mcp over stdio, started with ``project_path``."""
+    started = await client.call_tool("start_session", {
+        "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
+        "elements_sources": ["appium_find_element"], "project_path": project_path,
+    })
+    return re.search(r"session (\S+)", started.content[0].text)[1]
+
+
+@pytest.fixture
+def local_mcp(monkeypatch):
+    """optics mcp over stdio, which may read the server's folders, on the fake Appium server."""
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=PAGE).remote)
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)  # as run_mcp_server("stdio") sets it
+
+
+@pytest.mark.parametrize("other_files, started", [
+    ({}, {"shop": ["session"]}),
+    ({"elements.csv": "Element_Name,Element_Locator\nsave,//button\n"}, {"shop": ["session"]}),
+    ({"config.yaml": "driver_sources: []\ndriver_sources: []\nelements_sources: []\n"}, {"shop": ["session"]}),
+    ({"orders.yaml": "api:\n  collections: []\n"}, "E0501"),
+], ids=["only API files", "an elements file optics execute refuses", "a config optics execute refuses",
+        "an API file whose content optics execute refuses"])
+def test_a_local_mcp_session_reads_the_api_files_in_its_project_path(local_mcp, tmp_path, other_files, started):
+    """As optics live has since #1193, the session holds the APIs that project_path's API files define; the session reads no other file.
+
+    An API file that optics execute refuses stops the start with the same error.
+    """
+    for name, text in other_files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    async def start():
+        async with Client(mcp_server.build_server("core")) as client:
+            try:
+                sid = await _local_session(client, _api_project(tmp_path, "http://127.0.0.1:9"))
+            except ToolError as refused:
+                return re.match(r"\[(E\d{4})\]", str(refused))[1]
+            try:
+                apis = expose_api.session_manager.get_session(sid).apis
+                return apis and {name: list(collection.apis) for name, collection in apis.collections.items()}
+            finally:
+                await client.call_tool("terminate_session", {"session_id": sid})
+
+    assert _run(start()) == started
