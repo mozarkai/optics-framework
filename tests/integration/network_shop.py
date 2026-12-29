@@ -122,7 +122,7 @@ class _Shop(BaseHTTPRequestHandler):
         ]
         for index, (name, data) in enumerate(events):
             if index == 1:
-                self.server.pressed.wait(10)
+                self.server.pressed.wait(30)
             head = f"event: {name}\n" if name else ""
             self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
