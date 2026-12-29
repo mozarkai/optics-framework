@@ -496,6 +496,7 @@ _SOCKS5_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
 _SOCKS5_DENIED = b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00"
 _SOCKS5_UNREACHABLE = b"\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00"
 _SOCKS5_UNSUPPORTED = b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00"
+_GUARD_STOP_GRACE_S = 2.0
 
 
 async def _read_socks5_target(
@@ -588,8 +589,10 @@ class BrowserNetworkGuard:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         if server is not None:
+            # On Windows a browser connection reset after it half-closed stays counted by the server, so wait_closed()
+            # never returns there (CPython gh-160429, fixed in 3.14 and later).
             with suppress(Exception):
-                await server.wait_closed()
+                await asyncio.wait_for(server.wait_closed(), _GUARD_STOP_GRACE_S)
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.create_task(self._handle(reader, writer))
