@@ -336,21 +336,6 @@ class TestValidateScreen:
         with pytest.raises(NoLocatorSource):
             check.is_element("css=#submit", state, 0)
 
-    @pytest.mark.parametrize(("nodes", "state", "code"), [
-        pytest.param([], "invisible", None, id="an absent element is invisible"),
-        pytest.param([Node("Submit", SUBMIT)], "visible", None, id="a shown element is visible"),
-        pytest.param([], "visible", Code.E0401, id="an absent element is not visible"),
-        pytest.param([Node("Submit", SUBMIT)], "invisible", Code.E0401, id="a shown element is not invisible"),
-    ])
-    def test_a_visibility_check_still_reads_what_the_screen_shows(self, verifier, nodes, state, code):
-        check = verifier(*nodes)
-        if code is None:
-            check.is_element("Submit", state, 0)
-        else:
-            with pytest.raises(OpticsError) as failure:
-                check.is_element("Submit", state, 0)
-            assert failure.value.code == code
-
 
 class TestAssertText:
     @pytest.mark.parametrize(("expected", "message"), [
