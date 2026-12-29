@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from optics_framework.common.decision_model import ERROR_DETECTION, NONE, Decider, Option, Situation
 from optics_framework.common.error_detection import detect_errors_in_text
+from optics_framework.common.logging_config import mask_secrets
 
 ERROR_QUESTION = (
     "Which of these defined errors does the screen show? Choose an error only when the screen states that problem, "
@@ -41,7 +42,7 @@ def detect_screen_errors(
     found = []
     for code, meta in (offered[number] for number in decision.chosen):
         entry: Dict = {"error_code": code, "matched_on": "model", **meta,
-                       "decided_by": decision.model, "reason": decision.reason}
+                       "decided_by": decision.model, "reason": mask_secrets(decision.reason)}
         if context_label:
             entry["detected_at"] = context_label
         if test_case:

@@ -654,11 +654,14 @@ class Optics:
         """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
         Returns a list of matched error dicts (may be empty). Each entry carries
-        ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
+        ``error_code``, ``matched_on`` (``"match_string"``, ``"code"`` or ``"model"``),
         ``match_string``, ``description``, ``severity``, and
         ``detected_at=context_label``; the optional ``test_case`` argument adds a
         ``test_case`` field on each entry. Matching is by whole words, in
         any case (not regex).
+        When nothing matches and ``decision_models`` names an ``error_detection``
+        model, the model picks the definitions that the screen shows in other
+        words; those entries also carry ``decided_by`` and ``reason``.
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``
@@ -672,6 +675,7 @@ class Optics:
         if target is None:
             return []
         session = target.session
+        use_secrets(session.elements.secrets)
         error_defs = getattr(session, "error_definitions", None)
         if not error_defs or not error_defs.get_all():
             return []

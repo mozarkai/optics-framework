@@ -249,8 +249,40 @@ def test_an_error_the_screen_words_differently_is_found_by_the_error_detection_m
     assert "Payment couldn't be processed" in shown.context
 
 
+def test_each_devices_own_model_judges_its_screen_and_no_secret_in_its_reason_is_saved(tmp_path, server_url, monkeypatch):
+    from optics_framework.common.decision_model import Decider, Decision
+    from optics_framework.common.optics_builder import OpticsBuilder
+    from tests.units.fakes import ScriptedDecisionModel
+
+    builders = []
+
+    def get_decider(self):
+        if self not in builders:
+            builders.append(self)
+        reply = Decision(("1",), f"model {builders.index(self)} read processed", "fake")
+        return Decider({"error_detection": ScriptedDecisionModel(reply)})
+
+    monkeypatch.setenv("SHOP_PASSWORD", "processed")
+    monkeypatch.setattr(OpticsBuilder, "get_decider", get_decider)
+    drivers, sources = CONFIG.split("elements_sources:")
+    device = "".join(f"    {line}\n" for line in drivers.splitlines())
+    project = _project(tmp_path, server_url, ["Read Data,${shop_password},ENV:SHOP_PASSWORD"], launch_url=(FIXTURE / "payment.html").as_uri(),
+                       config=f"elements_sources:{sources}devices:\n  PH1:\n{device}  PH2:\n{device}")
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step,device\nPay,Open Store,PH1\nPay,Open Store,PH2\nPay,Journey,PH1\n", encoding="utf-8")
+    (tmp_path / "error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nERR_PAYMENT,Payment failed,The card was declined,critical\n", encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is False
+    [saved] = (tmp_path / "execution_output").glob("detected_errors_*.json")
+    found = json.loads(saved.read_text(encoding="utf-8"))["detected"]
+    assert [error["device"] for error in found] == ["PH1", "PH2"]
+    assert [error["reason"].partition(" read ")[2] for error in found] == ["****", "****"]
+    assert found[0]["reason"] != found[1]["reason"]
+
+
 def test_capture_and_detect_errors_reports_what_the_error_detection_model_matched(tmp_path, server_url, monkeypatch):
     from optics_framework.common.decision_model import Decider, Decision
+    from optics_framework.common.logging_config import use_secrets
     from optics_framework.common.optics_builder import OpticsBuilder
     from tests.units.fakes import ScriptedDecisionModel
 
@@ -266,12 +298,16 @@ def test_capture_and_detect_errors_reports_what_the_error_detection_model_matche
         optics.add_error_definitions({"ERR_PAYMENT": {"match_string": "Payment failed", "description": "The card was declined",
                                                       "severity": "critical"}})
         optics.launch_app((FIXTURE / "payment.html").as_uri())
+        optics.add_element("shop_word", "@:processed")
+        use_secrets(set())  # as another session's keyword on this thread leaves it
         found = optics.capture_and_detect(test_case="Checkout")
     finally:
         optics.quit()
     assert [(e["error_code"], e["matched_on"], e["decided_by"], e["test_case"]) for e in found] == [
         ("ERR_PAYMENT", "model", "fake", "Checkout"),
     ]
+    [(shown, _)] = model.shown
+    assert "Payment couldn't be ****" in shown.context
 
 
 def test_a_journey_uploads_a_file_through_its_label_or_a_hidden_field(tmp_path, server_url):

@@ -796,7 +796,7 @@ class TestRunner(Runner):
             stamp = stamp or timestamp
             if searchable:
                 device = {"device": identifier} if identifier else {}
-                matched = detect_screen_errors(searchable, rules, self.session.optics.get_decider(), context_label="end_of_run")
+                matched = detect_screen_errors(searchable, rules, screen.optics.get_decider(), context_label="end_of_run")
                 detected.extend({**error, **device} for error in matched)
         await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 
