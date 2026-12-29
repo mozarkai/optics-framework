@@ -42,8 +42,8 @@ def _run(coro):
 
 @pytest.mark.parametrize(
     ("tool", "read_only", "idempotent"),
-    [("get_text", True, True), ("get_logs", True, False), ("press_element", False, False)],
-    ids=["read", "read_that_moves_a_cursor", "action"],
+    [("get_text", True, True), ("get_logs", True, False), ("get_network_calls", True, False), ("press_element", False, False)],
+    ids=["read", "read_that_moves_a_cursor", "read_of_a_running_page", "action"],
 )
 def test_full_toolset_hints_whether_a_keyword_tool_reads_and_repeats(tool, read_only, idempotent):
     async def hints():

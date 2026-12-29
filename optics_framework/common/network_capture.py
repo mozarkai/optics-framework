@@ -5,6 +5,7 @@ from contextlib import suppress
 import json
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from functools import wraps
@@ -221,6 +222,8 @@ class NetworkCapture:
         self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         # Events have a buffer of their own, so a busy stream never pushes a response out.
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        # What each response was, which stays when a wait claims the response.
+        self._calls: deque[tuple[RequestStart, dict[str, Any]]] = deque(maxlen=_BUFFER_COUNT)
         self._records_events = False
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
@@ -238,6 +241,7 @@ class NetworkCapture:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._calls.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -305,6 +309,16 @@ class NetworkCapture:
         if reason is not None:
             result["reason"] = reason
         self._responses.keep(_CapturedResponse(start, result, size))
+        self._calls.append((start, {
+            "method": raw.method, "status": raw.status, "url": mask_secrets(_safe_url(raw.url)),
+            "type": _media_type(raw.headers.get("content-type", "")),
+        }))
+
+    def calls(self, scope: Hashable) -> list[dict[str, Any]]:
+        """What ``scope`` requested since the last action, in the order the responses came. Reading it claims nothing."""
+        with self._sequence_lock:
+            boundary = self._boundary
+        return [dict(call) for start, call in self._calls if start.scope == scope and start.sequence > boundary]
 
     def event_received(
         self, scope: Hashable, url: str, event: str, data: str, event_id: str

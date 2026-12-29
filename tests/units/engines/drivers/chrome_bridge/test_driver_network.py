@@ -105,6 +105,22 @@ def test_a_wait_claims_the_response_to_the_request_a_press_sent_and_masks_its_co
     assert {key: arm[key] for key in NETWORK_BUFFERS} == NETWORK_BUFFERS
 
 
+def test_the_calls_a_press_made_are_listed_before_a_wait_reads_them(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1", f"{ORDERS}?ticket=private-word"))
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        before = driver.network_calls()
+        driver.press_element(BUTTON)
+        listed = driver.network_calls()
+        response = driver.wait_for_response("/api/orders", None, None, 2)
+        driver.terminate()
+
+    assert (before, listed) == ([], [{"method": "GET", "status": 200, "url": ORDERS, "type": "application/json"}])
+    assert response["body"] == {"n": 2}
+
+
 def test_a_request_that_began_before_the_press_is_not_claimed_though_its_events_come_after(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: network.send(7, "early", began=network.cutoff[7] - 0.5))
@@ -151,9 +167,12 @@ def test_without_capture_responses_the_driver_neither_offers_the_wait_nor_arms_a
         driver.press_element(BUTTON)
         with pytest.raises(OpticsError) as refused:
             driver.wait_for_response("/api/orders", None, None, 1)
+        with pytest.raises(OpticsError, match="capture_responses: true") as unlisted:
+            driver.network_calls()
         driver.terminate()
 
     assert (refused.value.code, driver.supports("wait_for_response")) == (Code.E0105, False)
+    assert (unlisted.value.code, driver.supports("network_calls")) == (Code.E0105, False)
     assert "capture_responses: true" in refused.value.message
     assert sent(host, "network.") == []
     assert Chrome({"capabilities": CAPTURE}).supports("wait_for_response") is True
@@ -168,6 +187,8 @@ def test_a_tab_chrome_lets_no_extension_debug_still_takes_the_press_and_the_wait
         driver.press_element(BUTTON)
         with pytest.raises(OpticsError) as refused:
             driver.wait_for_response("/api/orders", None, None, 1)
+        with pytest.raises(OpticsError, match="Cannot access a chrome:// URL"):
+            driver.network_calls()
         driver.terminate()
 
     assert "page.click" in [method for method, _ in sent(host)]

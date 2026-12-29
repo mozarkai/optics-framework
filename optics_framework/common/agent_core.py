@@ -58,8 +58,9 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "execute_main_script",
 }
 # Reads for debugging: they change nothing on the screen, and a second call can return other lines because
-# since_last_call moves a cursor, so they are not idempotent; a replayed suite needs one only when it stores its result.
-DIAGNOSTIC_KEYWORDS = frozenset({"get_logs"})
+# since_last_call moves a cursor or the page made another call, so they are not idempotent; a replayed suite needs one
+# only when it stores its result.
+DIAGNOSTIC_KEYWORDS = frozenset({"get_logs", "get_network_calls"})
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {

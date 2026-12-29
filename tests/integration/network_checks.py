@@ -118,3 +118,28 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")
     assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
+
+
+def check_network_calls_lists_what_the_page_did_since_the_last_action(sdk):
+    origin = sdk.execute_script("return location.origin")
+    sdk.execute_script("fetch('/api/orders?ticket=private-word').then(() => fetch('/api/fail'))")
+    sdk.wait_for_response("/api/fail")
+    json_type = "application/json"
+    # The failed call is listed although the wait has claimed it, and listing the other one does not claim it.
+    assert sdk.get_network_calls() == [
+        {"method": "GET", "status": 200, "url": f"{origin}/api/orders", "type": json_type},
+        {"method": "GET", "status": 500, "url": f"{origin}/api/fail", "type": json_type},
+    ]
+    assert sdk.wait_for_response("/api/orders")["status"] == 200
+
+    sdk.execute_script("document.title = 'Next step'")
+    assert sdk.get_network_calls() == []
+
+
+def check_network_calls_leaves_out_the_calls_of_another_tab(sdk):
+    sdk.execute_script("document.title = 'Active orders'; window.other = window.open('/network.html?background'); null")
+    sdk.switch_window("Orders feed")
+    sdk.switch_window("Active orders")
+    sdk.execute_script("window.other.fetch('/api/tab').then(() => fetch('/api/fail')); null")
+    sdk.wait_for_response("/api/fail")
+    assert [call["status"] for call in sdk.get_network_calls()] == [500]

@@ -15,7 +15,7 @@ from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.connect import wire_code
 
-NEEDS_CAPTURE = "Wait For Response on the chrome driver needs capture_responses: true in its capabilities."
+NEEDS_CAPTURE = "Wait For Response and Get Network Calls on the chrome driver need capture_responses: true in its capabilities."
 # The Network domain's buffers, so Chrome keeps the body of every response a wait can read.
 NETWORK_BUFFERS = {"maxResourceBufferSize": BODY_LIMIT, "maxTotalBufferSize": 20 * BODY_LIMIT}
 # The longest one read of the tab's events, or of one body, may take.
@@ -98,8 +98,7 @@ class ChromeNetwork:
 
     def wait(self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
         """Claim the first matching response on ``tab_id`` whose request began after the tab was last armed."""
-        if tab_id == self.tab and self._refusal is not None:
-            raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusal}")
+        self._require_readable(tab_id)
         if tab_id != self.tab:
             # No action armed the tab, so no request on it counts: the wait times out at once.
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
@@ -113,6 +112,17 @@ class ChromeNetwork:
             poll()
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
         return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
+
+    def calls(self, tab_id: int) -> list[dict[str, Any]]:
+        """What ``tab_id`` requested since it was last armed, in the order the responses came."""
+        self._require_readable(tab_id)
+        if tab_id == self.tab:
+            self._read_events(tab_id, monotonic() + _READ_TIMEOUT_MS / 1000)
+        return self._capture.calls(tab_id)
+
+    def _require_readable(self, tab_id: int) -> None:
+        if tab_id == self.tab and self._refusal is not None:
+            raise OpticsError(Code.E0105, message=f"Optics cannot read this tab's requests: {self._refusal}")
 
     def _take_events(self, tab_id: int, deadline: float) -> Any:
         left_ms = int((deadline - monotonic()) * 1000)

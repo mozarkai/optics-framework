@@ -280,6 +280,10 @@ class DriverInterface(ABC):
         """Claim the first completed matching response whose request began after the last action."""
         self._unsupported("wait_for_response")
 
+    def network_calls(self) -> list[dict[str, Any]]:
+        """The answered fetch and XHR calls the active page made since the last action, as {method, status, url, type}, oldest first."""
+        self._unsupported("network_calls")
+
     def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
         """Answer each fetch or XHR request that fits ``url`` with this response; the newest mock that fits wins."""
         self._unsupported("mock_response")

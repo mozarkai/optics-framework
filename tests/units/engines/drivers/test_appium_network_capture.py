@@ -212,6 +212,11 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
         *_fetch_events("fresh-409", "http://127.0.0.1/api/orders?run=2", status=409, stamp=100.8),
     )
 
+    assert optics.get_network_calls() == [
+        {"method": "POST", "status": status, "url": "http://127.0.0.1/api/orders", "type": "application/json"} for status in (200, 409)
+    ]
+    assert fake.current_context == "NATIVE_APP"
+
     accepted = optics.wait_for_response("/api/orders", method="POST", status="200", timeout="1")
     assert accepted["body"] == {"accepted": True, "decision": "order accepted"}
     assert accepted["headers"]["set-cookie"] == "***"
@@ -239,6 +244,7 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
     with pytest.raises(OpticsError) as after_second:
         optics.wait_for_response("/api/orders", timeout="0")
     assert after_second.value.code == Code.E0401
+    assert optics.get_network_calls() == []
     optics.close_and_terminate_app()
 
 

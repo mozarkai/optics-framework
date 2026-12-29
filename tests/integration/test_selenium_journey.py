@@ -693,6 +693,14 @@ def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
 
 
+def test_sdk_network_calls_lists_what_the_page_did_since_the_last_action(orders_sdk):
+    network_checks.check_network_calls_lists_what_the_page_did_since_the_last_action(orders_sdk)
+
+
+def test_sdk_network_calls_leaves_out_the_calls_of_another_tab(orders_sdk):
+    network_checks.check_network_calls_leaves_out_the_calls_of_another_tab(orders_sdk)
+
+
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
     sdk = _sdk(tmp_path, "http://127.0.0.1:9/wd/hub", CAPABILITIES)
     try:

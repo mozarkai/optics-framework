@@ -109,6 +109,15 @@ def test_live_calls_a_project_api_and_keeps_its_extract(controller):
     assert controller.session.elements.get_first("order_status") == "shipped"
 
 
+def test_live_lists_the_calls_the_page_made(controller, server):
+    for command in (f"launch_app {server}/", "execute_script \"fetch('/orders/1')\"", "wait_for_response /orders/1"):
+        assert controller.run_keyword(command).status is ActionStatus.PASS
+    listed = controller.run_keyword("get_network_calls")
+    assert (listed.status, [(call["method"], call["status"], call["url"]) for call in listed.value]) == (
+        ActionStatus.PASS, [("GET", 200, f"{server}/orders/1")],
+    )
+
+
 def test_live_never_saves_a_token_an_api_call_returned(controller, server, tmp_path):
     # The token is copied before the API call that teaches it, so only /save can tell it is a secret.
     for command in (f"launch_app {server}/", f"set_clipboard_text {ACCESS_TOKEN}", "invoke_api shop.order",

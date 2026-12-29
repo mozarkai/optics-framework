@@ -20,7 +20,7 @@ from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_
 
 _CDP_EXECUTE = "opticsExecuteCdp"
 _RECREATE = ("appium:recreateChromeDriverSessions", "recreateChromeDriverSessions")
-UNSUPPORTED_CAPTURE = "Wait For Response needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
+UNSUPPORTED_CAPTURE = "Reading a page's responses needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
 _COMMAND_DEADLINE: ContextVar[float | None] = ContextVar("appium_command_deadline", default=None)
 TRANSPORT_TIMEOUTS = (HTTPTimeout, MaxRetryError)
 
@@ -175,6 +175,15 @@ class AppiumNetwork:
             poll()
             return self._capture.wait_sync(scope, url, method, status, timeout_s)
         return self._capture.wait_sync(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
+
+    def calls(self, driver: WebDriver, deadline: float) -> list[dict[str, Any]]:
+        """What the page requested since the last action, in the order the responses came."""
+        scope = _target(driver)
+        if scope == self._active:
+            self._drain(driver, scope, deadline)
+        else:
+            self._verify(driver, scope)
+        return self._capture.calls(scope)
 
     def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
         try:
