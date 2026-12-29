@@ -314,6 +314,41 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
     assert "empty-204" not in fetched_ids
 
 
+@pytest.mark.parametrize(("ended", "claimed"), [("Network.loadingFinished", True), ("Network.loadingFailed", False)],
+                         ids=["the page leaves", "the link was a download"])
+def test_a_response_the_page_left_on_is_claimed_without_its_body(monkeypatch, tmp_path, ended, claimed):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    optics.press_by_coordinates("50", "50")
+
+    def answered(request_id: str, loader: str) -> list[tuple[str, dict]]:
+        events = _fetch_events(request_id, f"http://127.0.0.1/api/{request_id}")[:-1]
+        return [(method, {**params, "frameId": "main", "loaderId": loader}) for method, params in events]
+
+    fake.bodies["welcome"] = {"body": '{"user": "Asha"}', "base64Encoded": False}
+    fake.push_events(
+        *answered("login", "first"),
+        ("Network.requestWillBeSent", {
+            "requestId": "next", "type": "Document", "timestamp": 102.0, "request": {"method": "GET"},
+            "frameId": "main", "loaderId": "next",
+        }),
+        # The next page asks for its own data before all of it has arrived.
+        *answered("welcome", "next"),
+        (ended, {"requestId": "next"}),
+        ("Network.loadingFinished", {"requestId": "welcome"}),
+    )
+
+    assert optics.wait_for_response("/api/welcome", timeout="1")["body"] == {"user": "Asha"}
+
+    if claimed:
+        response = optics.wait_for_response("/api/login", timeout="1")
+        assert (response["status"], response["body"], response["reason"]) == (200, None, "unavailable")
+    else:
+        with pytest.raises(OpticsError) as missed:
+            optics.wait_for_response("/api/login", timeout="0")
+        assert missed.value.code == Code.E0401
+
+
 def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})

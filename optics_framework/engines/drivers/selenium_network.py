@@ -115,6 +115,8 @@ class BidiNetworkSource:
         # Each request's start; one made before the latest action has a start that no wait can claim.
         self._started: dict[tuple[Any, int], RequestStart] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
+        # The first event of each answer that has begun and not ended, until its document leaves the window.
+        self._answered: dict[tuple[Any, int], Any] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
         self._clock_offset_ms: Optional[float] = None
         self._clock_error_ms = 0.0
@@ -149,6 +151,7 @@ class BidiNetworkSource:
             contexts = driver.browsing_context
             contexts.add_event_handler("context_created", self._handing_to_loop(self._context_created))
             contexts.add_event_handler("context_destroyed", self._handing_to_loop(self._context_destroyed))
+            self._watch_documents(network, contexts)
             self._contexts = contexts
             self._read_clock(driver)
             self._run(self.capture.open_scope, driver.current_window_handle)
@@ -158,6 +161,14 @@ class BidiNetworkSource:
             self.unavailable = f"The WebDriver server did not open a WebDriver BiDi connection, which Wait For Response needs: {e}"
             return
         self.unavailable = None
+
+    def _watch_documents(self, network: Any, contexts: Any) -> None:
+        """Follow the answers a page leaves on; a browser that can't report them still captures every other one."""
+        try:
+            network.add_event_handler("response_started", self._handing_to_loop(self._response_started))
+            contexts.add_event_handler("navigation_committed", self._handing_to_loop(self._document_left))
+        except Exception as e:
+            internal_logger.debug("[Selenium] Responses that a page leaves on are not captured: %s", e)
 
     def detach(self) -> None:
         """Stop capturing and drop every response kept for the session."""
@@ -228,6 +239,7 @@ class BidiNetworkSource:
         self._closed.clear()
         self._started.clear()
         self._parked.clear()
+        self._answered.clear()
 
     async def _stop_tasks(self) -> None:
         self.capture.clear()
@@ -315,9 +327,27 @@ class BidiNetworkSource:
 
     def _request_failed(self, event: Any) -> None:
         self._started.pop(self._key(event), None)
+        self._answered.pop(self._key(event), None)
+
+    def _response_started(self, event: Any) -> None:
+        if self._captured_scope(event) is not None:
+            self._answered[self._key(event)] = event
+            if len(self._answered) > _PARKED_LIMIT:
+                self._answered.pop(next(iter(self._answered)))
+
+    def _document_left(self, navigation: Any) -> None:
+        """Report the responses that a window's or frame's last document had begun to get: Chrome says no more of them."""
+        context, left_ms = _field(navigation, "context"), _field(navigation, "timestamp") or 0
+        for key, event in tuple(self._answered.items()):
+            if _field(event, "context") != context or (_field(event, "timestamp") or 0) > left_ms:
+                continue
+            del self._answered[key]
+            if (start := self._started.pop(key, None)) is not None:
+                self._complete(start, event, unread=True)
 
     def _response_completed(self, event: Any) -> None:
         key = self._key(event)
+        self._answered.pop(key, None)
         if key in self._started:
             self._complete(self._started.pop(key), event)
         elif self._captured_scope(event) is not None:
@@ -328,22 +358,24 @@ class BidiNetworkSource:
         else:
             self._drop_response(event)
 
-    def _complete(self, start: RequestStart, event: Any) -> None:
+    def _complete(self, start: RequestStart, event: Any, *, unread: bool = False) -> None:
         request, response = _field(event, "request") or {}, _field(event, "response") or {}
         redirected = response.get("status") in _REDIRECT_STATUSES
         # Tasks made in completion order take NetworkCapture's completion lock in that order.
-        asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))
+        asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected, unread))
 
     def _drop_response(self, event: Any) -> None:
         if (_field(event, "response") or {}).get("status") not in _REDIRECT_STATUSES:
             self._drop_body(self._key(event)[0])
 
-    async def _finish(self, start: RequestStart, request: dict, response: dict, redirected: bool) -> None:
+    async def _finish(self, start: RequestStart, request: dict, response: dict, redirected: bool, unread: bool) -> None:
         request_id = request.get("request")
         read = False
 
         async def read_body() -> Optional[bytes]:
             nonlocal read
+            if unread:
+                return None
             read = True
             return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
 

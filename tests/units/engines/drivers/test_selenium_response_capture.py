@@ -107,6 +107,51 @@ def test_a_completion_handled_before_its_start_is_still_captured(session):
     assert driver.network.read == ["r1"]
 
 
+def test_a_document_that_leaves_ends_only_the_answers_it_had_begun_to_get(session):
+    source, driver = session
+    handlers = driver.network.handlers
+    source.capture.action_started()
+    # The next document's request comes first here: Selenium hands each event to a thread of its own.
+    for request_id, status, stamp in (("login", 200, 1000), ("next page", 201, 3000)):
+        handlers["before_request_sent"](_sent(request_id))
+        handlers["response_started"]({**_completed(request_id, status=status), "timestamp": stamp})
+    handlers["before_request_sent"](_sent("cancelled"))
+    handlers["response_started"]({**_completed("cancelled"), "timestamp": 1500})
+    handlers["fetch_error"](_sent("cancelled"))
+    handlers["before_request_sent"](_sent("unanswered"))
+    driver.browsing_context.handlers["navigation_committed"]({"context": "window", "timestamp": 2000})
+
+    login = source.wait("window", "/api/orders", None, None, 2)
+    assert (login["status"], login["body"], login["reason"]) == (200, None, "unavailable")
+    with pytest.raises(OpticsError):
+        source.wait("window", "/api/orders", None, None, 0.2)
+    handlers["response_completed"](_completed("next page", status=201))
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+    assert driver.network.read == ["next page"]
+
+
+def test_a_browser_that_does_not_report_navigations_still_captures(monkeypatch):
+    contexts = _Contexts()
+
+    def add_event_handler(event, callback):
+        if event == "navigation_committed":
+            raise ValueError(f"unknown event {event}")
+        contexts.handlers[event] = callback
+
+    monkeypatch.setattr(contexts, "add_event_handler", add_event_handler)
+    driver = SimpleNamespace(
+        network=_Network(), browsing_context=contexts, current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=lambda script: time.time() * 1000,
+    )
+    source = BidiNetworkSource()
+    source.attach(driver)
+    driver.network.handlers["before_request_sent"](_sent("r1"))
+    driver.network.handlers["response_completed"](_completed("r1"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+    source.detach()
+
+
 def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):
     source, driver = session
     handlers = driver.network.handlers

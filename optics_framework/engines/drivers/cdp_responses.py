@@ -13,6 +13,7 @@ from typing import Any
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
+_DOCUMENT = "Document"
 _MAX_PENDING = 200
 
 ReadBody = Callable[[str], bytes | None]
@@ -52,6 +53,7 @@ def _positive_int(value: Any) -> int:
 class _Pending:
     start: RequestStart
     method: str
+    document: tuple[Any, Any]
     response: dict[str, Any] | None = None
     decoded_bytes: int = 0
 
@@ -75,17 +77,24 @@ class CdpResponses:
     def __init__(self, capture: NetworkCapture) -> None:
         self._capture = capture
         self._pending: dict[str, _Pending] = {}
+        # Each document on its way, as its frame and its loader, which every request it makes names too.
+        self._documents: dict[str, tuple[Any, Any]] = {}
         self.cutoff = 0.0
 
     def clear(self) -> None:
         self._pending.clear()
+        self._documents.clear()
 
     def event(self, scope: Hashable, method: str, params: dict[str, Any], read_body: ReadBody) -> None:
         request_id = params.get("requestId")
         if not isinstance(request_id, str):
             return
         pending = self._pending.get(request_id)
-        if method == "Network.requestWillBeSent":
+        if method == "Network.requestWillBeSent" and params.get("type") == _DOCUMENT:
+            self._documents[request_id] = (params.get("frameId"), params.get("loaderId"))
+        elif request_id in self._documents:
+            self._update_document(request_id, method)
+        elif method == "Network.requestWillBeSent":
             self._request(scope, request_id, params, pending, read_body)
         elif pending is not None:
             self._update(request_id, pending, method, params, read_body)
@@ -101,7 +110,20 @@ class CdpResponses:
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
-        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
+        document = params.get("frameId"), params.get("loaderId")
+        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method, document)
+
+    def _update_document(self, request_id: str, method: str) -> None:
+        """Once a frame has its next document, store the responses that the last one had begun to get: Chromium says no more of them."""
+        if method not in ("Network.loadingFinished", "Network.loadingFailed"):
+            return
+        frame, loader = self._documents.pop(request_id)
+        if method == "Network.loadingFailed":
+            return
+        for left_id, pending in tuple(self._pending.items()):
+            if pending.document[0] == frame and pending.document[1] != loader and pending.response is not None:
+                self._store(left_id, pending, pending.response, lambda _request_id: None)
+                del self._pending[left_id]
 
     def _update(
         self, request_id: str, pending: _Pending, method: str, params: dict[str, Any], read_body: ReadBody,
