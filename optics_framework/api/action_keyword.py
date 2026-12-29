@@ -999,7 +999,8 @@ class ActionKeyword:
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
     ) -> dict[str, Any]:
         """
-        Claim the first completed matching fetch or XHR response from the active page.
+        Claim the first completed matching fetch or XHR response from the active page. On Playwright, when
+        another tab becomes the active page while the wait lasts, the responses of both count.
 
         The request must start after the latest action, including Enter Text, Scroll, Execute Script
         and Execute Main Script. Consecutive waits consume one response each in completion order.
