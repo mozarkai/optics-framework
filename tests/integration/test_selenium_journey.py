@@ -127,6 +127,34 @@ def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, 
     assert run_project(project, use_printer=False) is True
 
 
+def test_pressing_a_disabled_button_fails_and_presses_nothing(tmp_path, server_url):
+    config = CONFIG.replace("browserName: chrome", "browserName: chrome\n        element_timeout_ms: 1500")
+    page = tmp_path / "late.html"
+    page.write_text(
+        '<button id="late" disabled onclick="out.textContent = \'Pressed\'">Late</button><p id="out">Waiting</p>'
+        "<script>setTimeout(() => late.disabled = false, 500)</script>",
+        encoding="utf-8",
+    )
+    disabled = _project(tmp_path / "disabled", server_url, [
+        f"Launch Other App,{(FIXTURE / 'orders.html').as_uri()}",
+        "Press Element,Reorder",
+    ], config=config)
+    # A button the page enables after it loads is pressed once it is, as Playwright waits for it.
+    enabled_later = _project(tmp_path / "later", server_url, [
+        f"Launch Other App,{page.as_uri()}",
+        "Press Element,css=#late",
+        "Assert Presence,Pressed,2",
+    ], config=config)
+
+    assert run_project(disabled, use_printer=False) is False
+    failed = ET.parse(tmp_path / "disabled" / "execution_output" / "junit_output.xml").find(  # nosec B314
+        ".//kw[@name='Press Element']"
+    )
+    assert failed.get("status") == "FAIL"
+    assert "disabled" in failed.get("message")
+    assert run_project(enabled_later, use_printer=False) is True
+
+
 def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",

@@ -31,7 +31,9 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
         for query in queries:
             matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
             if len(matches) > index:
-                return matches[index]
+                match = matches[index]
+                match.optics_lookup = (element, index)  # so a press can find it again if the page replaces the node
+                return match
         if looks.over():
             return None
 
