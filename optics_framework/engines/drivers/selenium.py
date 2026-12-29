@@ -163,15 +163,23 @@ _SELENIUM_MODIFIERS = {
 }
 
 
+# Playwright's names for the physical letter and digit keys, such as KeyA and Digit1.
+_KEY_CODE = re.compile(r"(?:key([a-z])|digit([0-9]))", re.IGNORECASE)
+
+
 def _selenium_key(raw: str) -> str:
-    key = written_key(raw)
+    code = _KEY_CODE.fullmatch(raw)
+    key = (code[1] or code[2]).lower() if code else written_key(raw)
     if key is None or (not isinstance(key, str) and key not in WEB_KEYS):
         raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {key_names()}.")
     return key if isinstance(key, str) else _SELENIUM_KEYS[WEB_KEYS[key]]
 
 
-def _selenium_modifier(name: str, keycode: str) -> str:
-    modifier = _SELENIUM_MODIFIERS.get(name.strip().lower())
+def _selenium_modifier(name: str, keycode: str, on_mac: bool) -> str:
+    folded = name.strip().lower()
+    if folded == "controlormeta":
+        folded = "meta" if on_mac else "control"
+    modifier = _SELENIUM_MODIFIERS.get(folded.removesuffix("left").removesuffix("right"))
     if modifier is None:
         raise OpticsError(Code.E0403, f"Unknown modifier '{name}' in '{keycode}'. Use ctrl, shift, alt or meta.")
     return modifier
@@ -804,19 +812,19 @@ class SeleniumDriver(DriverInterface):
         driver = self.require_webdriver()
         raw = strip_sensitive_prefix(str(keycode))
         raw = raw.strip() or raw[:1]
-        parts = [part.strip() for part in raw.split("+")]
-        chord = len(parts) > 1 and all(parts)
-        key = _selenium_key(parts[-1] if chord else raw)
-        modifiers = [_selenium_modifier(name, raw) for name in parts[:-1]] if chord else []
+        # A plus sign can be the key itself: "+" alone, or the last of "ctrl++".
+        held, last = (raw[:-2], "+") if raw.endswith("++") else raw.rpartition("+")[::2]
+        names = held.split("+") if held and last else []
+        key = _selenium_key(last.strip() if names else raw)
+        on_mac = str(driver.capabilities.get("platformName", "")).lower().startswith("mac")
+        modifiers = [_selenium_modifier(name, raw, on_mac) for name in names]
         actions = ActionChains(driver)
         for modifier in modifiers:
             actions.key_down(modifier)
         actions.send_keys(key)
         for modifier in reversed(modifiers):
             actions.key_up(modifier)
-        actions.perform()
-        if event_name:
-            self.event_sdk.capture_event(event_name)
+        self._perform(actions.w3c_actions, "key press", event_name)
 
     def get_driver_session_id(self) -> Optional[str]:
         """The WebDriver session's id, or None before a session starts."""

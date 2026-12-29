@@ -240,6 +240,10 @@ def test_a_journey_presses_keys_by_their_web_names(tmp_path, server_url):
         "Assert Presence,Last key: Control+a",
         "Press Keycode,Shift+Tab",
         "Assert Presence,Last key: Shift+Tab",
+        "Press Keycode,ControlLeft+KeyB",
+        "Assert Presence,Last key: Control+b",
+        "Press Keycode,Control++",
+        "Assert Presence,Last key: Control+Shift++",
         "Press Keycode,KEYCODE_ENTER",
         "Assert Presence,Last key: Enter",
     ])
