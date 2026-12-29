@@ -428,6 +428,10 @@ class Appium(DriverInterface):
         profile = get_profile(self._active_platform())
         return bool(profile and profile.web_ui)
 
+    def is_web_page(self) -> bool:
+        """Whether the session's own context returns an HTML page source (TV web app or iOS web/browser session)."""
+        return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
+
     def supports(self, capability: str) -> bool:
         method = getattr(type(self), capability)
         platform, allowed = self._active_platform(), getattr(method, "_supported_platforms", None)
@@ -1892,12 +1896,15 @@ class Appium(DriverInterface):
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
-        text = element.get_attribute("text")
-        if text is None:
+        # XCUITest has no "text" attribute and raises for it; its own text read gives the value, else the label.
+        text = element.text if self._is_ios() else element.get_attribute("text")
+        # A field of a web page has an empty text read: what it holds is in its value.
+        if text is None or (text == "" and self.is_web_page()):
             try:
-                text = element.get_attribute("value")
+                value = element.get_attribute("value")
             except WebDriverException:
-                text = None
+                value = None
+            text = text if value is None else value
         if text is None:
             raise OpticsError(Code.E0401, message="The element has no text")
         return text
