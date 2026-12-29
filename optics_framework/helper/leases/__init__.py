@@ -42,6 +42,9 @@ class Provider:
     # Devices of a provider that keeps its own count of sessions start one at a time, this far apart, so each start
     # shows in that count before the next is asked for.
     ramp_s = 0.0
+    # Whether a count of free devices holds for the entry asked about only, as a slot that fits one browser and not
+    # another: then one entry's "none free" neither holds back nor runs down the wait of another on the account.
+    capacity_per_entry = False
 
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         self.entry, self.lease = entry, lease
