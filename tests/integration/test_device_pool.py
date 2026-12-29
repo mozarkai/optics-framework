@@ -776,3 +776,49 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
     assert result.returncode == 1
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
+
+
+@pytest.fixture
+def hub():
+    """A WebDriver hub that records each request it gets and answers none of them."""
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _record(self):
+            requests.append(f"{self.command} {self.path}")
+            self.send_response(500)
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _record
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", requests
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(("provider", "driver", "code"), [
+    ("browserstack", "selenium", "E0104"),
+    ("nosuchcloud", "appium", "E0503"),
+    ("browserstack", "appium", None),
+])
+def test_dry_run_on_fails_an_entry_whose_lease_execute_refuses_and_leases_nothing(tmp_path, cli, hub, provider, driver, code):
+    """optics execute --on builds each entry's lease provider before it opens anything, and so does dry_run --on: an
+    entry its provider cannot serve fails the check, and none of them calls the hub."""
+    url, requests = hub
+    capabilities = "{browserName: chrome}" if driver == "selenium" else "{platformName: Android, appPackage: in.app}"
+    folder = _project(tmp_path, f"devices:\n  cloud:\n    lease: {{provider: {provider}}}\n    driver_sources:\n"
+                      f"      - {driver}: {{enabled: true, url: '{url}', capabilities: {capabilities}}}\n",
+                      [("Pause", "Pause")], modules="module_name,module_step,param_1\nPause,Sleep,0\n")
+    result = cli("dry_run", str(folder), "--on", "cloud", "--output", "plain")
+    if code:
+        assert result.returncode == 1
+        assert f"Cannot start: {code}" in result.stderr
+        assert "cloud: " in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+    assert requests == []
