@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
@@ -1284,6 +1285,14 @@ def _redact_config_value(value: Any, name: str, path: str, redacted: List[str]) 
     return value
 
 
+def _test_file_name(name: str, folder_path: str) -> str:
+    """``name`` when it is a file under ``<folder_path>/generated/Tests``, as ``--output`` promises; ValueError otherwise."""
+    tests = Path(os.path.abspath(os.path.join(folder_path, "generated", "Tests")))
+    if Path(os.path.realpath(tests)) not in Path(os.path.realpath(tests / name)).parents:
+        raise ValueError(f"Cannot generate: --output {name} must name a file inside {tests}.")
+    return name
+
+
 def generate_test_file(
     folder_path: str,
     framework: str = "pytest",
@@ -1297,6 +1306,17 @@ def generate_test_file(
     ``on`` selects the single device from the ``devices`` block for a suite whose steps name no device.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    if framework == "pytest":
+        generator = PytestGenerator(keep_secrets=keep_secrets)
+        default_filename = f"test_{os.path.basename(folder_path)}.py"
+    elif framework == "robot":
+        generator = RobotGenerator(keep_secrets=keep_secrets)
+        default_filename = f"test_{os.path.basename(folder_path)}.robot"
+    else:
+        raise ValueError(
+            f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
+    output_filename = _test_file_name(output_filename or default_filename, folder_path)
 
     all_files = find_all_files(folder_path)
 
@@ -1313,16 +1333,6 @@ def generate_test_file(
             "Run `optics init <name>` to scaffold a complete project, or check the path."
         )
 
-    if framework == "pytest":
-        generator = PytestGenerator(keep_secrets=keep_secrets)
-        default_filename = f"test_{os.path.basename(folder_path)}.py"
-    elif framework == "robot":
-        generator = RobotGenerator(keep_secrets=keep_secrets)
-        default_filename = f"test_{os.path.basename(folder_path)}.robot"
-    else:
-        raise ValueError(
-            f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
-
     test_cases = read_mixed_data(all_files["test_cases"], "test_cases")
     modules = read_mixed_data(all_files["modules"], "modules")
     elements = read_mixed_data(all_files["elements"], "elements")
@@ -1335,7 +1345,6 @@ def generate_test_file(
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
-    output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
     code = generator.generate(test_cases, modules, elements, config, of_other_devices)
     FileWriter().write(generated_folder, output_filename, code, framework)
