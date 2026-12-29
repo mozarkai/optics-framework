@@ -909,6 +909,98 @@ class Optics:
     ) -> None:
         """Swipe by percentage."""
 
+    @keyword("Pinch Element")
+    @fallback_params
+    def pinch_element(
+        self,
+        element: fallback_str,
+        distance: fallback_str = "200",
+        index: fallback_str = "0",
+        aoi_x: fallback_str = "0",
+        aoi_y: fallback_str = "0",
+        aoi_width: fallback_str = "100",
+        aoi_height: fallback_str = "100",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pinch inward with two fingers centered on an element."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_element(
+            element=cast(str, element),
+            distance=cast(str, distance),
+            index=cast(str, index),
+            aoi_x=cast(str, aoi_x),
+            aoi_y=cast(str, aoi_y),
+            aoi_width=cast(str, aoi_width),
+            aoi_height=cast(str, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Zoom Element")
+    @fallback_params
+    def zoom_element(
+        self,
+        element: fallback_str,
+        distance: fallback_str = "200",
+        index: fallback_str = "0",
+        aoi_x: fallback_str = "0",
+        aoi_y: fallback_str = "0",
+        aoi_width: fallback_str = "100",
+        aoi_height: fallback_str = "100",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Zoom outward with two fingers centered on an element."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.zoom_element(
+            element=cast(str, element),
+            distance=cast(str, distance),
+            index=cast(str, index),
+            aoi_x=cast(str, aoi_x),
+            aoi_y=cast(str, aoi_y),
+            aoi_width=cast(str, aoi_width),
+            aoi_height=cast(str, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Pinch By Percentage")
+    @fallback_params
+    def pinch_by_percentage(
+        self,
+        percent_x: fallback_str = "50",
+        percent_y: fallback_str = "50",
+        distance: fallback_str = "200",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pinch inward at percentage screen coordinates."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_by_percentage(
+            percent_x=cast(str, percent_x),
+            percent_y=cast(str, percent_y),
+            distance=cast(str, distance),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Zoom By Percentage")
+    @fallback_params
+    def zoom_by_percentage(
+        self,
+        percent_x: fallback_str = "50",
+        percent_y: fallback_str = "50",
+        distance: fallback_str = "200",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Zoom outward at percentage screen coordinates."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.zoom_by_percentage(
+            percent_x=cast(str, percent_x),
+            percent_y=cast(str, percent_y),
+            distance=cast(str, distance),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Swipe Until Element Appears")
     @fallback_params
     @_forwards("action_keyword")
