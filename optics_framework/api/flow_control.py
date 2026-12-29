@@ -257,6 +257,21 @@ def _loop_variables(params: list[str]) -> list[str]:
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
+def _loop_iterations(count: str) -> int:
+    """The number of runs a ``Run Loop`` count asks for.
+
+    :raises OpticsError: E0403 when ``count`` is not a whole number of at least 1.
+    """
+    try:
+        iterations = int(count)
+    except ValueError:
+        internal_logger.error(f"[_LOOP_BY_COUNT] Invalid count_str: {count}")
+        raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count}'.") from None
+    if iterations < 1:
+        raise OpticsError(Code.E0403, message="Iteration count must be at least 1.")
+    return iterations
+
+
 def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str]:
     """The condition every run of ``Condition`` evaluates, stripped: the first one that is not blank.
 
@@ -533,6 +548,8 @@ class FlowControl:
     def _loop_variables_of(self, args: Tuple[str, ...]) -> List[str]:
         """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs."""
         if len(args) == 1:
+            if "${" not in args[0]:
+                _loop_iterations(args[0])
             return []
         if not args:
             raise OpticsError(
@@ -568,15 +585,7 @@ class FlowControl:
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
         """Runs a loop a specified number of times."""
         internal_logger.debug(f"[_LOOP_BY_COUNT] target={target}, count_str={count_str}")
-        try:
-            iterations = int(count_str)
-            if iterations < 1:
-                raise OpticsError(Code.E0403, message="Iteration count must be at least 1.")
-        except ValueError as e:
-            if str(e) == "Iteration count must be at least 1.":
-                raise
-            internal_logger.error(f"[_LOOP_BY_COUNT] Invalid count_str: {count_str}")
-            raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count_str}'.")
+        iterations = _loop_iterations(count_str)
 
         results = []
         with self._loop_scope() as limit:
