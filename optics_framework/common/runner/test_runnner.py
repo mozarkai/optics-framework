@@ -382,6 +382,8 @@ class TestRunner(Runner):
         self.heals = heals
         self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
+        # What the dry-run steps that passed warned of, over the whole run.
+        self._dry_run_reported: set[str] = set()
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -1110,6 +1112,9 @@ class TestRunner(Runner):
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
+        if not undefined:
+            # Before the step's own names: a run reads its args before it stores what it returns, and stops first at a name it lacks.
+            check_dry_run_args(method, args)
         self._hold_placeholders(defined_variables(method, keyword_node.params))
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
@@ -1123,7 +1128,6 @@ class TestRunner(Runner):
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
-        check_dry_run_args(method, args)
         others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
         self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
@@ -1233,10 +1237,14 @@ class TestRunner(Runner):
         """Dry-run the step, and return what its checks warn of, masked."""
         warnings: list[str] = []
         collecting = test_context.dry_run_warnings.set(warnings)
+        reported = test_context.dry_run_reported.set(self._dry_run_reported)
         try:
             self._dry_run_keyword(keyword_node, keyword_result)
         finally:
+            test_context.dry_run_reported.reset(reported)
             test_context.dry_run_warnings.reset(collecting)
+        # Only a step that passes reports what its checks warned of.
+        self._dry_run_reported.update(warnings)
         return mask_secrets(" ".join(warnings))
 
     async def execute_test_case(self, test_case: str) -> TestCaseResult:

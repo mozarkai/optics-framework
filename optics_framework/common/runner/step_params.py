@@ -377,6 +377,15 @@ def dry_run_warning(text: str) -> None:
         warnings.append(text)
 
 
+def dry_run_warning_once(text: str) -> None:
+    """``dry_run_warning``, once per dry run: not when a step that passed reported ``text``, nor twice on the step in progress.
+
+    A step that fails reports none of its warnings, so the next step that reaches the same check notes ``text`` again.
+    """
+    if text not in (test_context.dry_run_reported.get() or ()) and text not in (test_context.dry_run_warnings.get() or ()):
+        dry_run_warning(text)
+
+
 def dry_run_placeholder(name: str) -> str:
     """What a dry run stores for a name only the run gives a value."""
     return f"<{name}>"
@@ -625,14 +634,17 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
 
     A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
-    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check.
+    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check or names a param.
     """
     if getattr(method, "_dry_run_args_check", None) is None:
         return None
     written, _ = utils.split_store_as(params)
     others = project_names - Counter(names_a_step_may_define(method, params))
     first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
-    passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
+    passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
+    if named:
+        # The keyword takes no named params, so the step fails where they are bound, as a run does, before the check.
+        return None
     return [
         None if utils.whole_var_name(raw) is not None
         and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
