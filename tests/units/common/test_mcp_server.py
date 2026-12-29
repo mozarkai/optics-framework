@@ -733,3 +733,75 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def test_typed_value_and_target_extracts_for_typing_keywords():
+    assert mcp_server._typed_value_and_target("enter_text", {"element": "Password", "text": "s3cr3t"}) == ("s3cr3t", "Password")
+    assert mcp_server._typed_value_and_target("enter_text_using_keyboard", {"text_input": "1234"}) == ("1234", "")
+    assert mcp_server._typed_value_and_target("enter_number", {"element": "PIN", "number": "9876"}) == ("9876", "PIN")
+    assert mcp_server._typed_value_and_target("press_element", {"element": "Login", "text": "ignored"}) == ("", "")
+
+
+def test_record_keyword_step_masks_secret_typed_value():
+    from types import SimpleNamespace
+    from optics_framework.common import trajectory
+
+    session = SimpleNamespace(steps=[])
+    slot = SimpleNamespace(session=session)
+    mcp_server._record_keyword_step(
+        slot,
+        "enter_text",
+        {"element": "Password", "text": "hunter2"},
+        ok=True,
+        result="ok",
+        typed="hunter2",
+        secret=True,
+        at=1.0,
+    )
+    mcp_server._record_keyword_step(
+        slot,
+        "enter_number",
+        {"element": "PIN", "number": "4321"},
+        ok=True,
+        result="ok",
+        typed="4321",
+        secret=True,
+        at=2.0,
+    )
+    mcp_server._record_keyword_step(
+        slot,
+        "enter_text_using_keyboard",
+        {"text_input": "9999"},
+        ok=True,
+        result="ok",
+        typed="9999",
+        secret=True,
+        at=3.0,
+    )
+    assert len(session.steps) == 3
+    assert session.steps[0].prepared.calls[0].params["text"] == trajectory.MASK
+    assert session.steps[1].prepared.calls[0].params["number"] == trajectory.MASK
+    assert session.steps[2].prepared.calls[0].params["text_input"] == trajectory.MASK
+    doc = trajectory.session_document(session.steps, "s1", "mcp")
+    assert "hunter2" not in str(doc)
+    assert "4321" not in str(doc)
+    assert "9999" not in str(doc)
+    assert trajectory.MASK in doc["steps"][0]["message"]
+
+
+def test_record_keyword_step_captures_failure():
+    from types import SimpleNamespace
+    from optics_framework.common import trajectory
+
+    session = SimpleNamespace(steps=[])
+    slot = SimpleNamespace(session=session)
+    mcp_server._record_keyword_step(
+        slot,
+        "press_element",
+        {"element": "Missing"},
+        ok=False,
+        error=RuntimeError("not found"),
+        at=2.0,
+    )
+    doc = trajectory.session_document(session.steps, "s1", "mcp")
+    assert doc["steps"][0]["observation"]["results"][0]["content"].startswith("FAIL")
