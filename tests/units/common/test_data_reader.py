@@ -6,7 +6,7 @@ from optics_framework.common.runner.data_reader import (
     parse_module_step,
 )
 from optics_framework.common.ai_self_heal import HealRecord
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
@@ -41,6 +41,20 @@ class TestCSVDataReader:
     ])
     def test_cells_past_the_header_are_kept_in_order(self, tmp_path, content, read, expected):
         assert getattr(self.reader, read)(_write(tmp_path, "f.csv", content)) == expected
+
+    @pytest.mark.parametrize(("name", "content", "line", "read"), [
+        ("elements.csv", f"Element_Name,Element_ID\nok,Ok\nbig,text={'x' * 200_000}\n", 3, "read_elements"),
+        ("test_cases.csv", f"test_case,test_step\nok,Ok\nbig,text={'x' * 200_000}\n", 3, "read_test_cases"),
+        ("elements.csv", "x" * 200_000 + "\n", 1, "read_elements"),
+    ], ids=["a cell in elements", "a cell in test cases", "the header row"])
+    def test_a_cell_over_the_csv_field_limit_names_the_file_and_line(self, tmp_path, name, content, line, read):
+        path = _write(tmp_path, name, content)
+        read_file = getattr(self.reader, read)
+
+        with pytest.raises(OpticsError, match=rf"{name}, line {line}: field larger than field limit") as refused:
+            read_file(path)
+
+        assert refused.value.code == Code.E0503
 
 
 class TestAnEmptyParamCell:
