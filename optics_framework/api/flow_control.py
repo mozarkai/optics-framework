@@ -556,13 +556,13 @@ class FlowControl:
             list (``["a", "b"]``), values separated by ``|``, or else one value.
         :return: One result list per iteration.
         """
-        internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
+        internal_logger.debug(f"[RUN_LOOP] Called with target={target}, {len(args)} params")
         self._ensure_session()
         var_names = self._loop_variables_of(args)
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
-        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args}")
+        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {var_names}")
         return self._loop_with_variables(target, var_names, args)
 
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
@@ -591,14 +591,15 @@ class FlowControl:
 
     def _loop_with_variables(self, target: str, var_names: List[str], args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
-        variables = args[0::2]
-        iterables = args[1::2]
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
-        parsed_iterables = self._parse_iterables(variables, iterables)
+        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, variables={var_names}")
+        parsed_iterables = self._parse_iterables(args[0::2], args[1::2])
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
         runner_elements = self._get_or_create_session_elements()
+        # Every value of every list, also past the shortest: a failure can quote any of them.
+        for var_name, iterable_values in zip(var_names, parsed_iterables):
+            for value in iterable_values:
+                register_secret(runner_elements.secrets, var_name, value)
 
         results = []
         with self._loop_scope() as limit:
@@ -1147,6 +1148,7 @@ class FlowControl:
         var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         runner_elements = self._get_or_create_session_elements()
         result = self._compute_expression(param2)
+        register_secret(runner_elements.secrets, var_name, str(result))
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
@@ -1237,8 +1239,9 @@ class FlowControl:
         # Format result
         result = base_date.strftime(output_format)
 
-        # Store in session.elements
-        self._get_or_create_session_elements().store(var_name, result)
+        runner_elements = self._get_or_create_session_elements()
+        register_secret(runner_elements.secrets, var_name, result)
+        runner_elements.store(var_name, result)
         return result
 
     def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:
