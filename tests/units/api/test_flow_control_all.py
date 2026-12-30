@@ -189,7 +189,12 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", path, "select=email") == expected
 
-    @pytest.mark.parametrize("extra, warnings", [(",", 0), (",Smith", 1)], ids=["trailing_comma", "value"])
+    @pytest.mark.parametrize("extra, warnings", [
+        pytest.param(",", 0, id="trailing_comma"),
+        pytest.param(",,,,,", 0, id="trailing_commas"),
+        pytest.param(",Smith", 1, id="value"),
+        pytest.param(",,,,,Smith", 1, id="value_after_empty_fields"),
+    ])
     def test_a_value_past_the_header_is_reported(self, tmp_path, flow_control, monkeypatch, extra, warnings):
         logged = []
         monkeypatch.setattr("optics_framework.api.flow_control.internal_logger.warning", lambda text, *_: logged.append(text))
