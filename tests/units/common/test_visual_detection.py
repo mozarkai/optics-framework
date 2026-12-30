@@ -15,13 +15,12 @@ class FakeVisionModel:
         self.repeat_last = repeat_last
         self.calls = []
 
-    def generate_json(self, prompt, response_schema, images=None, system=None, *, temperature=None):
+    def generate_json(self, prompt, response_schema, images=None, system=None):
         self.calls.append({
             "prompt": prompt,
             "response_schema": response_schema,
             "images": images,
             "system": system,
-            "temperature": temperature,
         })
         response = self.responses[0] if self.repeat_last and len(self.responses) == 1 else self.responses.pop(0)
         if isinstance(response, Exception):
@@ -77,7 +76,6 @@ def test_description_locator_uses_one_screenshot_and_returns_window_coordinates(
     assert len(model.calls) == 1
     assert len(model.calls[0]["images"]) == 1
     assert "the blue Pay button" in model.calls[0]["prompt"]
-    assert model.calls[0]["temperature"] == 0.0
 
 
 def test_reference_image_is_sent_with_the_current_screenshot(tmp_path):
