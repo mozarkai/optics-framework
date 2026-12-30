@@ -214,6 +214,8 @@ class Runner:
             screen.optics.get_element_source(),
             screen.optics.get_text_detection(),
             screen.optics.get_image_detection(),
+            llm_provider=screen.optics.get_llm,
+            template_resolver=getattr(screen, "_template_resolver", None),
         )
 
     @staticmethod

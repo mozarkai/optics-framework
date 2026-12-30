@@ -56,6 +56,8 @@ class Verifier:
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
             driver=self.driver,
+            llm_provider=builder.get_llm,
+            template_resolver=getattr(builder.session, "_template_resolver", None),
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
@@ -122,7 +124,11 @@ class Verifier:
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
-            if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if (
+                (utils.determine_element_type(element) == "Visual" and e.code != Code.E0201)
+                or e.code in (*_POPUP_ENDS, Code.E0205)
+                or (reraise_miss and _is_miss(e) and fallback.more_to_try())
+            ):
                 raise
             return False
 
@@ -166,6 +172,8 @@ class Verifier:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
+            if utils.determine_element_type(element) == "Visual" and not _is_miss(e):
+                raise
             result, missed = None, e
         else:
             missed = None
@@ -352,6 +360,18 @@ class Verifier:
             groups.setdefault('Text' if element_type == 'CSS' else element_type, []).append(el)
         return {element_type: group for element_type, group in groups.items() if group}
 
+    def _handle_group_miss(self, elem_type: str, rule: str, error: OpticsError, misses: list) -> None:
+        if elem_type == "Visual" and not _is_miss(error):
+            # validate_screen returns False for ordinary lookup errors, but must not hide
+            # a missing visual-model configuration or a vision-provider failure.
+            setattr(error, "_visual_locator_error", True)
+            keyword_outcome.clear_found()
+            raise error
+        if rule != "any" or not _is_miss(error):
+            keyword_outcome.clear_found()
+            raise error
+        misses.append(error)
+
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
         timestamps, misses = [], []
@@ -361,10 +381,7 @@ class Verifier:
             try:
                 timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
-                if rule != "any" or not _is_miss(e):
-                    keyword_outcome.clear_found()
-                    raise
-                misses.append(e)
+                self._handle_group_miss(elem_type, rule, e, misses)
                 continue
             if timestamp:
                 timestamps.append(timestamp)
@@ -410,7 +427,11 @@ class Verifier:
                 elements, seconds, rule, event_name, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
+            if (
+                getattr(e, "_visual_locator_error", False)
+                or e.code in _POPUP_ENDS
+                or (fallback.advances(e) and fallback.more_to_try())
+            ):
                 raise
             keyword_outcome.clear_found()
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
