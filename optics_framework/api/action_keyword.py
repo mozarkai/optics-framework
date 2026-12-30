@@ -788,11 +788,11 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
+        if act_ran:
+            fallback.input_sent()
         if self._is_visual_locator(element):
             self._popup_before_self_heal(retry=not act_ran)
             return False
-        if act_ran:
-            fallback.input_sent()
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
