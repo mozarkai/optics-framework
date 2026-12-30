@@ -724,21 +724,31 @@ class UIHelper:
         first_legend = next((child for child in ancestor if child.tag == "legend"), None)
         return first_legend is None or first_legend not in node.iterancestors()
 
+    @staticmethod
+    def _has_disabled_dom_state(node: etree.Element) -> bool:
+        return (
+            node.get("disabled") is not None
+            or (node.get("aria-disabled") or "").strip().lower() == "true"
+            or node.get("inert") is not None
+        )
+
+    @classmethod
+    def _disabled_by_ancestor(cls, node: etree.Element, ancestor: etree.Element) -> bool:
+        return (
+            (ancestor.get("aria-disabled") or "").strip().lower() == "true"
+            or ancestor.get("inert") is not None
+            or (
+                ancestor.tag == "fieldset"
+                and ancestor.get("disabled") is not None
+                and cls._disabled_fieldset_blocks(node, ancestor)
+            )
+        )
+
     @classmethod
     def _dom_control_disabled(cls, node: etree.Element) -> bool:
-        if node.get("disabled") is not None:
-            return True
-        if (node.get("aria-disabled") or "").strip().lower() == "true" or node.get("inert") is not None:
-            return True
-        for ancestor in node.iterancestors():
-            if (ancestor.get("aria-disabled") or "").strip().lower() == "true":
-                return True
-            if ancestor.get("inert") is not None:
-                return True
-            if ancestor.tag == "fieldset" and ancestor.get("disabled") is not None:
-                if cls._disabled_fieldset_blocks(node, ancestor):
-                    return True
-        return False
+        return cls._has_disabled_dom_state(node) or any(
+            cls._disabled_by_ancestor(node, ancestor) for ancestor in node.iterancestors()
+        )
 
     @staticmethod
     def _dom_actions(node: etree.Element) -> List[str]:
