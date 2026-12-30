@@ -439,6 +439,10 @@ def merge_api_parts(parts: Iterable[tuple[str, ApiData]], refuse: Callable[[str]
     for where, part in parts:
         _refuse_what_differs(first, where, part, refuse)
         _add_part(merged, part)
+    try:
+        merged.default_max_ms
+    except ValueError as exc:
+        raise refuse(str(exc)) from exc
     return merged
 
 

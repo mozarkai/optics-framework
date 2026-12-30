@@ -244,6 +244,21 @@ class ApiData(BaseModel):
     global_defaults: Dict[str, Any] = Field(default_factory=dict)
     collections: Dict[str, ApiCollection] = Field(default_factory=dict)
 
+    @property
+    def default_max_ms(self) -> int | None:
+        """Effective project response deadline, with nested settings taking precedence."""
+        nested = self.global_defaults.get("expected_result")
+        source = nested if isinstance(nested, dict) and nested.get("max_ms") is not None else self.global_defaults
+        max_ms = source.get("max_ms")
+        if max_ms is not None and (type(max_ms) is not int or max_ms <= 0):
+            raise ValueError("global_defaults.max_ms must be a positive integer")
+        return max_ms
+
+    @model_validator(mode="after")
+    def _validate_default_max_ms(self) -> "ApiData":
+        self.default_max_ms
+        return self
+
 
 class TemplateData(BaseModel):
     """Structure for template image mappings."""
