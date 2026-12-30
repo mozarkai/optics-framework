@@ -56,6 +56,8 @@ class Verifier:
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
             driver=self.driver,
+            llm_provider=builder.get_llm,
+            template_resolver=getattr(builder.session, "_template_resolver", None),
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
@@ -122,7 +124,11 @@ class Verifier:
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
-            if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if (
+                (utils.determine_element_type(element) == "Visual" and e.code != Code.E0201)
+                or e.code in (*_POPUP_ENDS, Code.E0205)
+                or (reraise_miss and _is_miss(e) and fallback.more_to_try())
+            ):
                 raise
             return False
 
