@@ -772,7 +772,7 @@ class TestRunner(Runner):
         try:
             with safe_fs.open_output(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
                 f.write("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n")
-        except OSError as e:
+        except (OSError, OpticsError) as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
     async def _capture_end_of_run_artifacts(self) -> None:
@@ -866,7 +866,7 @@ class TestRunner(Runner):
                 save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
                 save(mask_secrets(page_source), timestamp, output_dir)
                 internal_logger.debug("End-of-run page source saved.")
-        except OSError as e:
+        except (OSError, OpticsError) as e:
             internal_logger.warning("End-of-run page source not saved: %s", e)
 
     async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:

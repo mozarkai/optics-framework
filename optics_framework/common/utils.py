@@ -672,7 +672,7 @@ def is_html_source(page_source: str) -> bool:
 def save_page_source_file(page_source: str, name: str, output_dir: str, time_stamp=None) -> None:
     """Save a page source to its own file, named like ``save_screenshot`` names an image."""
     extension = "html" if is_html_source(page_source) else "xml"
-    with open(_capture_file_path(name, output_dir, extension, time_stamp), "w", encoding="utf-8") as f:
+    with safe_fs.open_output(_capture_file_path(name, output_dir, extension, time_stamp), "w", encoding="utf-8") as f:
         f.write(page_source)
 
 
@@ -712,9 +712,9 @@ def save_capture_text(text: str, name: str, output_dir: Optional[str]) -> Option
         return None
     filename = f"{name}.xml"
     try:
-        with open(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
+        with safe_fs.open_output(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
             f.write(text)
-    except OSError as e:
+    except (OSError, OpticsError) as e:
         internal_logger.debug(f"Could not write {filename}: {e}")
         return None
     return filename

@@ -146,3 +146,5 @@ def test_a_save_refuses_a_symlink_the_project_brings(tmp_path, driverless_sessio
     assert refused.value.code == Code.E0501
     assert sorted(path.name for path in elsewhere.iterdir()) == ["shared.csv"]
     assert victim.read_text() == "Element_Name,Element_ID\n"
+    for written in (project / "modules" / "modules.csv", project / "test_cases" / "test_cases.csv"):
+        assert written.is_symlink() or not written.exists()

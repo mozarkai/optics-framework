@@ -16,9 +16,10 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names, keyword_shapes
-from optics_framework.common import test_context, utils
+from optics_framework.common import safe_fs, test_context, utils
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, config_from, contain_output_files, guard_output_folder, is_devices_block,
+    load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -846,6 +847,7 @@ class BaseRunner:
         if self.leased_device is not None:
             self.config.lease_device(self.leased_device, args.leased_from, args.leased_capabilities)
         self.on_device = args.device
+        self._guard_outputs()
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()
@@ -956,16 +958,28 @@ class BaseRunner:
             ", ".join(sorted(named)))
         self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
 
+    def _guard_outputs(self) -> None:
+        """Check where the run writes before the first folder or log file exists there, so a refused run writes nothing."""
+        try:
+            contain_output_files(self.config, self.folder_path)
+            guard_output_folder(self.config)
+        except OpticsError as error:
+            internal_logger.error(error.message)
+            abort_with_panel([error.summary, "", f"Fix {self._config_path or 'config.yaml'}, then re-run."], error.code.value)
+
     def _run_on(self, device: str) -> None:
         """Scope every step and output path to ``device``, keeping other devices in the block so shared element sources filter out other drivers."""
-        output = self.config.execution_output_path or os.path.join(self.folder_path, "execution_output")
-        self.config.execution_output_path = os.path.join(output, device)
+        self.config.execution_output_path = os.path.join(self.config.execution_output_path, device)
         # A failure's screenshot is saved into it before any report creates it.
         os.makedirs(self.config.execution_output_path, exist_ok=True)
-        for field in ("json_path", "log_path"):
+        for field, used in (("json_path", self.config.json_log), ("log_path", self.config.file_log)):
             # Each device's process writes this file whole: a path that config.yaml sets would keep only the last device's.
-            if path := getattr(self.config, field):
+            if used and (path := getattr(self.config, field)):
                 own = Path(path).parent / device / Path(path).name
+                try:
+                    own = safe_fs.contained_file(field, own, self.folder_path)
+                except OpticsError as error:
+                    abort_with_panel([error.summary], error.code.value)
                 own.parent.mkdir(parents=True, exist_ok=True)
                 setattr(self.config, field, str(own))
         self.test_cases_data = {case: [DeviceStep(step, device) for step in steps] for case, steps in self.test_cases_data.items()}

@@ -754,6 +754,27 @@ def config_from(data: Mapping[str, Any]) -> Config:
         raise OpticsError(Code.E0501, message=invalid_fields(e, data)) from e
 
 
+def guard_output_folder(config: Config) -> None:
+    """Set the run's output folder (the project's ``execution_output`` by default) to the checked path, creating it.
+
+    In the project, a symlinked folder on the way to it or any symlink in it is refused (E0501); see
+    ``safe_fs.guard_output_dir``. Call it before a log handler or a report opens a file there."""
+    root = config.project_path or os.getcwd()
+    if config.execution_output_path is None:
+        config.execution_output_path = os.path.join(root, "execution_output")
+    config.execution_output_path = str(safe_fs.guard_output_dir(config.execution_output_path, root))
+
+
+def contain_output_files(config: Config, project: str) -> None:
+    """Refuse (E0501) a ``log_path`` or ``json_path`` that a project's config.yaml aims outside the project.
+
+    Each names a whole file that the run appends to or rewrites, so it must stay in the project; the checked absolute
+    path replaces the value. A field whose log is off is not read by the run and is left alone."""
+    for field, used in (("log_path", config.file_log), ("json_path", config.json_log)):
+        if used and (value := getattr(config, field)):
+            setattr(config, field, str(safe_fs.contained_file(field, value, project)))
+
+
 class ConfigHandler:
     """Holds a project's resolved configuration.
 
@@ -775,16 +796,7 @@ class ConfigHandler:
     ]
 
     def __init__(self, config: Config):
-        if config.execution_output_path is None:
-            if config.project_path is not None:
-                config.execution_output_path = os.path.join(
-                    config.project_path, "execution_output"
-                )
-            else:
-                config.execution_output_path = os.path.join(
-                    os.getcwd(), "execution_output"
-                )
-        safe_fs.guard_output_dir(config.execution_output_path, config.project_path or os.getcwd())
+        guard_output_folder(config)
 
         self.config: Config = config
         self._enabled_configs: Dict[str, List[str]] = {}

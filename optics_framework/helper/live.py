@@ -22,7 +22,8 @@ import yaml
 
 from optics_framework.common import fallback, keyword_outcome, safe_fs, test_context, trajectory, utils
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, config_from, contain_output_files, guard_output_folder, is_devices_block,
+    load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
@@ -348,6 +349,7 @@ class LiveController:
 
         config = _compose_config(self.folder_path)
         config.project_path = self.folder_path
+        contain_output_files(config, self.folder_path)
         # One timestamp per session, shared by the log file and the screenshots dir so
         # they correlate (logs/optics_live_<stamp>.log ↔ screenshots/session_<stamp>/).
         self._session_stamp: str = datetime.now().astimezone().strftime("%Y-%m-%dT%H-%M-%S")
@@ -358,8 +360,8 @@ class LiveController:
         self._artifacts_dir: str = os.path.join(
             self.folder_path, "screenshots", f"session_{self._session_stamp}"
         )
-        os.makedirs(self._artifacts_dir, exist_ok=True)
         config.execution_output_path = self._artifacts_dir
+        guard_output_folder(config)
         self.config: Config = config
         initialize_handlers(self.config)
 
@@ -958,15 +960,19 @@ class LiveController:
         tc = self._checked_name(test_case, "test case")
         mod = self._checked_name(module_name, "module")
 
-        modules_dir = os.path.join(self.folder_path, "modules")
-        test_cases_dir = os.path.join(self.folder_path, "test_cases")
-        for directory in (modules_dir, test_cases_dir):
-            safe_fs.make_dirs(directory, self.folder_path)
-        modules_path = os.path.join(modules_dir, "modules.csv")
-        test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
-        # A save writes into the project, so a symlink the project brings in must not take it elsewhere.
-        for path in (modules_path, test_cases_path):
+        modules_path = os.path.join(self.folder_path, "modules", "modules.csv")
+        test_cases_path = os.path.join(self.folder_path, "test_cases", "test_cases.csv")
+        self.ensure_elements_loaded()
+        existing_elements = self._find_elements_csv()
+        elements_path = existing_elements or os.path.join(self.folder_path, "elements", "elements.csv")
+        has_artifacts = os.path.isdir(self._artifacts_dir) and bool(os.listdir(self._artifacts_dir))
+        artifacts_destination = os.path.join(self.folder_path, "execution_output", mod)
+        # A save writes into the project, so a symlink the project brings in must not take it elsewhere. Every
+        # destination is checked before the first write, so a refused save writes nothing and can be retried.
+        for path in (modules_path, test_cases_path, elements_path, *([artifacts_destination] if has_artifacts else [])):
             safe_fs.refuse_symlinks(path, self.folder_path)
+        for path in (modules_path, test_cases_path):
+            safe_fs.make_dirs(os.path.dirname(path), self.folder_path)
 
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
@@ -983,12 +989,11 @@ class LiveController:
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, tc, mod)
-        elements_path = self._write_elements()
+        self._write_elements(elements_path, existing=existing_elements is not None)
 
         artifacts_path: Optional[str] = None
-        if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
-            artifacts_path = str(safe_fs.replace_tree(
-                self._artifacts_dir, os.path.join("execution_output", mod), self.folder_path))
+        if has_artifacts:
+            artifacts_path = str(safe_fs.replace_tree(self._artifacts_dir, artifacts_destination, self.folder_path))
 
         self.recorded = []
         self._unsaved_stores = {}
@@ -1081,18 +1086,14 @@ class LiveController:
         with safe_fs.open_output(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
-    def _write_elements(self) -> str:
-        """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
-        self.ensure_elements_loaded()
-        existing = self._find_elements_csv()
-        if existing is not None:
-            self._append_new_elements(existing)
-            return existing
-        elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
-        safe_fs.make_dirs(os.path.dirname(elements_path), self.folder_path)
-        self._ensure_elements_stub(elements_path)
-        self._append_new_elements(elements_path, only=self._agent_elements)
-        return elements_path
+    def _write_elements(self, path: str, *, existing: bool) -> None:
+        """Append new session elements to the project's elements CSV at ``path``, else write the agent's to a new one."""
+        if existing:
+            self._append_new_elements(path)
+            return
+        safe_fs.make_dirs(os.path.dirname(path), self.folder_path)
+        self._ensure_elements_stub(path)
+        self._append_new_elements(path, only=self._agent_elements)
 
     def _find_elements_csv(self) -> Optional[str]:
         """Return an existing elements CSV by content header, preferring ``test_data/elements.csv`` then lexicographically first."""

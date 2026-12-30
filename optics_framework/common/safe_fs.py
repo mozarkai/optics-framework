@@ -51,13 +51,27 @@ def open_output(path: str | os.PathLike, mode: str = "w", **kwargs):
     return os.fdopen(fd, mode, **kwargs)
 
 
+def _absolute(path: str | os.PathLike) -> Path:
+    """``path`` made absolute with ``..`` collapsed, refusing a ``..`` that steps back out of a symlink.
+
+    The OS reads ``link/..`` as the parent of the link's target, while ``abspath`` drops both, so a check of the
+    collapsed path would vet a folder the raw path never reaches."""
+    raw = Path(os.getcwd(), path)
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        if part == ".." and current.is_symlink():
+            raise _symlink_refused(current)
+        current = current / part
+    return Path(os.path.abspath(raw))
+
+
 def guard_output_dir(path: str | os.PathLike, root: str | os.PathLike) -> Path:
     """Create a run's output folder and refuse a symlink in it, or on the way to it, when it lies under ``root``.
 
     A run writes fixed names there (junit_output.xml, logs.json, the logs), so a symlink a cloned project brings in
     would turn a run, even a dry run, into a write anywhere the user can write. A folder outside ``root`` is the
-    user's own choice and is only created."""
-    target = Path(os.path.abspath(path))
+    user's own choice and is only created. Write to the returned path: it is the one that was checked."""
+    target = _absolute(path)
     if not target.is_relative_to(Path(os.path.abspath(root))):
         target.mkdir(parents=True, exist_ok=True)
         return target
@@ -68,6 +82,22 @@ def guard_output_dir(path: str | os.PathLike, root: str | os.PathLike) -> Path:
             if os.path.islink(os.path.join(folder, name)):
                 raise _symlink_refused(os.path.join(folder, name))
     return target
+
+
+def contained_file(field: str, value: str | os.PathLike, root: str | os.PathLike) -> Path:
+    """The file a config path ``field`` names, ``~`` expanded and made absolute, once it lies under ``root``.
+
+    Unlike the output folder, whose file names the run picks, ``log_path`` and ``json_path`` name the file itself,
+    so a project's config.yaml could aim them at any file the user can write (``~/.ssh/authorized_keys``)."""
+    root_path = Path(os.path.abspath(root))
+    target = _absolute(os.path.expanduser(value))
+    if target == root_path or not target.is_relative_to(root_path):
+        raise OpticsError(
+            Code.E0501,
+            f"{field} {str(value)!r} is outside the project folder {root_path}. Point it inside the project "
+            f"(./execution_output/{target.name}), or leave it out to write into the run's output folder.",
+        )
+    return refuse_symlinks(target, root_path)
 
 
 def make_dirs(path: str | os.PathLike, root: str | os.PathLike) -> Path:
