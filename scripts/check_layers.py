@@ -33,7 +33,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.session_logs", "common.network_capture", "common.idle_devices",
     )),
     ("locator pipeline", (
-        "common.strategies", "common.ocr_probe", "common.elementsource_interface", "common.image_interface",
+        "common.strategies", "common.visual_detection", "common.ocr_probe", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
         "common.audio_interface", "common.audio_recorder", "common.sound_match", "engines.audiosources.",
     )),
