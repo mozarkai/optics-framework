@@ -19,7 +19,7 @@ from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_l
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
-from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.error import OpticsError, Code, SessionStopped, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
@@ -397,7 +397,7 @@ class FlowControl:
     def _check_cancelled(self) -> None:
         cancel = getattr(self.session, "cancel_event", None)
         if cancel is not None and cancel.is_set():
-            raise OpticsError(Code.E0401, message="Session was stopped.")
+            raise SessionStopped()
 
     @contextmanager
     def _loop_scope(self):

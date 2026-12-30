@@ -451,6 +451,16 @@ class PartlyActed(OpticsError):
         super().__init__(Code.E0401, message=message, cause=cause)
 
 
+class SessionStopped(OpticsError):
+    """A step that its session's stop ended. What failed under it (a lookup on the closing browser) is no verdict on
+    the app, so the reply shows only the stop; the failure stays on ``__cause__`` for the logs."""
+
+    show_cause = False
+
+    def __init__(self, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0706, message="The session was stopped during this step.", cause=cause)
+
+
 def undefined_element(name: str) -> OpticsError:
     """A ``${name}`` reference with no value in the project's elements."""
     return OpticsError(
