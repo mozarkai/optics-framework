@@ -10,12 +10,16 @@ from optics_framework.common.logging_config import mask_secret_values
 EXTRA_KEY = "fallback"
 
 
+def rescued(uses: Iterable[LocatorUse]) -> list[dict[str, Any]]:
+    """Each element that passed on a later value, secrets masked: for the report, ``optics live`` and ``optics serve``."""
+    # ``missed`` is a list because mask_secret_values does not walk tuples.
+    return mask_secret_values([{**asdict(use), "missed": [asdict(miss) for miss in use.missed]} for use in uses if use.missed])
+
+
 def step_extra(uses: Iterable[LocatorUse]) -> dict[str, str]:
-    """The keyword event's ``fallback`` field: each element that passed on a later value, as JSON."""
-    rescued = [{**asdict(use), "missed": [asdict(miss) for miss in use.missed]} for use in uses if use.missed]
-    # Masked before json.dumps, whose escapes would hide a secret from the masking at publish. ``missed`` is a list
-    # because mask_secret_values does not walk tuples.
-    return {EXTRA_KEY: json.dumps(mask_secret_values(rescued))} if rescued else {}
+    """The keyword event's ``fallback`` field, as JSON."""
+    # Masked before json.dumps, whose escapes would hide a secret from the masking at publish.
+    return {EXTRA_KEY: json.dumps(rows)} if (rows := rescued(uses)) else {}
 
 
 def rescues(extra: Mapping[str, str]) -> list[dict[str, Any]]:

@@ -325,3 +325,18 @@ def test_ai_self_heal_never_records_locator_uses_and_does_not_hide_earlier_misse
         fallback.run([["Missing A", "Login"]], lambda combo: action_loop.press_element(combo[0]), "keyword 'press_element'")
         fallback.run([["Missing B", "Missing C"]], lambda combo: action_loop.press_element(combo[0]), "keyword 'press_element'")
     assert [(u.locator, [m.locator for m in u.missed]) for u in outcome.locators] == [("Login", ["Missing A"])]
+
+    # 5. optics live captures each try on its own; a heal there records no LocatorUse, even when a lookup after it in
+    # the same try, such as the next step of a Run Loop, finds its element.
+    action_live = phone_keywords(
+        Phone([Node("Balance card", (10, 10))], cover), tmp_path, rules=(rule(),), llm=ScriptedModel(press_balance),
+    ).action_keyword
+
+    def live_try(combo):
+        with keyword_outcome.capture():
+            action_live.press_element(combo[0])
+            keyword_outcome.looked(object(), True)
+
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["Balance card", "Backup card"]], live_try, "keyword 'press_element'")
+    assert outcome.locators == []
