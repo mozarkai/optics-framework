@@ -484,10 +484,15 @@ def test_invalid_model_box_is_rejected_through_public_locator(response):
     assert len(model.calls) == 1
 
 
-def test_visual_image_preprocessing_bounds_the_long_edge():
+def test_visual_image_preprocessing_bounds_the_long_edge(monkeypatch):
     model = FakeVisionModel(_found_box())
     manager, source = _manager(Phone([]), model)
     source.capture = lambda: np.full((2400, 1200, 3), 255, dtype=np.uint8)
+    # This test covers model-image resizing, not screenshot-to-window coordinate mapping.
+    monkeypatch.setattr(
+        "optics_framework.common.strategies.utils.screenshot_point_to_window",
+        lambda *_args: (30, 40),
+    )
 
     _locate_all(manager, "visual:the Pay button")
 
