@@ -686,6 +686,26 @@ def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_ea
         code, {device: [("Own Ticket", status, None)] for device in tickets}, {device: failures for device in tickets}, True)
 
 
+@pytest.mark.parametrize("output", ["plain", "jsonl"])
+def test_a_secret_one_device_brings_to_a_meeting_is_masked_by_every_device_and_the_pool(tmp_path, cli, chrome, output):
+    # Each device stores its own code under a secret name while it runs, so only its own process knows the value.
+    codes = {"PH1": "73195284", "PH2": "46820917"}
+    config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{seed: '{code}'}}\n" for device, code in codes.items())
+    modules = ("module_name,module_step,param_1,param_2,param_3\n"
+               "Code,Evaluate,${code},${seed},store_as=otp\nCode,Check Across Devices,${otp},same,60\n")
+    folder = _project(tmp_path, config, [("Same Code", "Code")], modules)
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", output)
+    masked = ["'same' does not hold: **** on PH1; **** on PH2."]
+    own = {device: [failure.get("message") for failure in ET.parse(folder / "execution_output" / device / "junit_output.xml").iter("failure")]  # nosec B314
+           for device in codes}
+    written = {path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+               for path in (folder / "execution_output").rglob("*") if path.suffix in (".xml", ".html", ".json")}
+    leaked = sorted(name for name, text in {**written, "stdout": result.stdout}.items() if any(code in text for code in codes.values()))
+    shown = masked[0][:-1] in result.stdout
+    assert (result.returncode, _failures(folder), own, "execution_output/report.html" in written, shown, leaked) == (
+        1, {device: masked for device in codes}, {device: masked for device in codes}, True, True, [])
+
+
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
 
 

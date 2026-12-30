@@ -19,7 +19,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.error_detection import is_incomplete_error_check_case
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, console_logs_to_stderr, register_marked_secret
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -126,8 +126,9 @@ class _Pool:
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
         self.devices: dict[Connection, _Device] = {}
         self.waiting: deque[_Device] = deque()
-        # Each meeting, by its test case and its point, with the devices there: (their meeting number, their value).
-        self.points: dict[tuple[Optional[str], str], dict[str, tuple[int, Optional[str]]]] = {}
+        # Each meeting, by its test case and its point, with the devices there: (their meeting number, their value,
+        # whether that value is a secret on its device).
+        self.points: dict[tuple[Optional[str], str], dict[str, tuple[int, Optional[str], bool]]] = {}
         self.moved: dict[str, tuple[str, str]] = {}
         self.problems: dict[str, str] = {}
         # Why each device stopped taking test cases before the queue ran out, with the code of that cause.
@@ -349,11 +350,11 @@ class _Pool:
 
     def _meet(self, device: _Device) -> None:
         try:
-            number, case, point, value = device.meeting.recv()
+            number, case, point, value, secret = device.meeting.recv()
         except (EOFError, OSError):
             device.meeting = None
             return
-        self.points.setdefault((case, point), {})[device.name] = (number, value)
+        self.points.setdefault((case, point), {})[device.name] = (number, value, secret)
 
     def _coming_for_meeting(self, here: dict[str, _Device], case: Optional[str]) -> set[str]:
         if self.split:
@@ -377,8 +378,12 @@ class _Pool:
             if aborted:
                 self.aborted_meetings.add(meeting)
             values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
+            # A device's secret goes to every other device and into this process's report: each masks it from now.
+            hidden = tuple(dict.fromkeys(arrived[name][1] for name in values if arrived[name][2]))
+            for secret in hidden:
+                register_marked_secret(SENSITIVE_PREFIX + secret)
             for name in values:
-                _tell(here[name].meeting, (arrived[name][0], None if aborted else values))
+                _tell(here[name].meeting, (arrived[name][0], None, ()) if aborted else (arrived[name][0], values, hidden))
 
     def _hand_out(self) -> None:
         """Assign queued cases to waiting devices in FIFO order, holding idle split workers for retries and keeping repeats aligned."""
