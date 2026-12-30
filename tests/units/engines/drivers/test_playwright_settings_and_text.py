@@ -1,5 +1,6 @@
 """Playwright launch, input, and tap diagnostics."""
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -214,3 +215,64 @@ async def test_outer_timeout_while_new_page_awaits_startup_cleanup(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             launches[0].throw(cancellation)
     assert driver.page is None
+
+
+def test_closed_popup_does_not_disable_the_live_opener():
+    driver = Playwright({})
+    popup, opener = Mock(), Mock()
+    popup.is_closed.return_value = False
+    opener.is_closed.return_value = False
+    opener.title = AsyncMock(return_value="opener")
+    driver.page = popup
+    driver._browser = Mock()
+    driver._browser.is_connected.return_value = True
+    driver._context = SimpleNamespace(pages=[opener, popup])
+    locator = Mock()
+
+    async def click(**kwargs):
+        if not kwargs.get("trial"):
+            popup.is_closed.return_value = True
+            raise pw_driver.PlaywrightError("Target page, context or browser has been closed")
+
+    locator.click = AsyncMock(side_effect=click)
+    fallback = InstanceFallback([driver])
+    with pytest.raises(pw_driver.PlaywrightError):
+        fallback.press_element(locator)
+    assert fallback.active_instance is driver
+    assert fallback.window_titles() == ["opener"]
+
+
+@pytest.mark.parametrize(("message", "unavailable"), [
+    ("Target page, context or browser has been closed", True),
+    ("SyntaxError: unexpected token", False),
+])
+def test_wrapped_playwright_script_error_classifies_only_session_loss(message, unavailable):
+    driver = Playwright({})
+    driver.page = Mock()
+    driver.page.is_closed.return_value = unavailable
+    driver._context = SimpleNamespace(pages=[driver.page])
+    driver._browser = Mock()
+    driver._browser.is_connected.return_value = not unavailable
+    driver.page.evaluate = AsyncMock(side_effect=pw_driver.PlaywrightError(message))
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError) as error:
+        fallback.execute_script("return 1")
+    assert error.value.code == Code.E0401
+    assert (fallback.active_instance is None) is unavailable
+
+@pytest.mark.parametrize(("message", "connected"), [
+    ("Target page, context or browser has been closed", False),
+    ("Target crashed", True),
+])
+def test_browser_loss_or_crash_remains_unavailable_with_stale_open_pages(message, connected):
+    driver = Playwright({})
+    driver.page = Mock()
+    driver.page.is_closed.return_value = False
+    driver._context = SimpleNamespace(pages=[driver.page])
+    driver._browser = Mock()
+    driver._browser.is_connected.return_value = connected
+    driver.page.evaluate = AsyncMock(side_effect=pw_driver.PlaywrightError(message))
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError):
+        fallback.execute_script("return 1")
+    assert fallback.active_instance is None

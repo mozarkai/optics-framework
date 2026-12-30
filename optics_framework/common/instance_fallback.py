@@ -28,20 +28,52 @@ def _session_survived(instance: object, attr: str, error: OpticsError) -> bool:
         return False
 
 
-def _unavailable_code(instance: object, attr: str, error: Exception) -> Code | None:
-    if isinstance(error, OpticsError) and error.code in (Code.E0102, Code.E0106):
-        if error.code == Code.E0102 and _session_survived(instance, attr, error):
-            return None
-        return error.code
-    # Ask only this driver. Another backend may treat the same exception as fatal.
+def _exception_chain(error: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+
+
+def _driver_session_failure(instance: object, error: BaseException) -> bool | None:
+    """Classify a failure using only the concrete driver's predicate.
+
+    None means no recognized session error; False means the driver confirmed
+    that the recognized error did not end its session.
+    """
     recognizes = getattr(type(instance), "is_dead_session_error", None)
-    if recognizes is not None:
+    if recognizes is None:
+        return None
+    recoverable = getattr(type(instance), "_recoverable_session_error", None)
+    recovered = False
+    for current in _exception_chain(error):
         try:
-            if recognizes(error):
-                return Code.E0106
+            matched = recognizes(current)
         except Exception as predicate_error:
             internal_logger.debug("Could not classify driver failure: %s", predicate_error)
-    return None
+            matched = False
+        if matched:
+            try:
+                if recoverable is None or not recoverable(instance, current):
+                    return True
+                recovered = True
+            except Exception as predicate_error:
+                internal_logger.debug("Could not check driver session: %s", predicate_error)
+                return True
+    return False if recovered else None
+
+
+def _unavailable_code(instance: object, attr: str, error: Exception) -> Code | None:
+    if isinstance(error, OpticsError) and error.code == Code.E0102:
+        return None if _session_survived(instance, attr, error) else error.code
+    failed = _driver_session_failure(instance, error)
+    if failed is False:
+        return None
+    if isinstance(error, OpticsError) and error.code == Code.E0106:
+        return error.code
+    return Code.E0106 if failed else None
 
 
 class InstanceFallback(BaseModel, Generic[T]):

@@ -237,12 +237,20 @@ class Playwright(DriverInterface):
 
     def _session_survived(self, error: OpticsError) -> bool:
         """Navigation may fail on a live page. A cancelled startup still owes cleanup."""
-        return (
-            not self._starting_browser
-            and not self.is_dead_session_error(error.__cause__ or error)
-            and self.page is not None
-            and not self.page.is_closed()
-        )
+        if self._starting_browser:
+            return False
+        cause = error.__cause__ or error
+        if self.is_dead_session_error(cause):
+            return self._recoverable_session_error(cause)
+        return self.page is not None and not self.page.is_closed()
+
+    def _recoverable_session_error(self, error: BaseException) -> bool:
+        """A closed popup may leave a usable opener; a crash or browser loss does not."""
+        if self._starting_browser or "target crashed" in str(error).lower() or self._context is None:
+            return False
+        if self._browser is not None and not self._browser.is_connected():
+            return False
+        return any(not page.is_closed() for page in self._context.pages)
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:

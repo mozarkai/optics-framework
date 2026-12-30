@@ -1,9 +1,13 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+from unittest.mock import Mock
+
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.strategies import StrategyManager
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
 
@@ -138,3 +142,60 @@ def test_a_refused_locator_outlasts_a_camera_that_sees_nothing(fake_time):
     with pytest.raises(OpticsError) as caught:
         screen.assert_presence(["Search"], "Text", timeout=10, rule="any")
     assert caught.value.code == Code.E0205
+
+
+def _screen_with_skipped_driver(*, secondary=True, independent=None):
+    first, second = Mock(), Mock()
+    first.read.side_effect = OpticsError(Code.E0106)
+    drivers = InstanceFallback([first, second] if secondary else [first])
+    if secondary:
+        drivers.read()
+    else:
+        with pytest.raises(OpticsError):
+            drivers.read()
+    dead = PhoneSource(Phone([Node("Search", (10, 10))]), first)
+    dead.locate = Mock(side_effect=OpticsError(Code.E0106))
+    dead.check_elements = Mock(side_effect=OpticsError(Code.E0106))
+    healthy = PhoneSource(Phone([Node("Search", (50, 50))]), second)
+    if independent == "any driver":
+        healthy.driver = first
+        healthy.ACCEPTS_ANY_DRIVER = True
+    elif independent == "no driver":
+        healthy.driver = None
+    sources = InstanceFallback([dead, healthy] if secondary else [dead])
+    return StrategyManager(sources, None, None, driver=drivers), dead, healthy, drivers
+
+
+@pytest.mark.parametrize("independent", [None, "any driver", "no driver"])
+def test_lookup_skips_unavailable_driver_sources_but_keeps_independent_ones(independent):
+    manager, dead, healthy, drivers = _screen_with_skipped_driver(independent=independent)
+    result = next(manager.locate("Search"))
+    assert result.strategy.element_source is healthy
+    dead.locate.assert_not_called()
+    assert manager.element_source.instances == [dead, healthy]
+    dead.locate = Mock(return_value=Node("Search", (10, 10)))
+    drivers.launch_app()
+    assert next(manager.locate("Search")).strategy.element_source is dead
+
+
+def test_assertion_skips_unavailable_driver_source():
+    manager, dead, healthy, _ = _screen_with_skipped_driver()
+    assert manager.assert_presence(["Search"], "Text", timeout=0)[3].element_source is healthy
+    dead.check_elements.assert_not_called()
+
+
+def test_all_skipped_driver_sources_raise_session_loss():
+    manager, dead, _, _ = _screen_with_skipped_driver(secondary=False)
+    results = manager.locate("Search")
+    with pytest.raises(OpticsError) as caught:
+        next(results)
+    assert caught.value.code == Code.E0106
+    dead.locate.assert_not_called()
+
+
+def test_all_skipped_assertion_sources_raise_session_loss():
+    manager, dead, _, _ = _screen_with_skipped_driver(secondary=False)
+    with pytest.raises(OpticsError) as caught:
+        manager.assert_presence(["Search"], "Text", timeout=0)
+    assert caught.value.code == Code.E0106
+    dead.check_elements.assert_not_called()

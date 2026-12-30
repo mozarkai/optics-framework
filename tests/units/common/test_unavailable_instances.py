@@ -6,7 +6,7 @@ import pytest
 
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback, _unavailable_code
 from optics_framework.common.session_manager import Session
 
 
@@ -162,3 +162,42 @@ def test_fresh_isolated_case_restores_the_only_driver(monkeypatch):
         session.start_isolated_case(None)
     assert caught.value.__cause__.code == Code.E0501
     driver.start_isolated_case.assert_called_once()
+
+
+def test_wrapped_session_classifier_handles_cause_cycles():
+    class Driver:
+        @staticmethod
+        def is_dead_session_error(error):
+            return isinstance(error, ConnectionError)
+
+    outer, inner = RuntimeError("outer"), ValueError("inner")
+    outer.__cause__, inner.__cause__ = inner, outer
+    assert _unavailable_code(Driver(), "read", outer) is None
+    inner.__cause__ = ConnectionError("driver disconnected")
+    assert _unavailable_code(Driver(), "read", outer) == Code.E0106
+
+
+def test_failed_local_selenium_start_is_skipped_until_explicit_launch(monkeypatch):
+    from selenium.common.exceptions import SessionNotCreatedException
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}},
+                            event_sdk=EventSDK(ConfigHandler(Config())))
+    constructor = Mock(side_effect=SessionNotCreatedException("cannot start browser"))
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", constructor)
+    healthy = Mock()
+    fallback = InstanceFallback([driver, healthy])
+    fallback.launch_app()
+    assert id(driver) in fallback.unavailable
+    assert fallback.get_driver_session_id() is healthy.get_driver_session_id.return_value
+    constructor.assert_called_once()
+    assert fallback.active_instance is healthy
+    recovered = Mock()
+    constructor.side_effect = None
+    constructor.return_value = recovered
+    fallback.launch_app()
+    assert fallback.active_instance is driver
+    assert id(driver) not in fallback.unavailable
+    assert constructor.call_count == 2

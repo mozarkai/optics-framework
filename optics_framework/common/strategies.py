@@ -1101,6 +1101,8 @@ class StrategyManager:
         later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
+            if self._driver_unavailable_code(strategy.element_source) is not None:
+                continue
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 with _ending_on(strategy, later):
@@ -1156,15 +1158,35 @@ class StrategyManager:
         ]
         return bool(able) and all(_is_vision(s) for s in able)
 
+    def _driver_unavailable_code(self, source: ElementSourceInterface) -> Code | None:
+        if not isinstance(self._driver, InstanceFallback) or getattr(source, "ACCEPTS_ANY_DRIVER", False) is True:
+            return None
+        driver = getattr(source, "driver", None)
+        return self._driver.unavailable.get(id(driver)) if driver is not None else None
+
+    def _available_locators(self, strategies: list[LocatorStrategy]) -> list[LocatorStrategy]:
+        """Skip only driver-bound sources whose driver is already unavailable."""
+        available = []
+        last_code = None
+        for strategy in strategies:
+            code = self._driver_unavailable_code(strategy.element_source)
+            if code is None:
+                available.append(strategy)
+            else:
+                last_code = code
+        if not available and last_code is not None:
+            raise OpticsError(last_code, message="No element source has an available driver session.")
+        return available
+
     def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         strategies = self.locator_strategies
         if text_only or not _alerts_in_locate.get():
             strategies = [s for s in strategies if not isinstance(s, SystemAlertStrategy)]
         if text_only:
-            return [s for s in strategies if type(s).__name__ != "TextElementStrategy"]
-        if self.has_terminal_source and utils.is_terminal_locator(effective_element):
-            return [s for s in strategies if type(s).__name__ != "TextDetectionStrategy"]
-        return strategies
+            strategies = [s for s in strategies if type(s).__name__ != "TextElementStrategy"]
+        elif self.has_terminal_source and utils.is_terminal_locator(effective_element):
+            strategies = [s for s in strategies if type(s).__name__ != "TextDetectionStrategy"]
+        return self._available_locators(strategies)
 
     def _ocr_not_tried_hint(self, element_type: str, text_only: bool) -> str | None:
         skipped = not text_only and any(
@@ -1234,6 +1256,7 @@ class StrategyManager:
             if self._can_strategy_assert_elements(s, element_type, method_name)
             and not (text_only and isinstance(s, (TextElementStrategy, SystemAlertStrategy)))
         ]
+        usable = self._available_locators(usable)
         vision: dict[type, LocatorStrategy] = {}
         for strategy in usable:
             if _is_vision(strategy):

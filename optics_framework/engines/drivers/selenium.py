@@ -290,6 +290,8 @@ class SeleniumDriver(DriverInterface):
                 raise OpticsError(
                     Code.E0102, message="Selenium could not start a session; check the server logs for details."
                 ) from None
+            if self.driver is None:
+                raise OpticsError(Code.E0102, message="Selenium could not start a session.", cause=e) from e
             raise
         # Not at the first wait: the response that a press causes comes before the wait that claims it.
         if self.capture_responses:
