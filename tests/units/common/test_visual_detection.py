@@ -41,7 +41,7 @@ def _manager(phone, model=None, template_resolver=None):
 
 
 def _locate_all(manager, element):
-    return _locate_all(manager, element)
+    return list(manager.locate(element))
 
 
 def _found_box():
@@ -161,7 +161,7 @@ def test_visual_strategy_can_back_assertion_visibility():
     model = FakeVisionModel(_found_box())
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), model)
 
-    passed, _timestamp, _annotated = manager.assert_visibility(
+    passed, _timestamp, _annotated, _found_by = manager.assert_visibility(
         ["visual:the blue Pay button"], "Visual", timeout=1, rule="any"
     )
 
