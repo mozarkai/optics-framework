@@ -1214,6 +1214,30 @@ class Playwright(DriverInterface):
                                 }
                                 if (hit) {
                                     if (window !== window.top) {
+                                        // Check every ancestor document: an overlay outside this iframe can still
+                                        // intercept the physical tap even when the target is hit inside the frame.
+                                        let childWindow = window, parentX = x, parentY = y;
+                                        while (childWindow !== childWindow.top) {
+                                            const frameElement = childWindow.frameElement;
+                                            if (!frameElement) {
+                                                return {reason: "The target is inside a cross-origin frame whose ancestor overlay cannot be verified."};
+                                            }
+                                            const frameRect = frameElement.getBoundingClientRect();
+                                            const contentLeft = frameRect.left + frameElement.clientLeft;
+                                            const contentTop = frameRect.top + frameElement.clientTop;
+                                            const contentWidth = frameElement.clientWidth;
+                                            const contentHeight = frameElement.clientHeight;
+                                            if (!contentWidth || !contentHeight) {
+                                                return {reason: "An ancestor frame has no visible content area."};
+                                            }
+                                            parentX = contentLeft + (parentX / childWindow.innerWidth) * contentWidth;
+                                            parentY = contentTop + (parentY / childWindow.innerHeight) * contentHeight;
+                                            const parentHit = frameElement.ownerDocument.elementFromPoint(parentX, parentY);
+                                            if (parentHit !== frameElement) {
+                                                return {reason: "An overlay in an ancestor frame covers the target."};
+                                            }
+                                            childWindow = childWindow.parent;
+                                        }
                                         return {framePoint: [(x - rect.left) / rect.width, (y - rect.top) / rect.height]};
                                     }
                                     return {point: [(x - offsetLeft) * scale, (y - offsetTop) * scale]};
