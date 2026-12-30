@@ -189,6 +189,14 @@ def locate_visual_element(
             system=VISUAL_SYSTEM_PROMPT,
             temperature=0.0,
         )
+    except OpticsError:
+        raise
+    except Exception as error:
+        raise OpticsError(
+            Code.E0801,
+            message=f"Visual model request failed: {type(error).__name__}: {str(error)[:240]}",
+            cause=error,
+        ) from error
     finally:
         internal_logger.debug(
             "Visual locator inference request took %.3fs (%d image(s), %d encoded bytes).",
