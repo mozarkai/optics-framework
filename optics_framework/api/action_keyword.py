@@ -304,6 +304,50 @@ class ActionKeyword:
     SCREENSHOT_DISABLED_MSG = "Screenshot taking is disabled, not possible to locate element."
     XPAHT_NOT_SUPPORTED_MSG = "XPath is not supported for vision based search."
 
+    @staticmethod
+    def _is_visual_locator(element: Any) -> bool:
+        return isinstance(element, str) and utils.determine_element_type(element) == "Visual"
+
+    def _record_locate_generator_error(
+        self, error: OpticsError, element: Any, func_name: str, visual_locator: bool
+    ) -> OpticsError:
+        if visual_locator and error.code != Code.E0201:
+            raise error
+        internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {error}")
+        return error
+
+    def _heal_empty_locate(
+        self, visual_locator: bool, heal: bool, element: Any, func_name: str,
+        intent_args: tuple, screenshot_np: Any, value: str | None,
+    ) -> bool:
+        return (
+            not visual_locator
+            and heal
+            and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value)
+        )
+
+    def _press_coordinates(
+        self, x: int, y: int, dx: int, dy: int, count: int, event_name: Optional[str]
+    ) -> None:
+        completed = 0
+        for _ in range(count):
+            try:
+                self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+            except Exception as error:  # noqa: BLE001 - do not retry a partially completed repeat
+                if not completed:
+                    raise
+                if isinstance(error, OpticsError) and error.code in (Code.E0405, Code.E0106):
+                    raise
+                raise OpticsError(
+                    Code.E0405,
+                    message=(
+                        "A repeated coordinate press failed after earlier presses completed; "
+                        "the action will not be retried."
+                    ),
+                    cause=error,
+                ) from error
+            completed += 1
+
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self.element_source: InstanceFallback = builder.get_element_source()
@@ -698,7 +742,7 @@ class ActionKeyword:
         heal: bool = True,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
-        visual_locator = isinstance(element, str) and utils.determine_element_type(element) == "Visual"
+        visual_locator = self._is_visual_locator(element)
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -713,11 +757,7 @@ class ActionKeyword:
             except StopIteration:
                 break
             except OpticsError as e:
-                # A visual lookup must not hide provider/configuration errors behind generic coordinate self-heal.
-                if visual_locator and e.code != Code.E0201:
-                    raise
-                internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
-                locate_error = e
+                locate_error = self._record_locate_generator_error(e, element, func_name, visual_locator)
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
@@ -736,7 +776,9 @@ class ActionKeyword:
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if not visual_locator and heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            if self._heal_empty_locate(
+                visual_locator, heal, element, func_name, intent_args, screenshot_np, value
+            ):
                 return None
             raise _not_located(element, locate_error)
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
@@ -746,7 +788,7 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
-        if isinstance(element, str) and utils.determine_element_type(element) == "Visual":
+        if self._is_visual_locator(element):
             self._popup_before_self_heal(retry=not act_ran)
             return False
         if act_ran:
@@ -915,33 +957,7 @@ class ActionKeyword:
             elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
-                completed = 0
-                for _ in range(count):
-                    try:
-                        self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
-                    except OpticsError as error:
-                        if completed and error.code not in (Code.E0405, Code.E0106):
-                            raise OpticsError(
-                                Code.E0405,
-                                message=(
-                                    "A repeated coordinate press failed after earlier presses completed; "
-                                    "the action will not be retried."
-                                ),
-                                cause=error,
-                            ) from error
-                        raise
-                    except Exception as error:
-                        if completed:
-                            raise OpticsError(
-                                Code.E0405,
-                                message=(
-                                    "A repeated coordinate press failed after earlier presses completed; "
-                                    "the action will not be retried."
-                                ),
-                                cause=error,
-                            ) from error
-                        raise
-                    completed += 1
+                self._press_coordinates(x, y, dx, dy, count, event_name)
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
@@ -1118,8 +1134,7 @@ class ActionKeyword:
                 element, timeout, rule="any")
         except Exception as e:
             if (
-                isinstance(element, str)
-                and utils.determine_element_type(element) == "Visual"
+                self._is_visual_locator(element)
                 and isinstance(e, OpticsError)
                 and e.code != Code.E0201
             ):
