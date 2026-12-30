@@ -272,8 +272,8 @@ def test_ancestor_overflow_clips_tv_element_bounds_and_text(browser_page):
         page.set_content("""
             <html><body>
               <div id="clip" style="position:relative;width:100px;height:50px;overflow:hidden">
-                <button id="inside" style="position:absolute;left:80px;top:5px;width:40px;height:20px">Inside edge</button>
-                <button id="outside" style="position:absolute;left:150px;top:5px;width:40px;height:20px">Outside clip</button>
+                <div id="inside" style="position:absolute;left:80px;top:5px;width:40px;height:20px">Inside edge</div>
+                <div id="outside" style="position:absolute;left:150px;top:5px;width:40px;height:20px">Outside clip</div>
               </div>
             </body></html>
         """)
