@@ -307,14 +307,16 @@ def test_visual_locator_rejects_points_outside_the_driver_window(tmp_path, monke
         lambda _source: (320, 568),
     )
 
-    with pytest.raises(OpticsError) as caught:
+    def locate():
         if use_aoi:
-            list(manager.locate(
+            return list(manager.locate(
                 "visual:the blue Pay button",
                 aoi_x=0, aoi_y=0, aoi_width=100, aoi_height=100,
             ))
-        else:
-            _locate_all(manager, "visual:the blue Pay button")
+        return _locate_all(manager, "visual:the blue Pay button")
+
+    with pytest.raises(OpticsError) as caught:
+        locate()
 
     assert caught.value.code == Code.E0201
 
