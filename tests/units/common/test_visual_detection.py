@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
+from optics_framework.common import fallback
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.strategies import StrategyManager
@@ -271,7 +272,8 @@ def test_failed_visual_action_does_not_use_ai_self_heal_but_keeps_popup_check(tm
     model = FakeVisionModel(_found_box())
     phone = Phone([Node("Pay", (30, 40))])
     action = phone_keywords(phone, tmp_path, llm=model).action_keyword
-    heal_calls, popup_checks = [], []
+    heal_calls, popup_checks, input_sent = [], [], []
+    monkeypatch.setattr(fallback, "input_sent", lambda: input_sent.append(True))
 
     def fail_press(*_args, **_kwargs):
         raise OpticsError(Code.E0401, message="coordinate press failed")
@@ -288,7 +290,33 @@ def test_failed_visual_action_does_not_use_ai_self_heal_but_keeps_popup_check(tm
     assert caught.value.code == Code.X0201
     assert heal_calls == []
     assert popup_checks == [False]
+    assert input_sent == [True]
     assert phone.taps == []
+
+
+@pytest.mark.parametrize("point", [(-1, 40), (320, 40), (20, -1), (20, 568)])
+@pytest.mark.parametrize("use_aoi", [False, True])
+def test_visual_locator_rejects_points_outside_the_driver_window(tmp_path, monkeypatch, point, use_aoi):
+    manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(_found_box()))
+    monkeypatch.setattr(
+        "optics_framework.common.strategies.utils.screenshot_point_to_window",
+        lambda *_args: point,
+    )
+    monkeypatch.setattr(
+        "optics_framework.common.strategies.utils._window_size_from_source",
+        lambda _source: (320, 568),
+    )
+
+    with pytest.raises(OpticsError) as caught:
+        if use_aoi:
+            list(manager.locate(
+                "visual:the blue Pay button",
+                aoi_x=0, aoi_y=0, aoi_width=100, aoi_height=100,
+            ))
+        else:
+            _locate_all(manager, "visual:the blue Pay button")
+
+    assert caught.value.code == Code.E0201
 
 
 def test_nonvisual_validate_screen_keeps_legacy_false_result_for_invalid_rule(tmp_path):
