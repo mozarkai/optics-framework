@@ -26,7 +26,7 @@ from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.execution import KeywordParams, run_keyword_method
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.logging_config import (
-    holding_logs_for_secret, internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
+    holding_logs_for_secret, internal_logger, mask_secret_values, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
 )
 from optics_framework.common import session_owners
 from optics_framework.common.http_guard import add_http_guards, check_http_guards, current_caller
@@ -595,7 +595,7 @@ def _session_api_data(api_data: Dict[str, Any]) -> ApiData:
     try:
         return _parse_api_data_to_model(api_data)
     except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        raise _http_error(e) from e
 
 
 @app.get("/", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
@@ -684,7 +684,14 @@ def _session_apis(config: SessionConfig) -> Optional[ApiData]:
 
 
 def _http_error(error: OpticsError) -> HTTPException:
-    return HTTPException(status_code=error.status_code, detail=error.to_payload(include_status=True))
+    # An error can quote a value the session holds, such as a stored token an expression refused.
+    return HTTPException(status_code=error.status_code, detail=mask_secret_values(error.to_payload(include_status=True)))
+
+
+def _masked(session: Session, text: str) -> str:
+    """``text`` with the session's secrets masked, for a route that has not made them the context's."""
+    elements = session.elements
+    return mask_secrets(text, elements.secrets if isinstance(elements, ElementData) else ())
 
 
 @contextmanager
@@ -1064,7 +1071,7 @@ async def _setup_request_template_overrides(
             raw = _decode_template_base64(b64_value)
         except (ValueError, OpticsError) as e:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
+            raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {plain(e)}") from e  # NOSONAR delete_session turns this into a 500
         path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
         await asyncio.to_thread(_write_bytes_to_path, path, raw)
         session.request_template_overrides[name] = path
@@ -1075,14 +1082,15 @@ async def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
+    reason = _masked(session, plain(e))
     await session.event_queue.put(ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
-        message=f"{keyword}: {plain(e)}"
+        message=f"{keyword}: {reason}"
     ).model_dump())
     if isinstance(e, OpticsError):
         raise _http_error(e) from e
-    raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
+    raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {reason}") from e  # NOSONAR routes declare 500 via _KEYWORD_RESPONSES
 
 
 @app.post(
@@ -1173,7 +1181,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     try:
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
+        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {plain(e)}") from e
     return await _keep_upload(session, body.name, raw, TEMPLATE_EXT_PNG)
 
 
@@ -1250,7 +1258,7 @@ async def recent_audio(session_id: str, last: Annotated[float, Query(gt=0, le=60
     try:
         clip = await asyncio.to_thread(_recent_clip, session, last)
     except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        raise _http_error(e) from e
     gaps = ",".join(f"{a - clip.start:.2f}-{b - clip.start:.2f}" for a, b in clip.gaps if round(b - a, 2))
     return Response(clip.wav(), media_type="audio/wav", headers={"X-Audio-Gaps": gaps, "X-Audio-Cut": str(clip.cut).lower()})
 
@@ -1350,7 +1358,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     try:
         await asyncio.to_thread(session.on_device, update, body.settings)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
+        raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {_masked(session, plain(e))}") from e
     return {"settings": sorted(body.settings)}
 
 
@@ -1700,7 +1708,7 @@ async def workspace_generator(
             internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
             yield {KEY_DATA: json.dumps({
                 KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                KEY_MESSAGE: plain(e),
+                KEY_MESSAGE: _masked(session, plain(e)),
                 KEY_SCREENSHOT: "",
                 KEY_ELEMENTS: [],
                 KEY_SCREENSHOT_FAILED: True
@@ -1739,7 +1747,7 @@ async def event_generator(session: Session):
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_UNKNOWN,
                     status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
+                    message=f"Unexpected error while waiting for event: {_masked(session, plain(exc))}"
                 ).model_dump())}
                 break
         except AttributeError as attr_err:
@@ -1747,7 +1755,7 @@ async def event_generator(session: Session):
             yield {KEY_DATA: json.dumps(ExecutionEvent(
                 execution_id=EXECUTION_ID_UNKNOWN,
                 status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
+                message=f"AttributeError: {_masked(session, plain(attr_err))}"
             ).model_dump())}
             break
         except asyncio.CancelledError as cancel_err:
@@ -1763,7 +1771,7 @@ async def event_generator(session: Session):
             yield {KEY_DATA: json.dumps(ExecutionEvent(
                 execution_id=EXECUTION_ID_UNKNOWN,
                 status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
+                message=f"Event streaming failed: {_masked(session, plain(e))}"
             ).model_dump())}
             break
 

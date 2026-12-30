@@ -3,6 +3,7 @@ import base64
 import json
 import pathlib
 import threading
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import cv2
@@ -22,6 +23,7 @@ from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
 from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
+from tests.units.fakes import Phone, PhoneBuilder
 
 
 def test_make_dependency_entry_refuses_a_storage_state_path():
@@ -593,3 +595,88 @@ def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypat
     results = asyncio.run(gather_both())
     assert max_active == 1
     assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
+
+
+STORED = "hunter2-stored-99"
+
+
+@pytest.fixture
+def phone_session(session):
+    """The session over a fake phone, holding the secret ``STORED``; its own engines are back for the stop."""
+    own = session.optics
+    session.optics, session.elements = PhoneBuilder(Phone([]), session.config), ElementData()
+    session.optics.session = session
+    register_secret(session.elements.secrets, "api_token", STORED)
+    use_secrets(set())
+    yield session
+    session.optics = own
+
+
+def _queued(session):
+    events = []
+    while not session.event_queue.empty():
+        events.append(session.event_queue.get_nowait())
+    return events
+
+
+def test_a_failing_keyword_answers_and_streams_without_the_secret_it_quotes(client, phone_session):
+    sid = phone_session.session_id
+    phone_session.elements.secrets.clear()
+    stored = client.post(f"/v1/sessions/{sid}/action", json={
+        "mode": "keyword", "keyword": "Evaluate", "params": ["${tmp}", f"'{STORED}'", "store_as=api_token"]})
+    assert stored.status_code == 200
+
+    failed = client.post(f"/v1/sessions/{sid}/action", json={
+        "mode": "keyword", "keyword": "Evaluate", "params": ["${n}", "int('${api_token}')"]})
+    fail, = [event for event in _queued(phone_session) if event["status"] == expose_api.STATUS_FAIL]
+
+    assert failed.status_code == 400
+    assert failed.json()["detail"]["message"].startswith("Expression 'int('****')' refused")
+    assert STORED not in failed.text
+    assert fail["message"].startswith("Evaluate: Expression 'int('****')' refused")
+
+
+def test_an_unexpected_keyword_error_answers_its_first_line_without_the_secret(monkeypatch, client, phone_session):
+    async def broken(*_args):
+        raise RuntimeError(f"auth {STORED} refused\nTraceback: /srv/optics/driver.py line 9")
+    monkeypatch.setattr(expose_api, "run_keyword_method", broken)
+
+    failed = client.post(f"/v1/sessions/{phone_session.session_id}/action", json={
+        "mode": "keyword", "keyword": "Evaluate", "params": ["${n}", "1"]})
+    fail, = [event for event in _queued(phone_session) if event["status"] == expose_api.STATUS_FAIL]
+
+    assert (failed.status_code, failed.json()["detail"]) == (500, f"{expose_api.MSG_EXECUTION_FAILED} auth **** refused")
+    assert fail["message"] == "Evaluate: auth **** refused"
+
+
+def test_appium_settings_the_device_refuses_answer_without_the_secret_or_stack(monkeypatch, client, phone_session):
+    def refuse(_settings):
+        raise WebDriverException(f"settings refused for {STORED}", stacktrace=["at /Users/ci/appium/lib/driver.js:42"])
+    driver = SimpleNamespace(active_instance=SimpleNamespace(update_appium_settings=refuse))
+    monkeypatch.setattr(phone_session, "driver", driver)
+
+    resp = client.put(f"/v1/sessions/{phone_session.session_id}/appium_settings", json={"settings": {"a": 1}})
+
+    assert (resp.status_code, resp.json()["detail"]) == (500, "Could not change the Appium settings: settings refused for ****")
+
+
+def test_an_event_stream_that_cannot_read_its_queue_says_so_without_the_secret(phone_session):
+    class _BrokenQueue:
+        def empty(self):
+            return False
+
+        async def get(self):
+            raise RuntimeError(f"queue read failed for {STORED}\n  File /srv/optics/events.py")
+
+    phone_session.event_queue = _BrokenQueue()
+
+    async def first():
+        events = expose_api.event_generator(phone_session)
+        try:
+            return json.loads((await events.__anext__())["data"])
+        finally:
+            await events.aclose()
+
+    event = asyncio.run(first())
+
+    assert event["message"] == "Unexpected error while waiting for event: queue read failed for ****"
