@@ -85,7 +85,8 @@ def _named_texts(value: Any) -> tuple[set[str], set[str], bool]:
         text = scalar_text(value)
         return set() if text is None else {text}, set(), False
     children = {str(key): _named_texts(item) for key, item in value.items()}
-    named = {key for key in children if names_a_secret(key)}
+    # A passphrase opens another secret, whose own key may not say so ("recovery_code"), so it narrows nothing.
+    named = {key for key in children if names_a_secret(key) and secret_word(key) != "passphrase"}
     if any(children[key][0] for key in named):
         named |= {key for key in children if key.lower() == "value"}
     held = {text for key, (whole, under, _) in children.items() for text in (whole if key in named else under)}

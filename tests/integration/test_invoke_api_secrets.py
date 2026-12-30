@@ -32,7 +32,10 @@ TYPED_SCHEME = "the-scheme-token-13"
 CLEARED_TOKEN = "the-cleared-renewal-14"
 # Beside a key that names another secret, so each of the two is one.
 PAIRED_TOKEN = "the-paired-renewal-15"
-PAIRED_PASSPHRASE = "orchid lantern river"
+PAIRED_PASSWORD = "orchid lantern river"
+# Beside a passphrase, under a key that does not name a secret.
+RECOVERY_CODE = "the-recovery-code-16"
+RECOVERY_PASSPHRASE = "velvet harbour candle"
 # Sent in a body the API file writes as JSON text.
 TEXT_BODY_TOKEN = "the-text-body-refresh-7"
 # As the text writes it, with the escaped slash JSON allows.
@@ -71,7 +74,7 @@ SECRETS = (
     TYPED_TOKEN, TYPED_SCHEME, CLEARED_TOKEN, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
     CLIENT_SECRET, BRACED_PASSWORD, SHORT_BRACED_PASSWORD, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE,
     REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE, WORDS_PASSWORD, LISTED_WORDS_PASSWORD, PASSPHRASE,
-    PAIRED_TOKEN, PAIRED_PASSPHRASE,
+    PAIRED_TOKEN, PAIRED_PASSWORD, RECOVERY_CODE, RECOVERY_PASSPHRASE,
 )
 
 
@@ -128,7 +131,8 @@ class _Backend(BaseHTTPRequestHandler):
             "bundle": {"renewals": [{"value": LISTED_FALLBACK}, {"token": LISTED_TOKEN, "expires_in": 1800}]},
             "typed": {"value": TYPED_TOKEN, "token_type": "Bearer"}, "refresh_token_expires_at": "2026-12-03T10:00:00Z",
             "auth_type": f"Bearer {TYPED_SCHEME}", "cleared": {"refresh_token": None, "password_expired": False, "value": CLEARED_TOKEN},
-            "paired": {"value": PAIRED_TOKEN, "passphrase": PAIRED_PASSPHRASE, "expires_in": 5400},
+            "paired": {"value": PAIRED_TOKEN, "password": PAIRED_PASSWORD, "expires_in": 5400},
+            "recovery": {"recovery_code": RECOVERY_CODE, "passphrase": RECOVERY_PASSPHRASE},
             "refresh_token_template": body.get("refresh_token_template"),
             "session_token_template": parse_qs(urlparse(self.path).query).get("template", [None])[0],
         }
@@ -167,7 +171,7 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed", "cleared_token": "$.cleared", "paired_token": "$.paired"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed", "cleared_token": "$.cleared", "paired_token": "$.paired", "recovery_secret": "$.recovery"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
