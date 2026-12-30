@@ -263,3 +263,27 @@ def test_the_element_filters_read_a_tv_pages_html(browser_page, kind, shown, lef
     entries = listed(browser_page, kind)
     assert shown in entries
     assert left_out not in entries
+
+
+
+def test_ancestor_overflow_clips_tv_element_bounds_and_text(browser_page):
+    page = browser_page.context.new_page()
+    try:
+        page.set_content("""
+            <html><body>
+              <div id="clip" style="position:relative;width:100px;height:50px;overflow:hidden">
+                <button id="inside" style="position:absolute;left:80px;top:5px;width:40px;height:20px">Inside edge</button>
+                <button id="outside" style="position:absolute;left:150px;top:5px;width:40px;height:20px">Outside clip</button>
+              </div>
+            </body></html>
+        """)
+        root = snapshot(page)
+        inside = root.xpath(".//*[@id='inside']")[0]
+        outside = root.xpath(".//*[@id='outside']")[0]
+
+        assert inside.get("bounds") == "[80,5][100,25]"
+        assert "".join(inside.itertext()) == "Inside edge"
+        assert outside.get("bounds") is None
+        assert "".join(outside.itertext()) == ""
+    finally:
+        page.close()
