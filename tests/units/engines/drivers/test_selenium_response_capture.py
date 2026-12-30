@@ -130,6 +130,23 @@ def test_a_document_that_leaves_ends_only_the_answers_it_had_begun_to_get(sessio
     assert driver.network.read == ["next page"]
 
 
+def test_events_that_come_just_after_the_page_left_still_count(session):
+    source, driver = session
+    handlers = driver.network.handlers
+    source.capture.action_started()
+    handlers["before_request_sent"](_sent("cancelled"))
+    for request_id, status, stamp in (("cancelled", 200, 1000), ("login", 201, 1500)):
+        handlers["response_started"]({**_completed(request_id, status=status), "timestamp": stamp})
+    driver.browsing_context.handlers["navigation_committed"]({"context": "window", "timestamp": 2000})
+    # Selenium hands each event to a thread of its own, so these two can come after it.
+    handlers["fetch_error"](_sent("cancelled"))
+    handlers["before_request_sent"](_sent("login"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["status"] == 201
+    with pytest.raises(OpticsError):
+        source.wait("window", "/api/orders", None, None, 0.2)
+
+
 def test_a_browser_that_does_not_report_navigations_still_captures(monkeypatch):
     contexts = _Contexts()
 

@@ -30,6 +30,8 @@ _CAPTURED_RESOURCE_TYPES = frozenset({"Fetch", "XHR"})
 _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 # Completions kept while their request's start is still on its way, at most.
 _PARKED_LIMIT = 200
+# How long an event that the browser sent before a navigation can come after it.
+_LATE_EVENT_S = 0.1
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
 _BIDI_POLL_S = 0.005
 _CLOCK_READINGS = 5
@@ -338,11 +340,17 @@ class BidiNetworkSource:
     def _document_left(self, navigation: Any) -> None:
         """Report the responses that a window's or frame's last document had begun to get: Chrome says no more of them."""
         context, left_ms = _field(navigation, "context"), _field(navigation, "timestamp") or 0
-        for key, event in tuple(self._answered.items()):
-            if _field(event, "context") != context or (_field(event, "timestamp") or 0) > left_ms:
-                continue
-            del self._answered[key]
-            if (start := self._started.pop(key, None)) is not None:
+        left = [
+            key for key, event in self._answered.items()
+            if _field(event, "context") == context and (_field(event, "timestamp") or 0) <= left_ms
+        ]
+        # Selenium hands each event to a thread of its own, so the end or the start of one of these can still be on its way.
+        asyncio.get_running_loop().call_later(_LATE_EVENT_S, self._report_left, left)
+
+    def _report_left(self, left: list[tuple[Any, int]]) -> None:
+        for key in left:
+            event = self._answered.pop(key, None)
+            if event is not None and (start := self._started.pop(key, None)) is not None:
                 self._complete(start, event, unread=True)
 
     def _response_completed(self, event: Any) -> None:
