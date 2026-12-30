@@ -52,7 +52,7 @@ from optics_framework.common.models import (
     merge_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature, step_candidates
-from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, sort_project_paths, walk_project
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, sort_project_paths, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -1375,21 +1375,6 @@ def project_uses_keywords(
                 return True
             pending.extend(_invoked_modules(keyword, params, modules, builtins, elements))
     return False
-
-
-_T = TypeVar("_T")
-
-
-def is_config_data(yaml_data: Any) -> bool:
-    """True when ``yaml_data`` is a mapping structured as an Optics project config."""
-    return _is_config_file(yaml_data)
-
-
-def warn_replaced_config(file_path: str, previous_path: str | None) -> None:
-    if previous_path is not None:
-        internal_logger.warning(
-            f"More than one config file in the project: {file_path} replaces {previous_path}."
-        )
 
 
 _warn_replaced_config = warn_replaced_config

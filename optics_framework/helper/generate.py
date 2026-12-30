@@ -1350,26 +1350,6 @@ def generate_test_file(
     FileWriter().copy_input_templates(folder_path, generated_folder)
 
 
-def _yaml_content_types(file_path: str) -> List[str]:
-    kinds: List[str] = []
-    try:
-        data = load_project_yaml(file_path) or {}
-    except Exception as e:
-        logger.exception(f"Error reading YAML {file_path}: {e}")
-        return kinds
-    if not isinstance(data, dict):
-        return kinds
-    if os.path.basename(file_path).lower() in ("config.yaml", "config.yml") or is_config_data(data):
-        kinds.append("config")
-    if TestCaseKey in data:
-        kinds.append("test_cases")
-    if "Modules" in data:
-        kinds.append("modules")
-    if "Elements" in data:
-        kinds.append("elements")
-    return kinds
-
-
 def _normalize_element_sources(config: Config) -> Config:
     def _alias(mapping: dict[str, Any]) -> dict[str, Any]:
         out = dict(mapping)
