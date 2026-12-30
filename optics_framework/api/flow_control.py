@@ -596,9 +596,9 @@ class FlowControl:
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
         runner_elements = self._get_or_create_session_elements()
-        # Every value first: an earlier iteration's failure can quote a later one.
+        # Every value of every list, also past the shortest: a failure can quote any of them.
         for var_name, iterable_values in zip(var_names, parsed_iterables):
-            for value in iterable_values[:min_length]:
+            for value in iterable_values:
                 register_secret(runner_elements.secrets, var_name, value)
 
         results = []

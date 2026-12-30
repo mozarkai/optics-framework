@@ -220,13 +220,15 @@ def test_a_secret_name_with_digits_an_acronym_or_a_plural_is_masked(run, tmp_pat
 @pytest.mark.parametrize(("steps", "values"), [
     pytest.param([("Run Loop", "Login", "${user_password}", '["Hunter2LoopPw", "Other99LoopPw"]')],
                  ["Hunter2LoopPw", "Other99LoopPw"], id="Run Loop"),
+    pytest.param([("Run Loop", "Show", "${user_password}", '["Hunter2LoopPw", "Other99LoopPw"]', "${message}", '["Other99LoopPw"]')],
+                 ["Other99LoopPw"], id="Run Loop value past the shortest list"),
     pytest.param([("Evaluate", "${session_token}", "'evtok' + '_77QWERTYzz'"), ("Validate Element", "${session_token}")],
                  ["evtok_77QWERTYzz"], id="Evaluate"),
-    pytest.param([("Date Evaluate", "${otp_code}", "01/02/2031", "+0 days", "%d%m%Y%H"), ("Validate Element", "${otp_code}")],
+    pytest.param([("Date Evaluate", "${otp_code}", "2031-02-01", "+0 days", "%d%m%Y%H"), ("Validate Element", "${otp_code}")],
                  ["0102203100"], id="Date Evaluate"),
 ])
 def test_a_secret_named_variable_a_keyword_sets_is_masked_in_the_report_and_logs(run, tmp_path, steps, values):
-    results = run({"Login": [("Validate Element", "${user_password}")], "M": steps}, {"TC": ["M"]})
+    results = run({"Login": [("Validate Element", "${user_password}")], "Show": [("Validate Element", "${message}")], "M": steps}, {"TC": ["M"]})
 
     assert results["TC"].status == "FAIL"
     written = _logs(tmp_path) + (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
