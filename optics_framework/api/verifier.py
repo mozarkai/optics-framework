@@ -172,6 +172,8 @@ class Verifier:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
+            if utils.determine_element_type(element) == "Visual" and not _is_miss(e):
+                raise
             result, missed = None, e
         else:
             missed = None
@@ -367,6 +369,12 @@ class Verifier:
             try:
                 timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
+                if elem_type == "Visual" and not _is_miss(e):
+                    # validate_screen returns False for ordinary lookup errors, but must not hide
+                    # a missing visual-model configuration or a vision-provider failure.
+                    setattr(e, "_visual_locator_error", True)
+                    keyword_outcome.clear_found()
+                    raise
                 if rule != "any" or not _is_miss(e):
                     keyword_outcome.clear_found()
                     raise
@@ -416,7 +424,11 @@ class Verifier:
                 elements, seconds, rule, event_name, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
+            if (
+                getattr(e, "_visual_locator_error", False)
+                or e.code in _POPUP_ENDS
+                or (fallback.advances(e) and fallback.more_to_try())
+            ):
                 raise
             keyword_outcome.clear_found()
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
