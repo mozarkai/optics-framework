@@ -39,21 +39,44 @@ function attributes(el) {
   }
   return out;
 }
-function snap(el, unlaid) {
+function childClip(el, parent) {
+  var clip = {left: parent.left, top: parent.top, right: parent.right, bottom: parent.bottom};
+  var style = getComputedStyle(el), rect = el.getBoundingClientRect();
+  if (style.overflowX !== 'visible') {
+    var left = rect.left + el.clientLeft, right = left + el.clientWidth;
+    clip.left = Math.max(clip.left, left);
+    clip.right = Math.min(clip.right, right);
+  }
+  if (style.overflowY !== 'visible') {
+    var top = rect.top + el.clientTop, bottom = top + el.clientHeight;
+    clip.top = Math.max(clip.top, top);
+    clip.bottom = Math.min(clip.bottom, bottom);
+  }
+  return clip;
+}
+function snap(el, unlaid, clip) {
   unlaid = unlaid || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
   var shown = !unlaid && getComputedStyle(el).visibility === 'visible';
   var content = [], r = shown ? el.getBoundingClientRect() : null;
+  if (r) {
+    r = {
+      left: Math.max(r.left, clip.left), top: Math.max(r.top, clip.top),
+      right: Math.min(r.right, clip.right), bottom: Math.min(r.bottom, clip.bottom)
+    };
+    if (r.right <= r.left || r.bottom <= r.top) { shown = false; r = null; }
+  }
+  var descendantsClip = childClip(el, clip);
   if (r && (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight)) { shown = false; r = null; }
   for (var node = el.firstChild; node; node = node.nextSibling) {
     if (node.nodeType === TEXT && shown) content.push(node.nodeValue.replace(/[ \t\r\n]+/g, ' '));
-    else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
+    else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid, descendantsClip));
   }
   var box = r && r.width && r.height ? [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] : null;
   var attrs = attributes(el);
   if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) attrs.checked = el.checked ? 'true' : 'false';
   return [el.tagName.toLowerCase(), attrs, box, !!active && el === active, content];
 }
-return JSON.stringify(snap(document.documentElement, false));
+return JSON.stringify(snap(document.documentElement, false, {left: 0, top: 0, right: innerWidth, bottom: innerHeight}));
 """
 
 FOCUSED = "true"
