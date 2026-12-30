@@ -137,6 +137,28 @@ def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize(("detect", "query"), [
+    pytest.param({"text_contains": ["Checkout notice Cookie preferences"]}, "", id="text"),
+    pytest.param({"resource_id": "consent"}, "?collapse", id="zero-size-id"),
+    pytest.param({"xpath": "//button[@id='dismiss']"}, "?collapse", id="clipped-child-xpath"),
+    pytest.param({"xpath": "//h1/text()[contains(., 'Checkout notice')]"}, "", id="tail-text-xpath"),
+])
+def test_checkout_resumes_after_dismissing_a_popup(tmp_path, server_url, detect, query):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'checkout-popup.html').as_uri()}{query}",
+        "Assert Presence,css=#pay,1",
+        "Press Element,css=#pay",
+        "Assert Presence,css=#paid,1",
+    ])
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Cookie consent",
+        "detect": detect,
+        "action": {"type": "tap", "target": "css=#consent #dismiss"},
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_actions_skip_a_hidden_match_of_their_element(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",
