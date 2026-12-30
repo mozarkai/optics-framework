@@ -389,6 +389,16 @@ def test_visual_provider_errors_are_not_reported_as_element_not_found():
     assert "vision endpoint unavailable" in caught.value.message
 
 
+def test_unexpected_visual_provider_errors_are_normalized_and_not_hidden():
+    manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(RuntimeError("provider socket closed")))
+
+    with pytest.raises(OpticsError) as caught:
+        list(manager.locate("visual:the blue Pay button"))
+
+    assert caught.value.code == Code.E0801
+    assert "provider socket closed" in caught.value.message
+
+
 def test_visual_not_found_does_not_return_click_coordinates():
     model = FakeVisionModel({
         "found": False,
