@@ -799,11 +799,12 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
     ("Press Element,frame=css=iframe[=bad] >> css=button", "css=iframe[=bad]"),
     ("Is Element,frame=css=iframe[=bad] >> Pay now,invisible,1", "css=iframe[=bad]"),
     ("Press Element,frame=#checkout >> css=button[=x]", "css=button[=x]"),
+    ("Press Element,frame=css=#checkout >> css=button >> css=]", "css=button >> css=]"),
     ("Press Element,frame=#checkout >> Pay now", None),
 ], ids=["action with broken css", "broken chain pressed", "broken chain checked gone", "empty css checked gone",
         "empty step of a chain checked gone", "chain that misses",
         "guessed chain", "broken frame then text", "broken frame then css", "broken frame checked gone",
-        "broken css in a frame", "frame and text"])
+        "broken css in a frame", "broken chain in a written frame", "frame and text"])
 def test_a_refused_selector_in_an_action_or_a_frame_step_names_that_selector(tmp_path, step, refused):
     project = _project(tmp_path, [f"Launch App,{(FIXTURE / 'frames.html').as_uri()}", step])
 
