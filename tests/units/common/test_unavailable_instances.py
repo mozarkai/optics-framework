@@ -6,7 +6,7 @@ import pytest
 
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.instance_fallback import InstanceFallback, _unavailable_code
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.session_manager import Session
 
 
@@ -170,11 +170,22 @@ def test_wrapped_session_classifier_handles_cause_cycles():
         def is_dead_session_error(error):
             return isinstance(error, ConnectionError)
 
+        def __init__(self, error):
+            self.read = Mock(side_effect=[error, "recovered"])
+
     outer, inner = RuntimeError("outer"), ValueError("inner")
     outer.__cause__, inner.__cause__ = inner, outer
-    assert _unavailable_code(Driver(), "read", outer) is None
+    driver, healthy = Driver(outer), Mock()
+    fallback = InstanceFallback([driver, healthy])
+    assert fallback.read() is healthy.read.return_value
+    assert fallback.read() == "recovered"
+
     inner.__cause__ = ConnectionError("driver disconnected")
-    assert _unavailable_code(Driver(), "read", outer) == Code.E0106
+    driver.read.reset_mock()
+    driver.read.side_effect = [outer, "must not be called"]
+    assert fallback.read() is healthy.read.return_value
+    assert fallback.read() is healthy.read.return_value
+    driver.read.assert_called_once()
 
 
 def test_failed_local_selenium_start_is_skipped_until_explicit_launch(monkeypatch):
