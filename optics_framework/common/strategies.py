@@ -1250,6 +1250,10 @@ class StrategyManager:
                     )
             except Exception as e:
                 raise_if_session_dead(e)
+                if isinstance(strategy, VisualDetectionStrategy) and not (
+                    isinstance(e, OpticsError) and e.code == Code.E0201
+                ):
+                    raise
                 last_error, blind = _missed(e, strategy, text_only, last_error, blind)
                 continue
             if locate_result:
@@ -1453,6 +1457,10 @@ class StrategyManager:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
             raise_if_session_dead(e)
+            if isinstance(strategy, VisualDetectionStrategy) and not (
+                isinstance(e, OpticsError) and e.code == Code.E0201
+            ):
+                raise
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
             state.failed(e)
             state.strategies.remove(strategy)
