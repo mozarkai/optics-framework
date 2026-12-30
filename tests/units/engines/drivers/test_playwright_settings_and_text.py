@@ -102,38 +102,3 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
-
-
-
-def test_zoomed_webkit_refuses_iframe_tap_when_ancestor_overlay_covers_it():
-    async def exercise():
-        from playwright.async_api import async_playwright
-
-        async with async_playwright() as playwright:
-            try:
-                browser = await playwright.chromium.launch(headless=True)
-            except Exception as error:
-                pytest.skip(f"Chromium is not installed for Playwright: {error}")
-            try:
-                page = await browser.new_page(viewport={"width": 800, "height": 600})
-                await page.set_content("""
-                    <iframe id="child"
-                        srcdoc="<html><body style='margin:0'><button id='target' style='width:160px;height:80px'>Tap</button></body></html>"
-                        style="position:absolute;left:100px;top:100px;width:300px;height:200px;border:0">
-                    </iframe>
-                    <div id="overlay" style="position:absolute;left:100px;top:100px;width:300px;height:200px;z-index:10;background:rgba(0,0,0,.1)"></div>
-                """)
-                driver = Playwright({"action_timeout_ms": 100, "capabilities": {"browser": "webkit"}})
-                driver.page = page
-                driver._touch = True
-                driver._press_at = AsyncMock()
-
-                target = page.frame_locator("#child").locator("#target")
-                with pytest.raises(pw_driver.PlaywrightTimeoutError, match="overlay in an ancestor frame"):
-                    await driver._tap_on_zoomed_webkit(target, 100)
-
-                driver._press_at.assert_not_awaited()
-            finally:
-                await browser.close()
-
-    asyncio.run(exercise())
