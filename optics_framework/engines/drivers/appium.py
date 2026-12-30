@@ -1889,15 +1889,16 @@ class Appium(DriverInterface):
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
-        # XCUITest has no "text" attribute and raises for it; its own text read gives the value, else the label.
-        text = element.text if self._is_ios() else element.get_attribute("text")
-        # A field of a web page has an empty text read: what it holds is in its value.
-        if text is None or (text == "" and self.is_web_page()):
+        if self.is_web_page():
+            text = self._require_driver().execute_script(f"return ({utils.TEXT_OR_VALUE_JS})(arguments[0]);", element)
+        else:
+            # XCUITest has no "text" attribute and raises for it; its own text read gives the value, else the label.
+            text = element.text if self._is_ios() else element.get_attribute("text")
+        if text is None:
             try:
-                value = element.get_attribute("value")
+                text = element.get_attribute("value")
             except WebDriverException:
-                value = None
-            text = text if value is None else value
+                internal_logger.debug("The element has neither a text nor a value")
         if text is None:
             raise OpticsError(Code.E0401, message="The element has no text")
         return text
