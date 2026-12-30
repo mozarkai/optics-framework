@@ -788,6 +788,9 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
     # Playwright splits a chain at >> and quotes only the step it refused.
     ("Press Element,css=button >> css=]", "css=button >> css=]"),
     ("Is Element,css=button >> css=],invisible,1", "css=button >> css=]"),
+    # An empty body is refused as "" too.
+    ("Is Element,css=,invisible,1", "css="),
+    ("Is Element,css=button >> css=,invisible,1", "css=button >> css="),
     # A chain the browser accepts, and a value only guessed to be one, are still a miss.
     ("Is Element,css=button >> css=#not-on-the-page,invisible,1", None),
     ("Is Element,button >> ],invisible,1", None),
@@ -797,7 +800,8 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
     ("Is Element,frame=css=iframe[=bad] >> Pay now,invisible,1", "css=iframe[=bad]"),
     ("Press Element,frame=#checkout >> css=button[=x]", "css=button[=x]"),
     ("Press Element,frame=#checkout >> Pay now", None),
-], ids=["action with broken css", "broken chain pressed", "broken chain checked gone", "chain that misses",
+], ids=["action with broken css", "broken chain pressed", "broken chain checked gone", "empty css checked gone",
+        "empty step of a chain checked gone", "chain that misses",
         "guessed chain", "broken frame then text", "broken frame then css", "broken frame checked gone",
         "broken css in a frame", "frame and text"])
 def test_a_refused_selector_in_an_action_or_a_frame_step_names_that_selector(tmp_path, step, refused):
@@ -2600,9 +2604,10 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
 @pytest.mark.parametrize("locator, refused", [
     ("//form[@id='sign-in'", True),
     ("css=form[=sign-in]", True),
+    ("xpath=", True),
     ("//form[@id='no-such-form']", False),
     ("Sale [50% off]", False),
-], ids=["broken xpath", "broken css", "absent xpath", "text guessed as css"])
+], ids=["broken xpath", "broken css", "empty xpath", "absent xpath", "text guessed as css"])
 def test_a_selector_the_page_cannot_parse_fails_a_check_that_it_is_gone(tmp_path, locator, refused):
     project = _project(tmp_path, [_step("Is Element", locator, "invisible", "1")])
 

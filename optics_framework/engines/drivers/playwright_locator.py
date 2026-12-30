@@ -392,11 +392,14 @@ def _step_body(step: str) -> str:
 
 
 def _selector_bodies(selector: str) -> tuple[str, ...]:
-    """Every text a syntax error may quote for ``selector``: the whole of it, and each ``>>`` step."""
+    """Every text a syntax error may quote for ``selector``: the whole of it, and each ``>>`` step.
+
+    An empty body stays: Playwright quotes ``css=`` as ``""`` and Chromium quotes ``xpath=`` as ``''``.
+    """
     bodies = [_step_body(selector)]
     if ">>" in selector:
         bodies.extend(_step_body(step) for step in _selector_steps(selector))
-    return tuple(dict.fromkeys(body for body in bodies if body))
+    return tuple(dict.fromkeys(bodies))
 
 
 def _quoted(message: str, text: str) -> bool:
