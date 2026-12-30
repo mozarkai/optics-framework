@@ -723,11 +723,20 @@ class UIHelper:
     def _dom_actions(node: etree.Element) -> List[str]:
         """Interactions a TV page node affords, read from its tag, type and role."""
         # Keep disabled controls in the DOM for locating and assertions, but never advertise them as actionable.
-        if (
-            node.get("disabled") is not None
-            or (node.get("aria-disabled") or "").strip().lower() == "true"
-            or node.get("inert") is not None
-        ):
+        if node.get("disabled") is not None:
+            return []
+        for ancestor in node.iterancestors():
+            if (
+                (ancestor.get("aria-disabled") or "").strip().lower() == "true"
+                or ancestor.get("inert") is not None
+            ):
+                return []
+            # A disabled fieldset disables descendant controls except those in its first legend.
+            if ancestor.tag == "fieldset" and ancestor.get("disabled") is not None:
+                first_legend = next((child for child in ancestor if child.tag == "legend"), None)
+                if first_legend is None or (node is not first_legend and first_legend not in node.iterancestors()):
+                    return []
+        if (node.get("aria-disabled") or "").strip().lower() == "true" or node.get("inert") is not None:
             return []
         role = node.get("role", "")
         input_type = node.get("type", "text").lower() if node.tag == "input" else ""
