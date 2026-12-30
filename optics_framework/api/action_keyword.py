@@ -313,7 +313,9 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection, driver=self.driver
+            self.element_source, self.text_detection, self.image_detection, driver=self.driver,
+            llm_provider=builder.get_llm,
+            template_resolver=getattr(builder.session, "_template_resolver", None)
         )
         session_config = builder.session_config
         self._event_sdk = builder.event_sdk
@@ -696,6 +698,7 @@ class ActionKeyword:
         heal: bool = True,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
+        visual_locator = isinstance(element, str) and utils.determine_element_type(element) == "Visual"
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -710,7 +713,9 @@ class ActionKeyword:
             except StopIteration:
                 break
             except OpticsError as e:
-                # No strategy found it: leave self-heal a chance and keep this error as the cause.
+                # A visual lookup must not hide provider/configuration errors behind generic coordinate self-heal.
+                if visual_locator and e.code != Code.E0201:
+                    raise
                 internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
                 locate_error = e
                 break
@@ -731,7 +736,7 @@ class ActionKeyword:
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            if not visual_locator and heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
             raise _not_located(element, locate_error)
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
@@ -741,6 +746,9 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
+        if isinstance(element, str) and utils.determine_element_type(element) == "Visual":
+            self._popup_before_self_heal(retry=not act_ran)
+            return False
         if act_ran:
             fallback.input_sent()
         dismissed = self._popup_before_self_heal(retry=not act_ran)
@@ -907,7 +915,33 @@ class ActionKeyword:
             elif isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
-                self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                completed = 0
+                for _ in range(count):
+                    try:
+                        self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                    except OpticsError as error:
+                        if completed and error.code not in (Code.E0405, Code.E0106):
+                            raise OpticsError(
+                                Code.E0405,
+                                message=(
+                                    "A repeated coordinate press failed after earlier presses completed; "
+                                    "the action will not be retried."
+                                ),
+                                cause=error,
+                            ) from error
+                        raise
+                    except Exception as error:
+                        if completed:
+                            raise OpticsError(
+                                Code.E0405,
+                                message=(
+                                    "A repeated coordinate press failed after earlier presses completed; "
+                                    "the action will not be retried."
+                                ),
+                                cause=error,
+                            ) from error
+                        raise
+                    completed += 1
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
@@ -1083,6 +1117,13 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
+            if (
+                isinstance(element, str)
+                and utils.determine_element_type(element) == "Visual"
+                and isinstance(e, OpticsError)
+                and e.code != Code.E0201
+            ):
+                raise
             if fallback.advances(e) and fallback.more_to_try():
                 raise
             keyword_outcome.clear_found()
