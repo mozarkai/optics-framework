@@ -24,3 +24,24 @@ def test_enabled_dom_control_remains_actionable():
     node = etree.fromstring(b'<button id="enabled">Continue</button>')
 
     assert UIHelper._dom_actions(node) == ["tap"]
+
+
+
+def test_disabled_ancestor_groups_do_not_make_descendant_controls_actionable():
+    fieldset = etree.fromstring(
+        b'<fieldset disabled><div><button id="disabled">Continue</button></div></fieldset>'
+    )
+    inert = etree.fromstring(b'<div inert><button id="inert">Continue</button></div>')
+    aria_disabled = etree.fromstring(
+        b'<div aria-disabled="true"><button id="aria-disabled">Continue</button></div>'
+    )
+    legend = etree.fromstring(
+        b'<fieldset disabled><legend><button id="legend">Allowed</button></legend>'
+        b'<button id="blocked">Blocked</button></fieldset>'
+    )
+
+    assert UIHelper._dom_actions(fieldset.xpath(".//*[@id='disabled']")[0]) == []
+    assert UIHelper._dom_actions(inert.xpath(".//*[@id='inert']")[0]) == []
+    assert UIHelper._dom_actions(aria_disabled.xpath(".//*[@id='aria-disabled']")[0]) == []
+    assert UIHelper._dom_actions(legend.xpath(".//*[@id='legend']")[0]) == ["tap"]
+    assert UIHelper._dom_actions(legend.xpath(".//*[@id='blocked']")[0]) == []
