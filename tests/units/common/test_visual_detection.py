@@ -40,6 +40,10 @@ def _manager(phone, model=None, template_resolver=None):
     return manager, source
 
 
+def _locate_all(manager, element):
+    return _locate_all(manager, element)
+
+
 def _found_box():
     return {
         "found": True,
@@ -69,7 +73,7 @@ def test_description_locator_uses_one_screenshot_and_returns_window_coordinates(
     model = FakeVisionModel(_found_box())
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), model)
 
-    results = list(manager.locate("visual:the blue Pay button"))
+    results = _locate_all(manager, "visual:the blue Pay button")
 
     assert len(results) == 1
     assert results[0].value == (30, 40)
@@ -88,7 +92,7 @@ def test_reference_image_is_sent_with_the_current_screenshot(tmp_path):
         template_resolver=lambda name: str(reference) if name == reference.name else None,
     )
 
-    results = list(manager.locate("visual:image:pay-button.png"))
+    results = _locate_all(manager, "visual:image:pay-button.png")
 
     assert len(results) == 1
     assert results[0].value == (30, 40)
@@ -101,7 +105,7 @@ def test_reference_image_missing_from_project_assets_fails_before_model_call():
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), model, template_resolver=lambda _name: None)
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:image:missing.png"))
+        _locate_all(manager, "visual:image:missing.png")
 
     assert caught.value.code == Code.E0205
     assert model.calls == []
@@ -124,7 +128,7 @@ def test_ordinary_locator_does_not_initialize_or_call_visual_model():
         llm_provider=llm_provider,
     )
 
-    results = list(manager.locate("Submit"))
+    results = _locate_all(manager, "Submit")
 
     assert len(results) == 1
     assert results[0].value is phone.app[0]
@@ -381,7 +385,7 @@ def test_visual_provider_errors_are_not_reported_as_element_not_found():
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(failure))
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:the blue Pay button"))
+        _locate_all(manager, "visual:the blue Pay button")
 
     assert caught.value.code == Code.E0801
     assert "vision endpoint unavailable" in caught.value.message
@@ -391,7 +395,7 @@ def test_unexpected_visual_provider_errors_are_normalized_and_not_hidden():
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(RuntimeError("provider socket closed")))
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:the blue Pay button"))
+        _locate_all(manager, "visual:the blue Pay button")
 
     assert caught.value.code == Code.E0801
     assert "provider socket closed" in caught.value.message
@@ -409,7 +413,7 @@ def test_visual_not_found_does_not_return_click_coordinates():
     manager, _ = _manager(Phone([]), model)
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:the missing Pay button"))
+        _locate_all(manager, "visual:the missing Pay button")
 
     assert caught.value.code == Code.E0201
 
@@ -426,7 +430,7 @@ def test_ambiguous_visual_result_is_not_actionable():
     manager, _ = _manager(Phone([]), model)
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:a Pay button"))
+        _locate_all(manager, "visual:a Pay button")
 
     assert caught.value.code == Code.E0201
 
@@ -444,7 +448,7 @@ def test_invalid_model_box_is_rejected_through_public_locator(response):
     manager, _ = _manager(Phone([]), model)
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:the Pay button"))
+        _locate_all(manager, "visual:the Pay button")
 
     assert caught.value.code == Code.E0801
     assert len(model.calls) == 1
@@ -455,7 +459,7 @@ def test_visual_image_preprocessing_bounds_the_long_edge():
     manager, source = _manager(Phone([]), model)
     source.capture = lambda: np.full((2400, 1200, 3), 255, dtype=np.uint8)
 
-    list(manager.locate("visual:the Pay button"))
+    _locate_all(manager, "visual:the Pay button")
 
     encoded = model.calls[0]["images"][0]
     decoded = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_COLOR)
@@ -466,7 +470,7 @@ def test_missing_llm_configuration_fails_only_when_visual_locator_is_used():
     manager, _ = _manager(Phone([Node("Submit", (30, 40))]))
 
     with pytest.raises(OpticsError) as caught:
-        list(manager.locate("visual:the blue Pay button"))
+        _locate_all(manager, "visual:the blue Pay button")
 
     assert caught.value.code == Code.E0501
 
