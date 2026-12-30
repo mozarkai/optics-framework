@@ -360,6 +360,18 @@ class Verifier:
             groups.setdefault('Text' if element_type == 'CSS' else element_type, []).append(el)
         return {element_type: group for element_type, group in groups.items() if group}
 
+    def _handle_group_miss(self, elem_type: str, rule: str, error: OpticsError, misses: list) -> None:
+        if elem_type == "Visual" and not _is_miss(error):
+            # validate_screen returns False for ordinary lookup errors, but must not hide
+            # a missing visual-model configuration or a vision-provider failure.
+            setattr(error, "_visual_locator_error", True)
+            keyword_outcome.clear_found()
+            raise error
+        if rule != "any" or not _is_miss(error):
+            keyword_outcome.clear_found()
+            raise error
+        misses.append(error)
+
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
         timestamps, misses = [], []
@@ -369,16 +381,7 @@ class Verifier:
             try:
                 timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
-                if elem_type == "Visual" and not _is_miss(e):
-                    # validate_screen returns False for ordinary lookup errors, but must not hide
-                    # a missing visual-model configuration or a vision-provider failure.
-                    setattr(e, "_visual_locator_error", True)
-                    keyword_outcome.clear_found()
-                    raise
-                if rule != "any" or not _is_miss(e):
-                    keyword_outcome.clear_found()
-                    raise
-                misses.append(e)
+                self._handle_group_miss(elem_type, rule, e, misses)
                 continue
             if timestamp:
                 timestamps.append(timestamp)
