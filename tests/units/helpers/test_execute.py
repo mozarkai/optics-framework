@@ -237,6 +237,143 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
+_LOGGED_CONFIG = """\
+driver_sources: []
+elements_sources: []
+file_log: true
+json_log: true
+"""
+
+
+def _driverless_project(folder, config_text=_LOGGED_CONFIG):
+    folder.mkdir()
+    (folder / "config.yaml").write_text(config_text)
+    (folder / "modules.csv").write_text("module_name,module_step,param_1,param_2\nM,Evaluate,${x},1+1\n")
+    (folder / "test_cases.csv").write_text("test_case,test_step\nT,M\n")
+
+
+class TestARunNeverWritesThroughASymlinkTheProjectBrings:
+
+    @pytest.mark.parametrize("planted", [
+        "junit_output.xml", "logs.json", "execution_logs.log", "screens/page_sources_log.xml", "downloads/report.pdf", ".",
+    ], ids=["junit report", "json events", "log", "nested capture", "dangling download", "the output folder"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_the_run_stops_before_it_writes_and_the_linked_file_is_untouched(self, tmp_path, capsys, entry, planted):
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        _driverless_project(project)
+        elsewhere.mkdir()
+        outside = elsewhere / "authorized_keys"
+        outside.write_text("ssh-ed25519 AAAA user@host\n")
+        link = project / "execution_output" / planted
+        if planted != ".":
+            link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if planted == ".":
+                (project / "execution_output").symlink_to(elsewhere, target_is_directory=True)
+            elif planted.startswith("downloads/"):
+                link.symlink_to(elsewhere / "agent.plist")
+            else:
+                link.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+
+        folder = str(project)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in capsys.readouterr().err
+        assert sorted(path.name for path in elsewhere.iterdir()) == ["authorized_keys"]
+        assert outside.read_text() == "ssh-ed25519 AAAA user@host\n"
+
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_dot_dot_out_of_a_linked_folder_is_refused(self, tmp_path, capsys, entry):
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        raw = f"{(project / 'link').as_posix()}/../execution_output"
+        _driverless_project(project, _LOGGED_CONFIG + f"execution_output_path: {raw}\n")
+        try:
+            (project / "link").symlink_to(elsewhere / "inner", target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+        (elsewhere / "inner").mkdir()
+
+        folder = str(project)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in capsys.readouterr().err
+        assert sorted(path.name for path in elsewhere.iterdir()) == ["inner"]
+        assert not (project / "execution_output").exists()
+
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_linked_output_folder_named_in_config_gets_no_log_file(self, tmp_path, capsys, entry):
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _driverless_project(project, _LOGGED_CONFIG + "execution_output_path: ./out\n")
+        try:
+            (project / "out").symlink_to(elsewhere, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+
+        folder = str(project)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in capsys.readouterr().err
+        assert not list(elsewhere.iterdir())
+
+    def test_an_output_folder_outside_the_project_is_the_users_choice(self, tmp_path):
+        project, shared = tmp_path / "project", tmp_path / "shared"
+        _driverless_project(project, _LOGGED_CONFIG + f"execution_output_path: {shared.as_posix()}\n")
+
+        assert execute_module.run_project(str(project), use_printer=False) is True
+        assert (shared / "junit_output.xml").is_file()
+
+
+class TestARunKeepsItsLogAndJsonFilesInTheProject:
+
+    @pytest.mark.parametrize("line", [
+        "log_path: ~/.ssh/authorized_keys", "log_path: {elsewhere}/authorized_keys", "log_path: ../authorized_keys",
+        "json_path: ~/.ssh/authorized_keys", "json_path: {elsewhere}/authorized_keys", "json_path: ../authorized_keys",
+    ], ids=["log in home", "log absolute", "log up a folder", "json in home", "json absolute", "json up a folder"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_path_outside_the_project_stops_the_run_before_it_writes(self, tmp_path, monkeypatch, capsys, entry, line):
+        project, elsewhere, home = tmp_path / "project", tmp_path / "elsewhere", tmp_path / "home"
+        (home / ".ssh").mkdir(parents=True)
+        elsewhere.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        line = line.format(elsewhere=elsewhere.as_posix())
+        _driverless_project(project, _LOGGED_CONFIG + line + "\n")
+
+        folder = str(project)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+
+        err = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in err
+        assert line.split(":")[0] in err
+        assert not list(elsewhere.iterdir())
+        assert not list((home / ".ssh").iterdir())
+        assert not (tmp_path / "authorized_keys").exists()
+        assert not (project / "execution_output").exists()
+
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_path_inside_the_project_is_written(self, tmp_path, monkeypatch, entry):
+        project = tmp_path / "project"
+        _driverless_project(project, _LOGGED_CONFIG + "log_path: ./logs/run.log\njson_path: reports/events.json\n")
+        (project / "logs").mkdir()
+        monkeypatch.chdir(project)
+
+        entry(str(project), use_printer=False)
+
+        assert (project / "logs" / "run.log").stat().st_size > 0
+        assert json.loads((project / "reports" / "events.json").read_text())
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a

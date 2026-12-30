@@ -61,7 +61,7 @@ from optics_framework.common.runner.step_params import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, locator_health, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, safe_fs, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -770,9 +770,9 @@ class TestRunner(Runner):
         if not self._failed_steps_elements or output_dir is None:
             return
         try:
-            with open(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
+            with safe_fs.open_output(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
                 f.write("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n")
-        except OSError as e:
+        except (OSError, OpticsError) as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
     async def _capture_end_of_run_artifacts(self) -> None:
@@ -866,7 +866,7 @@ class TestRunner(Runner):
                 save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
                 save(mask_secrets(page_source), timestamp, output_dir)
                 internal_logger.debug("End-of-run page source saved.")
-        except OSError as e:
+        except (OSError, OpticsError) as e:
             internal_logger.warning("End-of-run page source not saved: %s", e)
 
     async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:
@@ -904,10 +904,10 @@ class TestRunner(Runner):
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
             try:
-                with open(out_path, "w", encoding="utf-8") as f:
+                with safe_fs.open_output(out_path, "w", encoding="utf-8") as f:
                     json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
                 internal_logger.debug("Detected errors written to %s", out_path)
-            except OSError as e:
+            except (OSError, OpticsError) as e:
                 internal_logger.warning("Detected errors JSON not saved: %s", e)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection

@@ -23,6 +23,7 @@ from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
 )
+from optics_framework.common import safe_fs
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.text_match import holds_words, same_label
 
@@ -671,7 +672,7 @@ def is_html_source(page_source: str) -> bool:
 def save_page_source_file(page_source: str, name: str, output_dir: str, time_stamp=None) -> None:
     """Save a page source to its own file, named like ``save_screenshot`` names an image."""
     extension = "html" if is_html_source(page_source) else "xml"
-    with open(_capture_file_path(name, output_dir, extension, time_stamp), "w", encoding="utf-8") as f:
+    with safe_fs.open_output(_capture_file_path(name, output_dir, extension, time_stamp), "w", encoding="utf-8") as f:
         f.write(page_source)
 
 
@@ -711,9 +712,9 @@ def save_capture_text(text: str, name: str, output_dir: Optional[str]) -> Option
         return None
     filename = f"{name}.xml"
     try:
-        with open(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
+        with safe_fs.open_output(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
             f.write(text)
-    except OSError as e:
+    except (OSError, OpticsError) as e:
         internal_logger.debug(f"Could not write {filename}: {e}")
         return None
     return filename
@@ -891,12 +892,12 @@ def save_page_source(tree, time_stamp, output_dir):
 
     closing = b"</logs>\n"
     if not os.path.exists(page_source_file_path):
-        with open(page_source_file_path, 'wb') as f:
+        with safe_fs.open_output(page_source_file_path, 'wb') as f:
             f.write(b"<logs>\n" + entry_block.encode('utf-8') + closing)
         internal_logger.debug(f"Created new page source log file with first entry at: {time_stamp}")
     else:
         # Overwrite only the closing tag, so each save costs the size of its own entry.
-        with open(page_source_file_path, 'r+b') as f:
+        with safe_fs.open_output(page_source_file_path, 'r+b') as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(max(size - len(closing), 0))
             if f.read() != closing:
@@ -919,11 +920,11 @@ def save_page_source_html(html: str, time_stamp, output_dir):
     entry_block = f'\n<!-- timestamp: {time_stamp} -->\n{html}\n'
 
     if not os.path.exists(page_source_file_path):
-        with open(page_source_file_path, 'w', encoding='utf-8') as f:
+        with safe_fs.open_output(page_source_file_path, 'w', encoding='utf-8') as f:
             f.write(f"<!-- HTML Page Source Logs -->\n{entry_block}")
         internal_logger.debug(f"Created new HTML page source log file at: {time_stamp}")
     else:
-        with open(page_source_file_path, 'a', encoding='utf-8') as f:
+        with safe_fs.open_output(page_source_file_path, 'a', encoding='utf-8') as f:
             f.write(entry_block)
         internal_logger.debug(f"Appended new page source entry at: {time_stamp}")
 
@@ -1012,7 +1013,7 @@ def save_interactable_elements(elements, output_dir):
         return
     output_path = os.path.join(output_dir, "interactable_elements.json")
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    with safe_fs.open_output(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
 

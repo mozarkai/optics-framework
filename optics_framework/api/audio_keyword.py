@@ -10,7 +10,7 @@ from typing import Optional
 
 import numpy as np
 
-from optics_framework.common import sound_match, speech_match, test_context, utils
+from optics_framework.common import safe_fs, sound_match, speech_match, test_context, utils
 from optics_framework.common.audio_recorder import LAG_S, SPEECH_RATE, Clip, SessionAudio, at_rate
 from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.logging_config import execution_logger, internal_logger
@@ -206,9 +206,9 @@ class AudioKeyword:
         name = f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S-%f')}-{keyword}.wav"
         try:
             os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, name), "wb") as file:
+            with safe_fs.open_output(os.path.join(folder, name), "wb") as file:
                 file.write(clip.wav())
-        except OSError as error:
+        except (OSError, OpticsError) as error:
             internal_logger.debug("Could not write %s: %s", name, error)
             return
         execution_logger.info(f"Saved the sound that the step judged: {name}")

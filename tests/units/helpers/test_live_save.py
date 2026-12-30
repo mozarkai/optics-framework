@@ -113,3 +113,38 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize("planted", ["modules/modules.csv", "test_cases/test_cases.csv", "test_data/elements.csv", "execution_output"])
+def test_a_save_refuses_a_symlink_the_project_brings(tmp_path, driverless_session, planted):
+    project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    project.mkdir()
+    elsewhere.mkdir()
+    victim = elsewhere / "shared.csv"
+    victim.write_text("Element_Name,Element_ID\n")
+    _seed_elements_csv(project, "Element_Name,Element_ID\n")
+    link = project / planted
+    if planted != "test_data/elements.csv":
+        link.parent.mkdir(exist_ok=True)
+    else:
+        link.unlink()
+    try:
+        link.symlink_to(elsewhere if planted == "execution_output" else victim,
+                        target_is_directory=planted == "execution_output")
+    except OSError:
+        pytest.skip("symlinks are not permitted in this environment")
+    c = _Controller(str(project), driverless_session(ElementData(elements={"Login": ["//button"]})))
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "step_1.png").write_bytes(b"png")
+    c._artifacts_dir = str(artifacts)
+    c.recorded = [("press_element", ["${Login}"])]
+
+    with pytest.raises(OpticsError) as refused:
+        c.save("TC", "Docs")
+
+    assert refused.value.code == Code.E0501
+    assert sorted(path.name for path in elsewhere.iterdir()) == ["shared.csv"]
+    assert victim.read_text() == "Element_Name,Element_ID\n"
+    for written in (project / "modules" / "modules.csv", project / "test_cases" / "test_cases.csv"):
+        assert written.is_symlink() or not written.exists()
