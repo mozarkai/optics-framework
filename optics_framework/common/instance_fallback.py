@@ -11,10 +11,44 @@ from optics_framework.common.logging_config import internal_logger
 T = TypeVar("T")
 
 
+_LAUNCH_METHODS = ("launch_app", "launch_other_app", "connect", "start_isolated_case")
+
+
+def _session_survived(instance: object, attr: str, error: OpticsError) -> bool:
+    # run_async also reports an operation exceeding its budget as E0102.
+    if attr not in _LAUNCH_METHODS and isinstance(error.__cause__, TimeoutError):
+        return True
+    survived = getattr(type(instance), "_session_survived", None)
+    if survived is None:
+        return False
+    try:
+        return survived(instance, error)
+    except Exception as predicate_error:
+        internal_logger.debug("Could not check driver session: %s", predicate_error)
+        return False
+
+
+def _unavailable_code(instance: object, attr: str, error: Exception) -> Code | None:
+    if isinstance(error, OpticsError) and error.code in (Code.E0102, Code.E0106):
+        if error.code == Code.E0102 and _session_survived(instance, attr, error):
+            return None
+        return error.code
+    # Ask only this driver. Another backend may treat the same exception as fatal.
+    recognizes = getattr(type(instance), "is_dead_session_error", None)
+    if recognizes is not None:
+        try:
+            if recognizes(error):
+                return Code.E0106
+        except Exception as predicate_error:
+            internal_logger.debug("Could not classify driver failure: %s", predicate_error)
+    return None
+
+
 class InstanceFallback(BaseModel, Generic[T]):
     """Manages fallback instances for dynamic method invocation."""
     instances: List[T] = Field(default_factory=list)
     current_instance: Optional[T] = None
+    unavailable: dict[int, Code] = Field(default_factory=dict, exclude=True, repr=False)
     session_ended: bool = False
     on_end: List[weakref.WeakMethod] = Field(default_factory=list, repr=False)
 
@@ -29,12 +63,14 @@ class InstanceFallback(BaseModel, Generic[T]):
         """The concrete instance currently in play.
 
         Prefers ``current_instance`` (the one the last fallback call selected), falling
-        back to the first configured instance, or ``None`` when there are none. Callers
+        back to the first available instance, or ``None`` when there are none. Callers
         that need a real attribute off the wrapped source (e.g. ``REQUIRED_DRIVER_TYPE``
         or ``driver``) must go through this -- reading such an attribute off the wrapper
         directly would be intercepted by ``__getattr__`` and returned as a callable.
         """
-        return self.current_instance or (self.instances[0] if self.instances else None)
+        if self.current_instance is not None and id(self.current_instance) not in self.unavailable:
+            return self.current_instance
+        return next((instance for instance in self.instances if id(instance) not in self.unavailable), None)
 
     @contextmanager
     def routed_to(self, instance: T | None) -> Iterator[None]:
@@ -56,6 +92,7 @@ class InstanceFallback(BaseModel, Generic[T]):
     def end_session(self) -> None:
         """Let go of every instance when what they serve has ended; a call after this raises E0106 instead of passing as a no-op."""
         self.session_ended = True
+        self.unavailable.clear()
         self.instances = []
         self.current_instance = None
         for ref in self.on_end:
@@ -63,6 +100,22 @@ class InstanceFallback(BaseModel, Generic[T]):
             if release is not None:
                 release()
         self.on_end = []
+
+    def _can_dispatch(self, instance: T, attr: str) -> bool:
+        # A lost session may still own resources or be reopened by an explicit launch.
+        return id(instance) not in self.unavailable or attr in _LAUNCH_METHODS or attr in ("terminate", "force_terminate_app")
+
+    def _record_failure(self, instance: T, attr: str, error: Exception) -> None:
+        code = _unavailable_code(instance, attr, error)
+        if code is not None:
+            self.unavailable[id(instance)] = code
+            internal_logger.warning(
+                f"Skipping {type(instance).__name__} for subsequent operations: {error}")
+            return
+        if attr in _LAUNCH_METHODS and isinstance(error, OpticsError) and error.code == Code.E0102:
+            # The backend confirmed recovery even though navigation failed.
+            self.unavailable.pop(id(instance), None)
+        internal_logger.error(f"Error calling '{attr}' on {instance}: {error}")
 
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):
@@ -74,17 +127,21 @@ class InstanceFallback(BaseModel, Generic[T]):
                 return None
             last_exception = None
             for instance in self.instances:
+                if not self._can_dispatch(instance, attr):
+                    continue
                 self.current_instance = instance
                 try:
                     method = getattr(instance, attr)
-                    return method(*args, **kwargs)
+                    result = method(*args, **kwargs)
+                    if attr in _LAUNCH_METHODS:
+                        self.unavailable.pop(id(instance), None)
+                    return result
                 except Exception as e:
                     last_exception = e
-                    internal_logger.error(
-                        f"Error calling '{attr}' on {instance}: {e}")
+                    self._record_failure(instance, attr, e)
             self.current_instance = None
             if last_exception:
                 raise last_exception
-            raise AttributeError(
-                f"Attribute '{attr}' not found in fallback instances.")
+            raise OpticsError(self.unavailable[id(self.instances[-1])],
+                              message=f"No instance can serve '{attr}' in this session.")
         return fallback_method

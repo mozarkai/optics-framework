@@ -1,9 +1,12 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+from types import SimpleNamespace
+
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
@@ -131,3 +134,20 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+def test_screen_capture_requires_a_live_driver_after_startup_failure():
+    class Driver:
+        page = None
+
+        def launch_app(self):
+            raise OpticsError(Code.E0102)
+
+    screen = SimpleNamespace(driver=InstanceFallback([Driver()]))
+    with pytest.raises(OpticsError) as caught:
+        screen.driver.launch_app()
+    assert caught.value.code == Code.E0102
+    assert not _TestRunner._driver_open(screen)
+
+    screen.driver = SimpleNamespace(page=object())
+    assert _TestRunner._driver_open(screen)
