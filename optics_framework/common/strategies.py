@@ -703,6 +703,21 @@ class VisualDetectionStrategy(LocatorStrategy):
             self._require_llm(), screenshot, element, self._template_resolver
         )
 
+    def _window_point(self, screenshot: np.ndarray, point: tuple[int, int]) -> tuple[int, int] | None:
+        """Convert a screenshot point and reject it when it falls outside the reported driver window."""
+        window_point = utils.screenshot_point_to_window(self.element_source, screenshot, point)
+        window_size = utils._window_size_from_source(self.element_source)
+        if window_size is not None:
+            width, height = window_size
+            x, y = window_point
+            if not (0 <= x < width and 0 <= y < height):
+                internal_logger.debug(
+                    "Visual target point %s maps outside the driver window %sx%s; treating it as a miss.",
+                    window_point, width, height,
+                )
+                return None
+        return window_point
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         if index != 0:
             raise OpticsError(
@@ -717,7 +732,9 @@ class VisualDetectionStrategy(LocatorStrategy):
             return None
         centre, bbox = found
         annotated = utils.annotate(screenshot.copy(), [bbox])
-        window_point = utils.screenshot_point_to_window(self.element_source, screenshot, centre)
+        window_point = self._window_point(screenshot, centre)
+        if window_point is None:
+            return None
         return LocateValueWithFrame(window_point, annotated)
 
     def locate_with_aoi(
@@ -760,9 +777,9 @@ class VisualDetectionStrategy(LocatorStrategy):
             annotated = utils.annotate(
                 full_screenshot.copy(), [(adjusted_top_left, adjusted_bottom_right)]
             )
-            window_point = utils.screenshot_point_to_window(
-                self.element_source, full_screenshot, adjusted_centre
-            )
+            window_point = self._window_point(full_screenshot, adjusted_centre)
+            if window_point is None:
+                return None
             return LocateValueWithFrame(window_point, annotated)
         except ValueError as e:
             internal_logger.debug("AOI coordinate adjustment failed for VisualDetectionStrategy: %s", e)
