@@ -128,8 +128,9 @@ def test_zoomed_webkit_refuses_iframe_tap_when_ancestor_overlay_covers_it():
                 driver._touch = True
                 driver._press_at = AsyncMock()
 
+                target = page.frame_locator("#child").locator("#target")
                 with pytest.raises(pw_driver.PlaywrightTimeoutError, match="overlay in an ancestor frame"):
-                    await driver._tap_on_zoomed_webkit(page.frame_locator("#child").locator("#target"), 100)
+                    await driver._tap_on_zoomed_webkit(target, 100)
 
                 driver._press_at.assert_not_awaited()
             finally:
