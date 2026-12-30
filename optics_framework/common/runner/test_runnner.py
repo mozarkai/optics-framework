@@ -231,7 +231,7 @@ class Runner:
             output_dir = self._capture_dir(screen)
             if output_dir is None:
                 continue
-            label = "_".join(filter(None, (f"failure_{test_case}", identifier)))
+            label = utils.capture_file_label(f"failure_{test_case}", identifier or "")
             try:
                 with self.session.idle.busy(identifier):
                     strategy_manager = self._strategy_manager(screen)

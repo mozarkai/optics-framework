@@ -663,6 +663,10 @@ _LABEL_MAX_BYTES = (
     _FILE_NAME_MAX_BYTES - _CAPTURE_STAMP_BYTES - len("-") - len(".") - len(_LONGEST_CAPTURE_EXTENSION)
 )
 _LABEL_HASH_CHARS = 8
+# A device name after the case name gets at most this much, so the case name ahead of it has a budget that does not
+# depend on the device: a repeat report does not know the device and looks for ``{case}_*``.
+_SUFFIX_MAX_BYTES = 64
+_HEAD_MAX_BYTES = _LABEL_MAX_BYTES - len("_") - _SUFFIX_MAX_BYTES
 
 
 def _kept_in_label(ch: str) -> bool:
@@ -670,22 +674,40 @@ def _kept_in_label(ch: str) -> bool:
     return unicodedata.category(ch)[0] in "LMN" or ch == "_" or ch.isspace()
 
 
-def capture_file_label(name: str) -> str:
-    """``name`` as the label part of a capture's file name: its letters, marks and digits in any script, ``_`` and spaces.
+def _label_text(name: str) -> str:
+    return "".join(ch for ch in name if _kept_in_label(ch))
+
+
+def _shortened(label: str, budget: int) -> str:
+    encoded = label.encode("utf-8")
+    if len(encoded) <= budget:
+        return label
+    digest = hashlib.sha1(encoded, usedforsecurity=False).hexdigest()[:_LABEL_HASH_CHARS]
+    start = encoded[: budget - _LABEL_HASH_CHARS - 1].decode("utf-8", errors="ignore")
+    return f"{start}_{digest}"
+
+
+def capture_file_label(name: str, suffix: str = "") -> str:
+    """``name``, then ``_`` and ``suffix`` if given, as the label part of a capture's file name: its letters, marks and
+    digits in any script, ``_`` and spaces.
 
     The runner writes failure captures under this label and the pool report finds them by it, so a test case named
     ``登录失败``, ``नमस्ते`` or ``Café`` keeps its name instead of sharing ``failure_`` with every other such case. A label
     whose ``{stamp}-{label}.{extension}`` would pass 255 bytes keeps its start and ends with ``_`` and a hash of the
     whole label, so the file can be written and two long names that start alike still get files of their own. A label
-    that still fits, including an ASCII one, is kept as written.
+    that still fits, including an ASCII one, is kept as written. With a ``suffix`` (the device) that makes it too long,
+    ``name`` and ``suffix`` are shortened each on its own, so the label starts with one of ``capture_label_heads(name)``.
     """
-    label = "".join(ch for ch in name if _kept_in_label(ch))
-    encoded = label.encode("utf-8")
-    if len(encoded) <= _LABEL_MAX_BYTES:
-        return label
-    digest = hashlib.sha1(encoded, usedforsecurity=False).hexdigest()[:_LABEL_HASH_CHARS]
-    start = encoded[: _LABEL_MAX_BYTES - _LABEL_HASH_CHARS - 1].decode("utf-8", errors="ignore")
-    return f"{start}_{digest}"
+    whole = _label_text("_".join(filter(None, (name, suffix))))
+    if not suffix or len(whole.encode("utf-8")) <= _LABEL_MAX_BYTES:
+        return _shortened(whole, _LABEL_MAX_BYTES)
+    return f"{_shortened(_label_text(name), _HEAD_MAX_BYTES)}_{_shortened(_label_text(suffix), _SUFFIX_MAX_BYTES)}"
+
+
+def capture_label_heads(name: str) -> list[str]:
+    """What ``capture_file_label(name, suffix)`` can start with before its ``_{suffix}``, for a reader that does not know the suffix."""
+    label = _label_text(name)
+    return list(dict.fromkeys((label, _shortened(label, _HEAD_MAX_BYTES))))
 
 
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:

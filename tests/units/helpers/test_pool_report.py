@@ -1,12 +1,15 @@
 """Which failure captures the report shows under each case, from a real JUnit report and capture files."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
 import pytest
 
 from optics_framework.common import utils
+from optics_framework.common.runner.test_runnner import Runner
 from optics_framework.helper.pool_report import PoolRun, write_report
 
 START = datetime.now().astimezone().replace(microsecond=0)
@@ -99,3 +102,36 @@ def test_an_ascii_label_that_still_fits_in_the_file_name_is_kept():
     assert shortened != other
     for extension in ("html", "jpg", "xml"):
         assert len(f"{stamp}-{shortened}.{extension}".encode()) <= 255
+
+
+@pytest.mark.parametrize('solo', [True, False], ids=['repeat run', 'pool run'])
+def test_a_long_case_name_on_a_device_keeps_its_capture(tmp_path, monkeypatch, solo):
+    # The runner names the files failure_<case>_<device>. A repeat report does not know the device and looks for
+    # failure_<case>_*, so a name shortened to fit 255 bytes must still start with what the report looks for. The
+    # ASCII name only passes the limit once the device is added; the last two differ only at their end.
+    cases = [('A' * 212, 0.0), ('登' * 100, 0.1), ('登' * 99 + '录', 0.2)]
+    folder = tmp_path if solo else tmp_path / 'phone'
+    folder.mkdir(exist_ok=True)
+    runner = Runner.__new__(Runner)
+    runner.session = SimpleNamespace(idle=SimpleNamespace(busy=lambda _: nullcontext()))
+    runner._screens = lambda: [('phone', None)]
+    runner._capture_dir = lambda _: str(folder)
+    runner._strategy_manager = lambda _: SimpleNamespace(
+        capture_screenshot=lambda: None, pagesource_strategies=[True], capture_pagesource=lambda: (page, None))
+    for name, offset in cases:
+        page = f'<html><body>{name}</body></html>'
+        monkeypatch.setattr(utils, 'capture_time_stamp', lambda offset=offset: _stamp(START + timedelta(seconds=offset + 0.05)))
+        runner._capture_failure_artifacts(name)
+    run = _run(tmp_path, cases)
+    if not solo:
+        run.suites.find('testsuite').set('id', 'phone')
+        run.devices, run.solo, run.repeat = ['phone'], False, 1
+
+    write_report(run)
+
+    report = (tmp_path / 'report.html').read_text(encoding='utf-8')
+    for name, _ in cases:
+        _, links = _shown(report, name)
+        assert len(links) == 1
+        assert name in (tmp_path / unquote(links[0])).read_text(encoding='utf-8')
+    assert all(len(path.name.encode()) <= 255 for path in folder.iterdir())
