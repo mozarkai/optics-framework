@@ -815,6 +815,24 @@ def test_a_refused_selector_in_an_action_or_a_frame_step_names_that_selector(tmp
         assert f"'{refused}' is not a valid CSS selector" in failed.get("message", "")
 
 
+PAGE_SOURCE_ONLY = CONFIG.replace(
+    "  - playwright_find_element:\n      enabled: true\n", "",
+).replace("  - playwright_screenshot:\n      enabled: true\n", "")
+
+
+@pytest.mark.parametrize("step, refused", [
+    ("Press Element,css=form[=sign-in]", True),
+    ("Is Element,css=form[=sign-in],invisible,1", True),
+    ("Is Element,css=#not-on-the-page,invisible,1", False),
+], ids=["action", "checked gone", "absent css checked gone"])
+def test_the_page_source_alone_reports_a_refused_selector(tmp_path, step, refused):
+    project = _project(tmp_path, [step], config=PAGE_SOURCE_ONLY)
+
+    assert run_project(project, use_printer=False) is not refused
+    failed = _report(project).find(".//kw[@code='E0205']")
+    assert (failed is not None) is refused
+
+
 def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
     fields = (FIXTURE / "fields.html").as_uri()
     steps = [f"Launch App,{fields}", "Enter Text,Mobile Number,9876543210"]
