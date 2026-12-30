@@ -10,6 +10,18 @@ from optics_framework.common.factories import LLMFactory
 from optics_framework.common.llm_interface import LLMInterface
 
 
+def _constructor_outcomes(outcomes):
+    """Return constructor behavior determined by the configured provider."""
+
+    def create(config, *_args, **_kwargs):
+        outcome = outcomes[next(iter(config))]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return create
+
+
 @pytest.mark.parametrize("failure_index", [0, 1, 2])
 def test_failed_provider_does_not_discard_healthy_providers(failure_index):
     configs = [{"first": {}}, {"second": {}}, {"third": {}}]
@@ -17,7 +29,10 @@ def test_failed_provider_does_not_discard_healthy_providers(failure_index):
     outcomes = providers.copy()
     outcomes[failure_index] = OpticsError(Code.E0501, message="Missing API key")
 
-    with patch.object(LLMFactory, "create_instance_dynamic", side_effect=outcomes):
+    with patch.object(
+        LLMFactory, "create_instance_dynamic",
+        side_effect=_constructor_outcomes(dict(zip(("first", "second", "third"), outcomes))),
+    ):
         fallback = LLMFactory.get_driver(configs)
 
     expected = [provider for index, provider in enumerate(providers) if index != failure_index]
@@ -35,7 +50,10 @@ def test_failed_provider_does_not_discard_healthy_providers(failure_index):
 def test_all_failed_providers_preserve_fatal_config_error(first_code, expected_code, expected_message):
     first = OpticsError(first_code, message="Incomplete config")
     last = OpticsError(Code.E0601, message="Missing engine")
-    with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[first, last]):
+    with patch.object(
+        LLMFactory, "create_instance_dynamic",
+        side_effect=_constructor_outcomes({"first": first, "second": last}),
+    ):
         with pytest.raises(OpticsError, match=expected_message) as caught:
             LLMFactory.get_driver([{"first": {}}, {"second": {}}])
 
@@ -44,7 +62,10 @@ def test_all_failed_providers_preserve_fatal_config_error(first_code, expected_c
 
 def test_healthy_providers_keep_configured_order():
     first, second = Mock(spec=LLMInterface), Mock(spec=LLMInterface)
-    with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[first, second]):
+    with patch.object(
+        LLMFactory, "create_instance_dynamic",
+        side_effect=_constructor_outcomes({"first": first, "second": second}),
+    ):
         fallback = LLMFactory.get_driver([{"first": {}}, {"second": {}}])
 
     assert fallback.instances == [first, second]
@@ -66,7 +87,10 @@ def test_empty_configuration_preserves_empty_fallback():
 def test_startup_logging_reports_provider_failure(code, message, caplog, internal_log):
     failure = OpticsError(code, message=message)
     with caplog.at_level(logging.DEBUG, logger="optics.internal"):
-        with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[failure, Mock(spec=LLMInterface)]):
+        with patch.object(
+            LLMFactory, "create_instance_dynamic",
+            side_effect=_constructor_outcomes({"broken": failure, "healthy": Mock(spec=LLMInterface)}),
+        ):
             LLMFactory.get_driver([{"broken": {}}, {"healthy": {}}])
 
     assert ("WARNING", f"Skipping LLM engine 'broken' ({code})") in internal_log
