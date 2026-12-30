@@ -722,6 +722,13 @@ class UIHelper:
     @staticmethod
     def _dom_actions(node: etree.Element) -> List[str]:
         """Interactions a TV page node affords, read from its tag, type and role."""
+        # Keep disabled controls in the DOM for locating and assertions, but never advertise them as actionable.
+        if (
+            node.get("disabled") is not None
+            or (node.get("aria-disabled") or "").strip().lower() == "true"
+            or node.get("inert") is not None
+        ):
+            return []
         role = node.get("role", "")
         input_type = node.get("type", "text").lower() if node.tag == "input" else ""
         if input_type in DOM_TOGGLE_INPUT_TYPES or role in DOM_TOGGLE_ROLES:
