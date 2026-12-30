@@ -720,42 +720,8 @@ class UIHelper:
         return node.attrib.get("class") or node.tag or ""
 
     @staticmethod
-    def _disabled_fieldset_blocks(node: etree.Element, ancestor: etree.Element) -> bool:
-        first_legend = next((child for child in ancestor if child.tag == "legend"), None)
-        return first_legend is None or first_legend not in node.iterancestors()
-
-    @staticmethod
-    def _has_disabled_dom_state(node: etree.Element) -> bool:
-        return (
-            node.get("disabled") is not None
-            or (node.get("aria-disabled") or "").strip().lower() == "true"
-            or node.get("inert") is not None
-        )
-
-    @classmethod
-    def _disabled_by_ancestor(cls, node: etree.Element, ancestor: etree.Element) -> bool:
-        return (
-            (ancestor.get("aria-disabled") or "").strip().lower() == "true"
-            or ancestor.get("inert") is not None
-            or (
-                ancestor.tag == "fieldset"
-                and ancestor.get("disabled") is not None
-                and cls._disabled_fieldset_blocks(node, ancestor)
-            )
-        )
-
-    @classmethod
-    def _dom_control_disabled(cls, node: etree.Element) -> bool:
-        return cls._has_disabled_dom_state(node) or any(
-            cls._disabled_by_ancestor(node, ancestor) for ancestor in node.iterancestors()
-        )
-
-    @staticmethod
     def _dom_actions(node: etree.Element) -> List[str]:
         """Interactions a TV page node affords, read from its tag, type and role."""
-        # Keep disabled controls in the DOM for locating and assertions, but never advertise them as actionable.
-        if UIHelper._dom_control_disabled(node):
-            return []
         role = node.get("role", "")
         input_type = node.get("type", "text").lower() if node.tag == "input" else ""
         if input_type in DOM_TOGGLE_INPUT_TYPES or role in DOM_TOGGLE_ROLES:
