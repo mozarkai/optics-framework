@@ -235,6 +235,23 @@ class Playwright(DriverInterface):
         } catch (e) { return {error: `${e.name}: ${e.message}`}; }
     }"""
 
+    def _session_survived(self, error: OpticsError) -> bool:
+        """Navigation may fail on a live page. A cancelled startup still owes cleanup."""
+        if self._starting_browser:
+            return False
+        cause = error.__cause__ or error
+        if self.is_dead_session_error(cause):
+            return self._recoverable_session_error(cause)
+        return self.page is not None and not self.page.is_closed()
+
+    def _recoverable_session_error(self, error: BaseException) -> bool:
+        """A closed popup may leave a usable opener; a crash or browser loss does not."""
+        if self._starting_browser or "target crashed" in str(error).lower() or self._context is None:
+            return False
+        if self._browser is not None and not self._browser.is_connected():
+            return False
+        return any(not page.is_closed() for page in self._context.pages)
+
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         if not isinstance(exc, PlaywrightError):
@@ -255,6 +272,7 @@ class Playwright(DriverInterface):
         self._browser = None
         self._context = None
         self._held_session = False
+        self._starting_browser = False
         self._local_user_agent: str | None = None
         self.page: Optional[Page] = None
         self._touch = False
@@ -359,6 +377,7 @@ class Playwright(DriverInterface):
         self.run(self._start_isolated_case(), timeout_s=budget)
 
     async def _start_isolated_case(self) -> None:
+        self._starting_browser = True
         self._dialog_answer = (False, None)
         self._dialog_message = None
         try:
@@ -378,6 +397,8 @@ class Playwright(DriverInterface):
         except BaseException:
             await self._cleanup_resources()
             raise
+        finally:
+            self._starting_browser = False
 
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
@@ -395,7 +416,7 @@ class Playwright(DriverInterface):
         try:
             if self.page is None or self.page.is_closed():
                 await self._end_session()
-                started_browser = True
+                started_browser = self._starting_browser = True
                 with restarting(self._held_session):
                     await self._start_browser()
 
@@ -418,6 +439,8 @@ class Playwright(DriverInterface):
                 await self._cleanup_resources()
             internal_logger.debug("[Playwright] Launch failed", exc_info=True)
             raise OpticsError(Code.E0102, str(e), cause=e)
+        finally:
+            self._starting_browser = False
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.

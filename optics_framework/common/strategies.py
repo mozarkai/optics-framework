@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import inspect
 import textwrap
 import time
-from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
+from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any, TypeVar
 import cv2
 import numpy as np
 from optics_framework.common.driver_interface import AlertButton
@@ -895,6 +895,9 @@ class LocateResult:
         self.is_coordinates = isinstance(value, tuple)
 
 
+_Strategy = TypeVar("_Strategy", LocatorStrategy, ScreenshotStrategy, PagesourceStrategy)
+
+
 class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
@@ -1101,6 +1104,8 @@ class StrategyManager:
         later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
+            if self._driver_unavailable_code(strategy.element_source) is not None:
+                continue
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 with _ending_on(strategy, later):
@@ -1156,15 +1161,35 @@ class StrategyManager:
         ]
         return bool(able) and all(_is_vision(s) for s in able)
 
+    def _driver_unavailable_code(self, source: ElementSourceInterface) -> Code | None:
+        if not isinstance(self._driver, InstanceFallback) or getattr(source, "ACCEPTS_ANY_DRIVER", False) is True:
+            return None
+        driver = getattr(source, "driver", None)
+        return self._driver.unavailable.get(id(driver)) if driver is not None else None
+
+    def _available_strategies(self, strategies: list[_Strategy], *, require_available: bool = True) -> list[_Strategy]:
+        """Skip only driver-bound sources whose driver is already unavailable."""
+        available = []
+        last_code = None
+        for strategy in strategies:
+            code = self._driver_unavailable_code(strategy.element_source)
+            if code is None:
+                available.append(strategy)
+            else:
+                last_code = code
+        if require_available and not available and last_code is not None:
+            raise OpticsError(last_code, message="No element source has an available driver session.")
+        return available
+
     def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         strategies = self.locator_strategies
         if text_only or not _alerts_in_locate.get():
             strategies = [s for s in strategies if not isinstance(s, SystemAlertStrategy)]
         if text_only:
-            return [s for s in strategies if type(s).__name__ != "TextElementStrategy"]
-        if self.has_terminal_source and utils.is_terminal_locator(effective_element):
-            return [s for s in strategies if type(s).__name__ != "TextDetectionStrategy"]
-        return strategies
+            strategies = [s for s in strategies if type(s).__name__ != "TextElementStrategy"]
+        elif self.has_terminal_source and utils.is_terminal_locator(effective_element):
+            strategies = [s for s in strategies if type(s).__name__ != "TextDetectionStrategy"]
+        return self._available_strategies(strategies)
 
     def _ocr_not_tried_hint(self, element_type: str, text_only: bool) -> str | None:
         skipped = not text_only and any(
@@ -1234,6 +1259,7 @@ class StrategyManager:
             if self._can_strategy_assert_elements(s, element_type, method_name)
             and not (text_only and isinstance(s, (TextElementStrategy, SystemAlertStrategy)))
         ]
+        usable = self._available_strategies(usable)
         vision: dict[type, LocatorStrategy] = {}
         for strategy in usable:
             if _is_vision(strategy):
@@ -1343,7 +1369,7 @@ class StrategyManager:
         execution_logger.debug("Capturing screenshot using available strategies.")
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self.screenshot_strategies:
+        for strategy in self._available_strategies(self.screenshot_strategies):
             try:
                 img = strategy.capture()
                 execution_tracer.log_attempt(strategy, "screenshot", "success")
@@ -1394,6 +1420,11 @@ class StrategyManager:
         if not self.pagesource_strategies:
             return None, None
         try:
+            self._available_strategies(self.pagesource_strategies)
+        except OpticsError as exc:
+            # A dead tree source must not prevent an independent camera from reading.
+            return None, exc
+        try:
             (page_source, timestamp), source = self.capture_pagesource_from()
             shown = source.get_shown_text()
         except Exception as exc:
@@ -1412,7 +1443,8 @@ class StrategyManager:
         return ScreenText(self.read_screenshot_text(frame), utils.capture_time_stamp(), frame=frame)
 
     def _alert_text(self) -> str:
-        parts = [s.screen_text() for s in self.locator_strategies if isinstance(s, SystemAlertStrategy)]
+        parts = [s.screen_text() for s in self._available_strategies(
+            self.locator_strategies, require_available=False) if isinstance(s, SystemAlertStrategy)]
         return "\n".join(part for part in parts if part)
 
     def _with_alert_text(self, screen: ScreenText) -> ScreenText:
@@ -1447,7 +1479,7 @@ class StrategyManager:
         self.require_screen()
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self.screenshot_strategies:
+        for strategy in self._available_strategies(self.screenshot_strategies):
             source = strategy.element_source
             try:
                 data = source.capture_screenshot_bytes()
@@ -1474,7 +1506,7 @@ class StrategyManager:
         """The page source and the element source that gave it."""
         self.require_screen()
         last_error: Exception | None = None
-        for strategy in self.pagesource_strategies:
+        for strategy in self._available_strategies(self.pagesource_strategies):
             try:
                 return strategy.capture_pagesource(), strategy.element_source
             except Exception as e:
@@ -1501,7 +1533,8 @@ class StrategyManager:
 
     def _read_text_rows(self) -> Optional[List[dict]]:
         """The first source's OCR rows that read, for a setup where no source lists elements; None without OCR."""
-        readers = [s for s in self.locator_strategies if isinstance(s, TextDetectionStrategy) and s.text_detection is not None]
+        readers = [s for s in self._available_strategies(self.locator_strategies, require_available=False)
+                   if isinstance(s, TextDetectionStrategy) and s.text_detection is not None]
         if not readers:
             return None
         last_error: Exception | None = None
@@ -1534,30 +1567,17 @@ class StrategyManager:
 
     def _alert_screen_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
         rows: List[dict] = []
-        for strategy in self.locator_strategies:
+        for strategy in self._available_strategies(self.locator_strategies, require_available=False):
             if isinstance(strategy, SystemAlertStrategy):
                 rows.extend(strategy.screen_elements(filter_config, compact=compact))
         return rows
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
-        """Interactive elements of the screen: the first source that lists them, plus what every supplementing source adds."""
-        self.require_screen()
-        applicable_strategies = [
-            s for s in self.pagesource_strategies
-            if self._can_strategy_get_interactive_elements(s)
-        ]
-        elements: Optional[List[dict]] = None
-        last_error: Exception | None = None
-        for strategy in applicable_strategies:
-            try:
-                elements = strategy.get_interactive_elements(filter_config, compact=compact)
-                break
-            except Exception as e:
-                internal_logger.debug(
-                    f"Failed to retrieve interactive elements with {strategy.__class__.__name__}: {e}")
-                raise_if_session_dead(e)
-                last_error = e
-        for supplement in self.screen_element_supplements:
+    @staticmethod
+    def _add_screen_element_supplements(
+        elements: Optional[List[dict]], supplements: list[PagesourceStrategy],
+        filter_config: Optional[List[str]], compact: bool,
+    ) -> Optional[List[dict]]:
+        for supplement in supplements:
             try:
                 added = supplement.get_interactive_elements(filter_config, compact=compact)
             except Exception as e:
@@ -1567,13 +1587,44 @@ class StrategyManager:
                 continue
             if elements is not None or added:
                 elements = merge_screen_elements(elements or [], added)
-        if elements is None and not applicable_strategies and not self.screen_element_supplements:
+        return elements
+
+    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[dict]:
+        """Interactive elements of the screen: the first source that lists them, plus what every supplementing source adds."""
+        self.require_screen()
+        candidates = [
+            s for s in self.pagesource_strategies
+            if self._can_strategy_get_interactive_elements(s)
+        ]
+        applicable_strategies = self._available_strategies(candidates, require_available=False)
+        supplements = self._available_strategies(self.screen_element_supplements, require_available=False)
+        elements: Optional[List[dict]] = None
+        last_error: Exception | None = None
+        unavailable_error: OpticsError | None = None
+        for strategy in applicable_strategies:
+            try:
+                elements = strategy.get_interactive_elements(filter_config, compact=compact)
+                break
+            except Exception as e:
+                internal_logger.debug(
+                    f"Failed to retrieve interactive elements with {strategy.__class__.__name__}: {e}")
+                raise_if_session_dead(e)
+                last_error = e
+        elements = self._add_screen_element_supplements(elements, supplements, filter_config, compact)
+        if elements is None and not applicable_strategies and not supplements:
             elements, last_error = self._text_rows_or_error()
+            if elements is None and last_error is None:
+                try:
+                    self._available_strategies(candidates + self.screen_element_supplements)
+                except OpticsError as exc:
+                    unavailable_error = exc
         alert_elements = self._alert_screen_elements(filter_config, compact=compact)
         if alert_elements:
             elements = [*(elements or []), *alert_elements]
         if elements is not None:
             return elements
+        if unavailable_error is not None:
+            raise unavailable_error
         internal_logger.debug("No interactive elements retrieved.")
         raise OpticsError(
             Code.E0202, message="Could not list the elements on the screen", cause=last_error
