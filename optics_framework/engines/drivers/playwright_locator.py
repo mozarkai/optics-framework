@@ -348,9 +348,18 @@ def _selector_steps(selector: str) -> tuple[str, ...]:
         stripped = selector.strip()
         return (stripped,) if stripped else ()
     steps: list[str] = []
-    quote: str | None = None
     start = 0
-    index = 0
+    while start <= len(selector):
+        end = _separator_at(selector, start)
+        steps.append(selector[start:end].strip())
+        start = end + 2
+    return tuple(step for step in steps if step)
+
+
+def _separator_at(selector: str, start: int) -> int:
+    """Where the step that begins at ``start`` ends: its first ``>>`` outside quotes, or the end of ``selector``."""
+    quote: str | None = None
+    index = start
     while index < len(selector):
         char = selector[index]
         if char == "\\" and index + 1 < len(selector):
@@ -359,20 +368,12 @@ def _selector_steps(selector: str) -> tuple[str, ...]:
         if quote:
             if char == quote:
                 quote = None
-            index += 1
-            continue
-        if char in "\"'`" and not _text_step_holds_quotes(selector[start:index]):
+        elif char in "\"'`" and not _text_step_holds_quotes(selector[start:index]):
             quote = char
-            index += 1
-            continue
-        if char == ">" and selector.startswith(">>", index):
-            steps.append(selector[start:index].strip())
-            index += 2
-            start = index
-            continue
+        elif selector.startswith(">>", index):
+            return index
         index += 1
-    steps.append(selector[start:].strip())
-    return tuple(step for step in steps if step)
+    return len(selector)
 
 
 def _text_step_holds_quotes(prefix: str) -> bool:
