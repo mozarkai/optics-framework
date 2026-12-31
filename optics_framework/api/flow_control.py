@@ -43,6 +43,8 @@ HAR_TRAILER = b"\n]}}\n"
 # Subtypes that hold several JSON texts, one per line or record, so the body as a whole is not one JSON text.
 JSON_SEQUENCE_SUBTYPES = frozenset({"x-ndjson", "ndjson", "jsonl", "json-seq"})
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+# What Python's json reads as a number but JSON has no value for.
+_NON_JSON_CONSTANTS = frozenset({"NaN", "Infinity", "-Infinity"})
 DEFAULT_MEDIA_TYPE = "application/json"
 _SENSITIVE_API_HEADERS = frozenset({
     "authorization",
@@ -1439,7 +1441,10 @@ class FlowControl:
 
     @staticmethod
     def _json_or_text(text: str) -> tuple[Any, bool]:
-        """What ``text`` holds and whether it is JSON: its JSON when it is, else the text."""
+        """What ``text`` holds and whether it is JSON: its JSON when it is, else the text. Text that is only NaN or
+        Infinity, such as a YAML body ``body: NaN``, is text: JSON has no such value."""
+        if text.strip() in _NON_JSON_CONSTANTS:
+            return text, False
         try:
             return json.loads(text), True
         except ValueError:
