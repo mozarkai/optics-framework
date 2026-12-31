@@ -85,10 +85,13 @@ def _text(value: dict) -> str:
 
 
 def _headers(response: dict) -> dict[str, str]:
+    """The response's headers by lowercase name, a repeated one as the comma list that the page's fetch() reads.
+
+    Firefox sends an entry per line of a repeated header; Chrome and Edge send one entry with a newline between lines."""
     headers: dict[str, str] = {}
     for header in response.get("headers") or []:
         name = str(header.get("name", "")).lower()
-        value = _text(header.get("value") or {})
+        value = _text(header.get("value") or {}).replace("\n", ", ")
         headers[name] = f"{headers[name]}, {value}" if name in headers else value
     return headers
 
