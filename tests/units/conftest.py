@@ -47,8 +47,9 @@ def tool_folder(tmp_path_factory):
 
 @pytest.fixture
 def tools(request, tmp_path, monkeypatch):
-    """Fake device and installer tools on PATH. ``reply(output, status, installed, refuses)`` sets what each prints and exits
-    with, the argument it answers with a usage error, or leaves them off PATH, and returns a function that lists the command lines they ran."""
+    """Fake device and installer tools on PATH. ``reply(output, status, installed, refuses)`` sets what each prints and
+    exits with, or leaves them off PATH. A tool given the argument ``refuses`` prints its usage and exits 2 instead.
+    Returns a function that lists the command lines they ran."""
     ran = tmp_path / "ran"
 
     def reply(output="", status=0, installed=True, refuses=""):
