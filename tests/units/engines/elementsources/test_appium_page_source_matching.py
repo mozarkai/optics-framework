@@ -108,3 +108,15 @@ def test_a_text_locator_never_finds_a_label_spelled_close_to_it(source, shown, t
     assert src.check_elements([text]) == [False]
     with pytest.raises((ElementNotFound, RuntimeError)):
         src.locate(text)
+
+
+@pytest.mark.parametrize(("shown", "text"), [
+    pytest.param("Total: $5.99", "Total: $5", id="a price cut at its decimal mark"),
+    pytest.param("Price $1,299", "Price $1", id="a price cut at its group mark"),
+    pytest.param("Version 2.10.3", "Version 2.10", id="a version cut at a dot"),
+])
+def test_a_text_locator_never_finds_part_of_a_number(source, shown, text):
+    src = source(page=button(shown))
+    assert src.check_elements([text]) == [False]
+    with pytest.raises((ElementNotFound, RuntimeError)):
+        src.locate(text)
