@@ -84,7 +84,9 @@ def run(tmp_path, device):
     def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
         (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
         (tmp_path / "elements.csv").write_text(
-            "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
+            "Element_Name,Element_ID\n" + "".join(
+                f"{k},{value}\n" for k, v in elements.items() for value in (v if isinstance(v, list) else [v])
+            ), encoding="utf-8")
         width = max(len(step) for steps in modules.values() for step in steps) - 1
         rows = [",".join(["module_name", "module_step"] + [f"param_{i}" for i in range(1, width + 1)])]
         for name, steps in modules.items():
@@ -486,17 +488,51 @@ def test_distinct_loop_variables_reach_each_body_iteration(run, device):
     assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
 
 
-def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_path):
+@pytest.mark.parametrize("dry, formats", [
+    (True, "param4=%Y-%m-%d"),
+    (False, "param4=%Y-%m-%d"),
+    (False, ["${missing}", "param4=%Y-%m-%d"]),
+])
+def test_a_variable_can_supply_a_named_argument(run, device, dry, formats):
     results = run(
-        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body")]},
-        {"TC": ["Loop"]},
+        {"M": [("Date Evaluate", "${out}", "${format_arg}", "param2=2025-04-25", "param3=+1 day"),
+               ("Press Element", "${out}")]},
+        {"TC": ["M"]}, elements={"format_arg": formats}, dry=dry,
+    )
+    assert results["TC"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "2025-04-26")])
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_run_loop_binds_the_ninth_pair(run, device, dry):
+    pairs = [param for i in range(1, 10) for param in (f"${{v{i}}}", "${values}")]
+    results = run(
+        {"Body": [("Press Element", "${v9}")], "Loop": [("Run Loop", "Body", *pairs)]},
+        {"TC": ["Loop"]}, elements={"values": "a|b", "v9": "#stale"}, dry=dry,
+    )
+    assert results["TC"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "a"), ("press_element", "b")])
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("step, message", [
+    (("Run Loop", "Body"), "requires a count or at least one variable-iterable pair"),
+    (("Run Loop", "target=Body", "${user}", "a|b"), "multiple values for argument 'target'"),
+    (("Run Loop", "${user}", "a|b", "target=Body"), "multiple values for argument 'target'"),
+    (("Invoke API", "${api}", "api_identifier=x.y"), "Invoke API cannot take these params"),
+])
+def test_invalid_keyword_arguments_fail_before_execution(run, device, tmp_path, dry, step, message):
+    results = run(
+        {"Body": [("Press Element", "#body")], "M": [step]},
+        {"TC": ["M"]}, elements={"api": "catalog.get"}, dry=dry,
     )
 
     assert results["TC"].status == "FAIL"
     assert device.calls == []
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
-    step = report.find(".//kw[@name='Run Loop']")
-    assert step.get("code") == Code.E0403.value
+    keyword = report.find(f".//kw[@name='{step[0]}']")
+    assert keyword.get("code") == Code.E0403.value
+    assert message in keyword.get("message")
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
@@ -514,12 +550,12 @@ def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_p
     ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}", "${role}")], Code.E0403.value),
     ([("Run Loop", "Body", "${user}", "${vals}", "${role}")], Code.E0403.value),
     ([("Execute Module", "Other"), ("Run Loop", "Body", "${user}", "a|b", "user", "c|d")], Code.E0403.value),
-    ([("Run Loop", "Body", *(text for i in range(1, 9) for text in (f"${{v{i}}}", "a")), "${v1}", "a")], None),
+    ([("Run Loop", "Body", *(text for i in range(1, 9) for text in (f"${{v{i}}}", "a")), "${v1}", "a")], Code.E0403.value),
 ], ids=["no count or variables", "a variable twice", "an empty variable", "a variable without values",
         "variable pairs", "a count only the run knows", "values only the run knows", "values from elements",
         "a variable twice over values only the run knows", "a variable without values after values only the run knows",
         "a variable without values after values from elements", "a variable twice that another loop also sets",
-        "a ninth variable the run reads from the elements"])
+        "a ninth variable repeats the first despite an element with its name"])
 def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, steps, code):
     fails_the_pytest_session = runner == "pytest" and code is not None
     modules = {"Body": [("Press Element", "#body")], "Loop": steps}

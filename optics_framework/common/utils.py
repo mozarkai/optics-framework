@@ -102,8 +102,26 @@ STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
-def raw_param_indices(method: Any) -> set[int]:
-    return set(getattr(method, "_raw_param_indices", ()))
+@dataclass(frozen=True)
+class RawPositions:
+    """Positions read as written, including open-ended slices for variadic keywords."""
+    indices: tuple[int | slice, ...]
+
+    def __bool__(self) -> bool:
+        return bool(self.indices)
+
+    def __contains__(self, position: int) -> bool:
+        for index in self.indices:
+            if isinstance(index, slice):
+                if position in range(*index.indices(position + 1)):
+                    return True
+            elif position == index:
+                return True
+        return False
+
+
+def raw_param_indices(method: Any) -> RawPositions:
+    return RawPositions(getattr(method, "_raw_param_indices", ()))
 
 
 _RECEIVER = object()

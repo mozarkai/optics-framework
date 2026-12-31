@@ -215,8 +215,8 @@ def reads_environment(file_path: Any) -> bool:
     return isinstance(file_path, str) and file_path.startswith(ENV_SOURCE_PREFIX)
 
 
-def raw_params(*indices):
-    """Decorator to mark parameter indices that should remain unresolved."""
+def raw_params(*indices: int | slice):
+    """Leave these positions unresolved. A slice can mark repeating arguments."""
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(func)
@@ -546,7 +546,7 @@ class FlowControl:
     @runs_module("target")
     @defines_variables(_loop_variables)
     @checked_in_dry_run("args", _loop_variable_names, written=True)
-    @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
+    @raw_params(slice(1, None, 2))
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
 

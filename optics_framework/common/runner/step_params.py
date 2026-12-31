@@ -188,18 +188,22 @@ def _bind_combo(
 
     params = utils.substitute_inline(method, combo_list, elements)
     positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
-    raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
+    # An unresolved candidate can miss and give way to a named argument on the next try.
+    if signature is not None and not test_context.fallback_more_to_try.get():
+        try:
+            signature.bind(*positional, **named)
+        except TypeError:
+            # Let bind_params report the step's written name before an element lookup masks the error.
+            return positional, named, None, params
+    raw = utils.raw_param_indices(method)
     sig_params = list(signature.parameters.values()) if signature else []
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
     kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}
-    if "element" in named_slots:
-        element_slot: Optional[int] = named_slots["element"]
-    elif pos_slots and sig_params and sig_params[0].name == "element":
+    element_slot = named_slots.get("element")
+    if element_slot is None and pos_slots and sig_params and sig_params[0].name == "element":
         element_slot = pos_slots[0]
-    else:
-        element_slot = None
     # Each value as the step looks for it, in its own slot: a whole ``${name}`` resolved too, as an element whose value
     # is another element's ``${name}``.
     looked_for = list(params)
