@@ -649,8 +649,12 @@ def _rid_rung(row: Row) -> str:
         return f"//*[@{row.rid_attr}={utils.xpath_literal(row.rid)}]"
     if _CSS_ID_RE.match(row.rid):
         return f"css=#{row.rid}"
-    quoted = row.rid.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\a ")
-    return f'css=[id="{quoted}"]'
+    return f'css=[id="{css_id_value(row.rid)}"]'
+
+
+def css_id_value(value: str) -> str:
+    """The text of an id inside a double-quoted CSS attribute selector."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\a ")
 
 
 def _holds_secret(row: Row) -> bool:
