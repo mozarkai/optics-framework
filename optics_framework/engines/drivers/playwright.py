@@ -1412,9 +1412,17 @@ class Playwright(DriverInterface):
         await page.mouse.down()
         try:
             await page.wait_for_timeout(seconds * 1000)
+            await self._run_due_timers(page)
         finally:
             if not page.is_closed():
                 await page.mouse.up()
+
+    async def _run_due_timers(self, page) -> None:
+        """Let a page that was busy during a hold run its overdue timers: it would handle the release before them."""
+        try:
+            await asyncio.wait_for(page.evaluate("() => new Promise(done => setTimeout(done))"), self._action_timeout_s() / 2)
+        except (PlaywrightError, TimeoutError) as e:
+            internal_logger.debug("[Playwright] Releasing a long press on a page that runs no timers: %r", e)
 
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
