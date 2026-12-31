@@ -11,14 +11,23 @@ import pytest
 
 from optics_framework.engines.drivers.chrome_bridge import install, protocol
 
-from .conftest import REAL_POPEN, connected_ids, wait_until
+from optics_framework.engines.drivers.chrome_bridge.client import BridgeClient
+
+from .conftest import HAS_AF_UNIX, REAL_POPEN, connected_ids, start_broker, stop_process, wait_until
 from .test_native_host import ChromeSide
 
 
-def test_shipped_launcher_connects_with_optics_home(monkeypatch, bridge_env, broker, client):
-    optics_home = pathlib.Path(tempfile.mkdtemp(prefix="oh", dir=bridge_env.socket.parent))
+@pytest.mark.parametrize("home_prefix", ["oh", "oh-José"], ids=["an ASCII home", "a home whose path is not ASCII"])
+def test_shipped_launcher_connects_with_optics_home(monkeypatch, bridge_env, home_prefix):
+    optics_home = pathlib.Path(tempfile.mkdtemp(prefix=home_prefix, dir=bridge_env.socket.parent))
     monkeypatch.delenv("OPTICS_CHROME_BRIDGE_HOME")
     monkeypatch.setenv("OPTICS_HOME", str(optics_home))
+    if HAS_AF_UNIX:
+        monkeypatch.setenv("OPTICS_CHROME_BRIDGE_SOCKET", str(optics_home / "b.sock"))
+    else:
+        monkeypatch.setenv("OPTICS_CHROME_BRIDGE_ENDPOINT", str(optics_home / "broker.json"))
+    broker = start_broker()
+    client = BridgeClient(auto_start=False)
     info = install.ensure_bootstrapped()
     assert info is not None
     chrome_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(bridge_env.home)}
@@ -35,6 +44,7 @@ def test_shipped_launcher_connects_with_optics_home(monkeypatch, bridge_env, bro
         proc.wait(timeout=5.0)
         proc.stdin.close()
         proc.stdout.close()
+        stop_process(broker.proc, broker.pid)
 
 
 def test_bootstrap_is_idempotent_and_refreshes_in_place(monkeypatch, tmp_path):
