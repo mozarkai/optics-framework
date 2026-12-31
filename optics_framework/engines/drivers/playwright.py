@@ -359,8 +359,7 @@ class Playwright(DriverInterface):
         self.run(self._start_isolated_case(), timeout_s=budget)
 
     async def _start_isolated_case(self) -> None:
-        self._dialog_answer = (False, None)
-        self._dialog_message = None
+        self._forget_dialogs()
         try:
             if self._browser is None or not self._browser.is_connected():
                 await self._end_session()
@@ -1999,6 +1998,10 @@ class Playwright(DriverInterface):
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
 
+    def _forget_dialogs(self) -> None:
+        self._dialog_answer = (False, None)
+        self._dialog_message = None
+
     def _reset_context_state(self) -> None:
         self._blocked_navigation = None
         self._mocks = {}
@@ -2028,7 +2031,11 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         self._held_session = False
-        cleared = await self._end_session()
+        try:
+            cleared = await self._end_session()
+        finally:
+            # Not in _release_resources: a launch runs that too, and would drop an answer chosen before it.
+            self._forget_dialogs()
         if cleared:
             internal_logger.info("[Playwright] Session terminated successfully")
         else:
