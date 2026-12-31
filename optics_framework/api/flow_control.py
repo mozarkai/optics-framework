@@ -317,6 +317,20 @@ def _unknown_in_first_condition(ref: utils.VarRef, cond: str) -> OpticsError:
     return _cannot_evaluate(cond, _unknown_in_condition(ref))
 
 
+def _date_offset(expression: str) -> timedelta:
+    """The time a ``Date Evaluate`` expression moves its date by: ``+N days``, ``-N days``, ``today`` or ``now``."""
+    expr = expression.lower()
+    if expr.startswith(("+", "-")):
+        number, unit = expr[1:].split()
+        days = int(number)
+        if not unit.startswith("day"):
+            raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
+        return timedelta(days=days if expr[0] == "+" else -days)
+    if expr not in ("today", "now"):
+        raise OpticsError(Code.E0403, message=f"Unsupported expression format: {expression}")
+    return timedelta()
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -1189,6 +1203,15 @@ class FlowControl:
                 continue
         raise OpticsError(Code.E0403, message=f"Unable to detect date format for input: {date_str}")
 
+    def _check_date_args(self, args: List[Optional[str]]) -> None:
+        """A dry run's check of ``Date Evaluate``: raise what every run raises for a date or an expression it cannot read."""
+        date, offset = (args[1:3] + [None, None])[:2]
+        if date is not None:
+            self._detect_date_format(date.strip())
+        if offset is not None:
+            _date_offset(offset.strip())
+
+    @checked_args_in_dry_run(_check_date_args)
     @defines_variables(_first_param_variable)
     @raw_params(0)
     def date_evaluate(
@@ -1223,16 +1246,7 @@ class FlowControl:
         # Parse current date
         base_date = datetime.strptime(input_date, input_format)
 
-        # Parse and apply expression
-        expr = expression.lower()
-        if expr.startswith(("+", "-")):
-            number, unit = expr[1:].split()
-            days = int(number)
-            if not unit.startswith("day"):
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-            base_date += timedelta(days=days if expr[0] == "+" else -days)
-        elif expr not in ("today", "now"):
-            raise OpticsError(Code.E0403, message=f"Unsupported expression format: {expression}")
+        base_date += _date_offset(expression)
 
         # Format result
         result = base_date.strftime(output_format)

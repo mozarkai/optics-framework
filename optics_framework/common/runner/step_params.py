@@ -624,8 +624,9 @@ def undefined_names(
 def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None] | None:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
 
-    A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
-    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check.
+    A param is ``None`` when only the run knows its value: a whole ``${name}`` another step may define, or a value that holds
+    a placeholder, such as text with a ``${name}`` an earlier step defines. Other text is as written, since the keyword
+    reads it itself. ``None`` when the step has no such check.
     """
     if getattr(method, "_dry_run_args_check", None) is None:
         return None
@@ -634,8 +635,8 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
     passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
     return [
-        None if utils.whole_var_name(raw) is not None
-        and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
+        None if holds_dry_run_placeholder(value, elements)
+        or (utils.whole_var_name(raw) is not None and _referenced_names(raw, candidate) & others.keys()) else value
         for raw, candidate, value in zip(written, first, passed)
     ]
 
