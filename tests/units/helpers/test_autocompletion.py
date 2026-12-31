@@ -64,3 +64,41 @@ printf '%s\\n' "${COMPREPLY[@]}"
     )
     assert result.returncode == 0, result.stderr.decode()
     assert result.stdout.decode().splitlines() == expected
+
+
+
+def _bash_source_line(home):
+    return f"source {(home / '.optics' / 'optics_completion.sh').as_posix()}"
+
+
+def test_bashrc_sources_the_script_by_a_path_bash_can_read(home, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(autocompletion.Confirm, "ask", classmethod(lambda cls, *args, **kwargs: True))
+
+    autocompletion.update_shell_rc("bash")
+
+    bashrc = (home / ".bashrc").read_text(encoding="utf-8")
+    assert bashrc.splitlines()[-1] == _bash_source_line(home)
+    assert "\\" not in bashrc
+    autocompletion.update_shell_rc("bash")
+    assert (home / ".bashrc").read_text(encoding="utf-8") == bashrc
+    assert capsys.readouterr().out.splitlines()[-1] == f"Autocompletion already enabled in {home / '.bashrc'}"
+
+
+def _no_answer(cls, *args, **kwargs):
+    raise EOFError("EOF when reading a line")
+
+
+@pytest.mark.parametrize(("isatty", "ask"), [
+    (False, None),
+    (True, _no_answer),
+])
+def test_no_answer_prints_the_source_line_and_leaves_the_rc_file_untouched(home, monkeypatch, capsys, isatty, ask):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: isatty)
+    if ask is not None:
+        monkeypatch.setattr(autocompletion.Confirm, "ask", classmethod(ask))
+
+    autocompletion.update_shell_rc("bash")
+
+    assert not (home / ".bashrc").exists()
+    assert capsys.readouterr().out.splitlines()[-1].strip() == _bash_source_line(home)
