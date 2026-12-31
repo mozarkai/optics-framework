@@ -101,6 +101,7 @@ _SECRET_PLURALS = frozenset(f"{word}s" for word in SECRET_NAME_WORDS - {"pass"})
 # Shorter values, like otp_length=6, would mask digits all over the log.
 MIN_SECRET_LENGTH = 4
 _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", default=None)
+_error_codes: ContextVar[tuple[str, ...]] = ContextVar("_error_codes", default=())
 # Replaced, never mutated, so a reader on another thread always sees a whole collection.
 _config_secrets: frozenset[str] = frozenset()
 _unscoped_secrets: tuple[str, ...] = ()
@@ -168,6 +169,16 @@ def describes_a_secret(name: str | None) -> bool:
 def use_secrets(secrets: set[str]) -> None:
     """Mask this session's secrets in logs written from the current context."""
     _active_secrets.set(secrets)
+
+
+def keep_error_codes(codes: Collection[str]) -> None:
+    """Leave the project's error codes readable in the current context when a short secret is part of one, as 91 is of ERR_91."""
+    _error_codes.set(tuple(filter(None, codes)))
+
+
+def _outside_error_codes(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    codes = [(at, at + len(code)) for code in _error_codes.get() for at in _occurrences(text, code)]
+    return [span for span in spans if not any(start <= span[0] and span[1] <= stop and span != (start, stop) for start, stop in codes)]
 
 
 def session_secrets() -> frozenset[str]:
@@ -263,7 +274,8 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
     # before any is masked, so one cannot cut into another secret (a logged list or dict escapes a quote as Python does).
     plain, forms = _escaped_order(ordered)
     candidates = forms if _has_escape_mark(text) else plain
-    text = _masked_spans(text, [(at, at + len(form)) for form in candidates if form for at in _occurrences(text, form)], mask)
+    spans = [(at, at + len(form)) for form in candidates if form for at in _occurrences(text, form)]
+    text = _masked_spans(text, _outside_error_codes(text, spans), mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
     text = mask_secret_url_params(text, functools.partial(_log_value_end, text), lambda _value: mask)
     # A marked value logged before its keyword registers it, or in a process that never does.
@@ -450,10 +462,10 @@ _held_records: ContextVar[list | None] = ContextVar("_held_records", default=Non
 
 
 @contextmanager
-def holding_logs_for_secret(name: str | None):
-    """Get Text logs what it read before store_as registers it; hold those lines until then."""
+def holding_logs_for_secret(name: str | None, listed: Collection[str] = ()):
+    """Get Text logs what it read before store_as registers it; hold those lines until then. ``listed`` names are secrets too."""
     held: list[logging.LogRecord] = []
-    token = _held_records.set(held) if is_secret_name(name) else None
+    token = _held_records.set(held) if name in listed or is_secret_name(name) else None
     try:
         yield
     finally:

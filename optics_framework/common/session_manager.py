@@ -326,6 +326,8 @@ class Session:
             )
         self.config_handler = ConfigHandler(config)
         self.config = self.config_handler.config
+        if elements is not None:
+            elements.mark_secret(self.config.secret_variables)
         self.test_cases = test_cases
         self.modules = modules
         self.elements = elements

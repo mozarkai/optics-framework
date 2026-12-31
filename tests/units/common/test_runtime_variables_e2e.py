@@ -81,8 +81,8 @@ def device(monkeypatch):
 
 @pytest.fixture
 def run(tmp_path, device):
-    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
-        (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None, config=CONFIG):
+        (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
         (tmp_path / "elements.csv").write_text(
             "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
         width = max(len(step) for steps in modules.values() for step in steps) - 1
@@ -215,6 +215,48 @@ def test_a_secret_name_with_digits_an_acronym_or_a_plural_is_masked(run, tmp_pat
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
     assert "bob@example.com" not in _logs(tmp_path)
+
+
+def test_a_variable_listed_as_secret_is_masked_whatever_its_name_and_length(run, device, tmp_path, monkeypatch):
+    monkeypatch.setitem(SCREEN, "#cvv", "7Q")
+    (tmp_path / "pins.csv").write_text("pin\n4Z\n", encoding="utf-8")
+    listed = CONFIG + "secret_variables: [customer, cvv, branch, pin]\n"
+    results = run({"M": [("Get Text", "#user", "store_as=customer"), ("Get Text", "#cvv", "store_as=cvv"),
+                         ("Read Data", "${pin}", (tmp_path / "pins.csv").as_posix(), "select=pin"),
+                         ("Enter Text", "#title", "${cvv}"), ("Enter Text", "#title", "${branch}"),
+                         ("Run Loop", "Body", "${customer}", "Asha|Ravi")],
+                   "Body": [("Enter Text", "#title", "${customer}")]},
+                  {"TC": ["M"]}, elements={"branch": "Pune42"}, config=listed)
+
+    assert results["TC"].status == "PASS"
+    assert [call[2] for call in device.calls if call[0] == "enter_text"] == ["7Q", "Pune42", "Asha", "Ravi"]
+    assert [keyword.stored for keyword in results["TC"].modules[0].keywords[:2]] == [{"customer": "****"}, {"cvv": "****"}]
+    assert "Storing value under element" in _logs(tmp_path)
+    assert "4Z" not in _logs(tmp_path).replace("pins.csv", "")
+    assert not [value for value in ("7Q", "Pune42", "bob@example.com", "Asha", "Ravi") if value in _logs(tmp_path)]
+    assert "Text of element: ****" in _logs(tmp_path)
+    assert "Set customer = ****" in _logs(tmp_path)
+
+
+@pytest.mark.parametrize("secret", ["91", "UPI_91", "ERR_UPI_91: Bank down"])
+def test_a_secret_inside_an_error_code_leaves_the_code_readable(run, device, tmp_path, secret):
+    (tmp_path / "error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nERR_UPI_91,Bank down,The bank is down,high\n", encoding="utf-8")
+    run({"M": [("Enter Text", "#title", "${branch}"), ("Enter Text", "#title", "ERR_UPI_91")]}, {"TC": ["M"]},
+        elements={"branch": secret}, config=CONFIG + "secret_variables: [branch]\n")
+
+    logs = _logs(tmp_path)
+    assert "Entering text '****'" in logs
+    assert "Entering text 'ERR_UPI_91'" in logs
+
+
+def test_a_listed_secret_is_masked_from_the_first_line_of_a_debug_log(run, device, tmp_path):
+    config = CONFIG + "secret_variables: [customer]\n"
+    run({"M": [("Enter Text", "#title", "${customer}")]}, {"TC": ["M"]}, elements={"customer": "Asha Rao"}, config=config)
+
+    logs = _logs(tmp_path)
+    assert "Resolved '${customer}' to '****'" in logs
+    assert "Asha" not in logs
 
 
 def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):

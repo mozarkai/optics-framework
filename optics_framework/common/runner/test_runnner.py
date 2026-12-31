@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX,
     mask_secret_values,
     mask_secrets,
+    keep_error_codes,
     use_secrets,
     internal_logger,
     execution_logger,
@@ -133,6 +134,11 @@ class Runner:
     def _step_extra(self, session_id: str) -> dict[str, str]:
         """What every event of a module or a keyword carries: its session, and its device when the step names one."""
         return {"session_id": session_id, **({"device": self._device} if self._device else {})}
+
+    def _use_masking(self) -> None:
+        use_secrets(self.elements.secrets)
+        error_definitions = getattr(self.session, "error_definitions", None)
+        keep_error_codes(error_definitions.get_all() if error_definitions else ())
 
     def _clear_failure(self) -> None:
         self._last_failure_reason: Optional[str] = None
@@ -388,6 +394,7 @@ class TestRunner(Runner):
                 self.modules.modules.keys(),
                 len(self.modules.modules)
             )
+        self._use_masking()
         self._initialize_test_state()
 
     def _safe_resolve_param(self, param: str) -> str:
@@ -1006,7 +1013,7 @@ class TestRunner(Runner):
     ) -> TestCaseResult:
         start_time = time.time()
         self._clear_failure()
-        use_secrets(self.elements.secrets)
+        self._use_masking()
         testcase_id = str(uuid.uuid4())
         test_case_result = self._init_test_case(test_case)
         current = self.test_cases
@@ -1414,7 +1421,7 @@ class PytestRunner(TestRunner):
         """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
         self._guard = SetupGuard()
         self._stop = None
-        use_secrets(self.elements.secrets)
+        self._use_masking()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"

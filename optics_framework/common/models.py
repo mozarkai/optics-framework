@@ -1,11 +1,11 @@
 from uuid import uuid4
 from enum import Enum
 from collections.abc import Iterator, MutableMapping
-from typing import Annotated, Optional, Dict, List, Callable, Any, Literal
+from typing import Annotated, Optional, Dict, Iterable, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
-from optics_framework.common.logging_config import register_marked_secret, secret_of
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.api_schema import checked_schema
 
@@ -157,7 +157,22 @@ class ElementData(BaseModel):
     """
     elements: Dict[str, List[str]] = Field(default_factory=dict)
     secrets: set[str] = Field(default_factory=set, exclude=True)
+    secret_names: set[str] = Field(default_factory=set, exclude=True)
+
+    def mark_secret(self, names: Iterable[str]) -> None:
+        """Mask what ``names`` hold, now and whenever they are set, however short it is."""
+        self.secret_names.update(names)
+        for name in self.secret_names:
+            for value in self.elements.get(name, []):
+                self.mask_if_secret(name, value)
+
+    def mask_if_secret(self, name: str, value: Any) -> None:
+        text = str(value).removeprefix(SENSITIVE_PREFIX)
+        if name in self.secret_names and text:
+            self.secrets.add(text)
+
     def store(self, name: str, value: str) -> None:
+        self.mask_if_secret(name, value)
         self.elements[name] = [value]
         written = test_context.step_stores.get()
         if written is not None:
@@ -166,6 +181,7 @@ class ElementData(BaseModel):
     def add_element(self, name: str, value: str):
         """Append a value for an element key."""
         register_marked_secret(value)
+        self.mask_if_secret(name, value)
         self.elements[name] = [*self.elements.get(name, ()), value]
         written = test_context.step_stores.get()
         if written is not None:
@@ -176,10 +192,13 @@ class ElementData(BaseModel):
         held = {name: holder for holder in [*values, device] for name in values[holder]}
         for name, value in values[device].items():
             register_marked_secret(value)
+            self.mask_if_secret(name, value)
             if (secret := secret_of(name, value)) is not None:
                 # Serve, MCP and the SDK build Config from a dict, so no config-file walk registers these.
                 self.secrets.add(secret)
-        return ElementData.model_construct(elements=DeviceValues(values[device], held, self.elements), secrets=self.secrets)
+        return ElementData.model_construct(
+            elements=DeviceValues(values[device], held, self.elements), secrets=self.secrets, secret_names=self.secret_names,
+        )
 
     def remove_element(self, name: str):
         """Remove all values for a key."""

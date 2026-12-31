@@ -503,6 +503,7 @@ class SessionConfig(BaseModel):
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
     strict_xpath_match: Optional[bool] = None
+    secret_variables: List[str] = []  # names whose values are masked in logs, reports and events
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
@@ -866,6 +867,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
             "strict_xpath_match": bool(config.strict_xpath_match),
+            "secret_variables": config.secret_variables,
             "ocr_while_waiting": config.ocr_while_waiting is not False,
             "fallbacks_while_waiting": config.fallbacks_while_waiting is not False,
             "popup_rules": parse_popup_rules(config.popup_rules),
@@ -1127,7 +1129,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as, session.elements.secret_names):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
@@ -1303,6 +1305,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         store = sharing[-1].elements
         if isinstance(store, ElementData):
             store.elements.update(elements.elements)
+            store.mark_secret(session.config.secret_variables)
     if body.modules_csv is not None:
         for member in sharing:
             member.modules = modules

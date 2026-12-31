@@ -21,6 +21,8 @@ _ENV_HEAD = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?:(\})|:-)|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
+# These hold variable names, which are not secret themselves.
+_NAME_LIST_FIELDS = frozenset({"secret_variables"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {
     "playwright": frozenset({"url", "headers"}),
@@ -181,7 +183,7 @@ def resolve_config_file(data: dict, base_dir: Optional[str] = None) -> dict:
     With no ``base_dir``, as in generated code that holds a copy of the file, a path stays as written.
     ``element_sources`` is read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
     resolved = _resolve_fields(_Resolver(base_dir), data)
-    _register_secret_values(resolved)
+    _register_secret_values({key: value for key, value in resolved.items() if key not in _NAME_LIST_FIELDS})
     return resolved
 
 
@@ -544,6 +546,7 @@ class Config(BaseModel):
     event_attributes_json: Optional[str] = None
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    secret_variables: List[str] = Field(default_factory=list)
     strict_xpath_match: bool = False  # XPath as written, not once normalized; text and OCR keep their loose matching
     case_isolation: bool = Field(default=False, strict=True)
     ocr_while_waiting: bool = True

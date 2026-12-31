@@ -556,13 +556,13 @@ class FlowControl:
             list (``["a", "b"]``), values separated by ``|``, or else one value.
         :return: One result list per iteration.
         """
-        internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
+        internal_logger.debug(f"[RUN_LOOP] Called with target={target}")
         self._ensure_session()
         var_names = self._loop_variables_of(args)
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
-        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args}")
+        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {var_names}")
         return self._loop_with_variables(target, var_names, args)
 
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
@@ -591,10 +591,8 @@ class FlowControl:
 
     def _loop_with_variables(self, target: str, var_names: List[str], args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
         variables = args[0::2]
         iterables = args[1::2]
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
         parsed_iterables = self._parse_iterables(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
@@ -608,9 +606,9 @@ class FlowControl:
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
                 for var_name, iterable_values in zip(var_names, parsed_iterables):
                     value = iterable_values[i]
-                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
                     runner_elements.remove_element(var_name)
                     runner_elements.add_element(var_name, value)
+                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Set {var_name} = {value}")
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
                 result = self.execute_module(target)
                 results.append(result)
@@ -1079,6 +1077,7 @@ class FlowControl:
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
             for text in (store_value, *cells):
+                runner_elements.mask_if_secret(elem_name, text)
                 register_secret(runner_elements.secrets, elem_name, text)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
@@ -1728,6 +1727,7 @@ class FlowControl:
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             runner_elements = ElementData()
+            runner_elements.mark_secret(self.session.config.secret_variables)
             self.session.elements = runner_elements
         return runner_elements
 
