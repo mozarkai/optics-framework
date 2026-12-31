@@ -2567,3 +2567,10 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+def test_a_script_that_fails_with_an_error_that_mentions_return_runs_once(orders_sdk):
+    with pytest.raises(OpticsError):
+        orders_sdk.execute_script(
+            "window.runs = (window.runs || 0) + 1, Promise.resolve().then(() => JSON.parse('<p>Return saved</p>'))")
+    assert orders_sdk.execute_script("window.runs") == 1

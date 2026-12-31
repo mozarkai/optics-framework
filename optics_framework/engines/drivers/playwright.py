@@ -59,6 +59,11 @@ _FIELD_SELECTOR = (
     " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
 )
 _IS_FIELD_JS = "(el, selector) => el.matches(selector)"
+# What Chromium and WebKit say when a script returns outside a function.
+_TOP_LEVEL_RETURN_ERRORS = frozenset({
+    "SyntaxError: Illegal return statement",
+    "SyntaxError: Return statements are only valid inside functions.",
+})
 # A WebDriver script is a function body that reads arguments[i]; evaluate() takes an expression.
 _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
@@ -2067,8 +2072,8 @@ class Playwright(DriverInterface):
                     return await self.page.evaluate(script)
                 return await self.page.evaluate(script, args[0] if len(args) == 1 else list(args))
             except PlaywrightError as e:
-                # Each engine words it differently: "Illegal return statement", "return not in function", ...
-                if "SyntaxError" not in str(e) or "return" not in str(e).lower():
+                # Only this error means that the script did not run: any other one can quote a page that says "return".
+                if str(e).partition("\n")[0].removeprefix("Page.evaluate: ") not in _TOP_LEVEL_RETURN_ERRORS:
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
 
