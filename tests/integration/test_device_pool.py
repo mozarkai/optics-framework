@@ -434,6 +434,25 @@ def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(
     assert (ended, held) == (code, [("PH1", "ERROR"), ("PH2", "ERROR")])
 
 
+@pytest.mark.parametrize(("lost", "code", "status"), [
+    (False, 149 if sys.platform == "win32" else 143, "NOT_RUN"),
+    (True, 1, "ERROR"),
+], ids=["stopped", "each device's process ends"])
+def test_a_split_run_that_ends_in_the_setup_of_its_test_cases_still_reports_them(tmp_path, chrome, lost, code, status):
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [("Setup", "Hold"), ("First", "Pause"), ("Second", "Pause")],
+                      SHOP_MODULES + "Hold,Sleep,30\n")
+    run = _Run(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
+    _until_running(run, "Setup .*")
+    if lost:
+        for device in _pool_and_devices(run)[1]:
+            _kill(device)
+    else:
+        _stop_group(run, signal.SIGTERM)
+    ended = run.end(timeout=25)
+    tests = {name: found for suite in _suites(folder).values() for name, found, _ in suite if not name.startswith("Setup")}
+    assert (ended, tests) == (code, {"First": status, "Second": status})
+
+
 def _own_results(folder, device):
     """Each test case of ``device``'s own report as (name, status, code); none when it wrote no report."""
     report = folder / "execution_output" / device / "junit_output.xml"
