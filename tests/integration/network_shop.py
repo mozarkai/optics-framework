@@ -16,6 +16,16 @@ TICKET = "s3cret-ticket-4f1d"
 SECRET_KEY = 'escaped-"key'
 SECRET_VALUE = 'pässword-\\quoted'
 SECRET_NUMBER = 763917452
+PROFILE_ETAG = '"profile-v1"'
+_DATED = {"Last-Modified": "Wed, 23 Dec 2026 00:00:00 GMT"}
+# The headers that name the version of each profile, on its 200 and on the 304 to a request that names it.
+PROFILE_VALIDATORS = {
+    "/api/profile": ({"ETag": PROFILE_ETAG}, {"ETag": PROFILE_ETAG}),
+    "/api/profile/weak": ({"ETag": f"W/{PROFILE_ETAG}"}, {"ETag": PROFILE_ETAG}),
+    "/api/profile/unnamed": ({"ETag": PROFILE_ETAG}, {}),
+    "/api/profile/dated": (_DATED, _DATED),
+}
+_FIXED_JSON = {"/api/fail": (500, {"error": "boom"}), "/api/ordered/fresh": (200, {"kind": "fresh"}), "/api/null": (200, None)}
 
 
 class _Shop(BaseHTTPRequestHandler):
@@ -28,8 +38,8 @@ class _Shop(BaseHTTPRequestHandler):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
-        elif route == "/api/fail":
-            self._send_json(500, {"error": "boom"})
+        elif route in _FIXED_JSON:
+            self._send_json(*_FIXED_JSON[route])
         elif route == "/api/legacy":
             self._send(200, "application/json; charset=iso-8859-1", '{"name": "café"}'.encode("iso-8859-1"))
         elif route == "/api/ordered/held":
@@ -39,8 +49,6 @@ class _Shop(BaseHTTPRequestHandler):
         elif route == "/api/ordered/fast":
             self.server.held.wait(5)
             self._send_json(200, {"kind": "fast"})
-        elif route == "/api/ordered/fresh":
-            self._send_json(200, {"kind": "fresh"})
         elif route == "/api/tab":
             self._send_json(200, {"tab": urlsplit(self.path).query})
         elif route == "/api/release":
@@ -53,8 +61,8 @@ class _Shop(BaseHTTPRequestHandler):
             "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
         ):
             self._send_limited(route)
-        elif route == "/api/null":
-            self._send_json(200, None)
+        elif route in PROFILE_VALIDATORS:
+            self._send_revalidated(route)
         elif route == "/api/private":
             self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER]})
         elif route == "/api/slow":
@@ -157,6 +165,23 @@ class _Shop(BaseHTTPRequestHandler):
         self.wfile.write(f"event: {query['name'][0]}\ndata: {query['data'][0]}\n\n".encode())
         self.wfile.flush()
         self.server.release.wait(10)
+
+    def _send_revalidated(self, route):
+        # no-cache makes a browser that keeps the response ask again each time; a 304 tells it to use what it kept.
+        # Chrome revalidates only over HTTP/1.1. No profile changes, so any validator a browser sends is the current one.
+        self.protocol_version, self.close_connection = "HTTP/1.1", True
+        first, revalidated = PROFILE_VALIDATORS[route]
+        asked = self.headers.get("If-None-Match") or self.headers.get("If-Modified-Since")
+        body = b"" if asked else json.dumps({"name": "ravi"}).encode()
+        self.send_response(304 if asked else 200)
+        if not asked:
+            self.send_header("Content-Type", "application/json")
+        for name, value in (revalidated if asked else first).items():
+            self.send_header(name, value)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _send_json(self, status, body):
         self._send(status, "application/json", json.dumps(body).encode())

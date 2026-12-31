@@ -684,6 +684,10 @@ def test_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, 
     network_checks.check_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code)
 
 
+def test_a_revalidated_response_is_what_the_page_got(orders_sdk):
+    network_checks.check_a_revalidated_response_is_what_the_page_got(orders_sdk)
+
+
 def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 

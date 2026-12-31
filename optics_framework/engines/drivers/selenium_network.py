@@ -15,7 +15,7 @@ import selenium
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, asks_if_changed
 
 # network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
 # their own field (response, initiator, error text), with no request, context or timestamp to match them by.
@@ -112,8 +112,9 @@ class BidiNetworkSource:
         self._collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
-        # Each request's start; one made before the latest action has a start that no wait can claim.
-        self._started: dict[tuple[Any, int], RequestStart] = {}
+        # Each request's start, and whether the page's own request asked if the response changed; one made before the
+        # latest action has a start that no wait can claim.
+        self._started: dict[tuple[Any, int], tuple[RequestStart, bool]] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
         self._clock_offset_ms: Optional[float] = None
@@ -274,7 +275,7 @@ class BidiNetworkSource:
         self._closed.add(context)
         self.capture.close_scope(context)
         self._parents = {child: parent for child, parent in self._parents.items() if self._top(child) != context}
-        self._started = {key: start for key, start in self._started.items() if start.scope != context}
+        self._started = {key: started for key, started in self._started.items() if started[0].scope != context}
 
     def _captured_scope(self, event: Any) -> Optional[str]:
         """The open window whose capture takes ``event``'s request, or None when no capture takes it."""
@@ -308,10 +309,12 @@ class BidiNetworkSource:
             start = self.capture.request_started_before_action(scope)
         else:
             start = self.capture.request_started(scope)
+        # The response's request also names the header the browser adds when it revalidates what it kept.
+        page_asked_if_changed = asks_if_changed(_headers(_field(event, "request") or {}))
         if (completed := self._parked.pop(self._key(event), None)) is not None:
-            self._complete(start, completed)
+            self._complete(start, page_asked_if_changed, completed)
         else:
-            self._started[self._key(event)] = start
+            self._started[self._key(event)] = start, page_asked_if_changed
 
     def _request_failed(self, event: Any) -> None:
         self._started.pop(self._key(event), None)
@@ -319,7 +322,7 @@ class BidiNetworkSource:
     def _response_completed(self, event: Any) -> None:
         key = self._key(event)
         if key in self._started:
-            self._complete(self._started.pop(key), event)
+            self._complete(*self._started.pop(key), event)
         elif self._captured_scope(event) is not None:
             # Selenium hands each event to a thread of its own, so this response's start can come after it.
             self._parked[key] = event
@@ -328,17 +331,21 @@ class BidiNetworkSource:
         else:
             self._drop_response(event)
 
-    def _complete(self, start: RequestStart, event: Any) -> None:
+    def _complete(self, start: RequestStart, page_asked_if_changed: bool, event: Any) -> None:
         request, response = _field(event, "request") or {}, _field(event, "response") or {}
         redirected = response.get("status") in _REDIRECT_STATUSES
+        # Chrome's request also names the header the browser adds, but then the 304 comes with the size of the body it kept.
+        page_asked_if_changed = page_asked_if_changed and not response.get("bodySize")
         # Tasks made in completion order take NetworkCapture's completion lock in that order.
-        asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))
+        asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected, page_asked_if_changed))
 
     def _drop_response(self, event: Any) -> None:
         if (_field(event, "response") or {}).get("status") not in _REDIRECT_STATUSES:
             self._drop_body(self._key(event)[0])
 
-    async def _finish(self, start: RequestStart, request: dict, response: dict, redirected: bool) -> None:
+    async def _finish(
+        self, start: RequestStart, request: dict, response: dict, redirected: bool, page_asked_if_changed: bool,
+    ) -> None:
         request_id = request.get("request")
         read = False
 
@@ -351,6 +358,7 @@ class BidiNetworkSource:
             return RawResponse(
                 str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
                 _headers(response), read_body, redirected,
+                page_asked_if_changed=page_asked_if_changed,
             )
 
         try:
