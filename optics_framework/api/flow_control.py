@@ -1825,7 +1825,6 @@ def _join_api_url(base_url: str, endpoint: str) -> str:
 
 _MAX_API_REDIRECTS = 10
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_REDIRECT_DROP_HEADERS = frozenset({"cookie"})
 _CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
 _BODY_HEADERS = frozenset({"content-length", "content-type", "transfer-encoding"})
 
@@ -1854,10 +1853,7 @@ def _changes_to_get(status_code: int, method: str) -> bool:
 def _next_redirect_request(
     status_code: int, method: str, current_url: str, next_url: str, headers: dict[str, str], payload: bytes | None,
 ) -> tuple[str, dict[str, str], bytes | None, bool]:
-    next_method = method.upper()
-    # Match requests.Session.resolve_redirects: drop explicit Cookie so updated jar cookies are sent.
-    next_headers = _strip_headers(headers, _REDIRECT_DROP_HEADERS)
-    next_payload = payload
+    next_method, next_headers, next_payload = method.upper(), headers, payload
     if _changes_to_get(status_code, next_method):
         next_method = "GET"
         next_payload = None
@@ -1873,6 +1869,30 @@ def _answer_ms(response: requests.Response) -> float:
     """Milliseconds until the answer's headers arrived, over every redirect hop, as ``_send_api_request`` follows each itself."""
     waited = sum((hop.elapsed for hop in response.history), response.elapsed)
     return round(waited.total_seconds() * 1000, 3)
+
+
+def _cookie_header_name(headers: Mapping[str, str]) -> str | None:
+    return next((key for key in headers if key.lower() == "cookie"), None)
+
+
+def _without_cookies_set_by(response: "requests.Response", headers: dict[str, str]) -> dict[str, str]:
+    """``headers`` without the written cookies whose names ``response`` sets or deletes: the server's own go from then on."""
+    name = _cookie_header_name(headers)
+    set_names = {line.partition("=")[0].strip() for line in response.raw.headers.getlist("Set-Cookie")} if name else set()
+    if not set_names:
+        return headers
+    written = [pair.strip() for pair in headers[name].split(";") if pair.strip() and pair.partition("=")[0].strip() not in set_names]
+    return {**headers, name: "; ".join(written)} if written else _strip_headers(headers, frozenset({"cookie"}))
+
+
+def _with_jar_cookies(headers: dict[str, str], jar: "requests.cookies.RequestsCookieJar", url: str) -> dict[str, str]:
+    """The Cookie header the API file writes, joined with the cookies the server set for ``url``: requests sends no
+    jar cookie when a Cookie header is written."""
+    name = _cookie_header_name(headers)
+    if name is None:
+        return headers
+    jar_header = requests.cookies.get_cookie_header(jar, requests.Request("GET", url))
+    return {**headers, name: f"{headers[name]}; {jar_header}"} if jar_header else headers
 
 
 def _send_api_request(
@@ -1892,7 +1912,7 @@ def _send_api_request(
             response = session.request(
                 current_method,
                 current_url,
-                headers=current_headers,
+                headers=_with_jar_cookies(current_headers, cookies, current_url),
                 data=current_payload,
                 timeout=hop_timeout,
                 allow_redirects=False,
@@ -1910,7 +1930,7 @@ def _send_api_request(
         next_url = urljoin(current_url, location)
         addresses = refuse_private_target(config, next_url)
         current_method, current_headers, current_payload, cross_origin = _next_redirect_request(
-            response.status_code, current_method, current_url, next_url, current_headers, current_payload,
+            response.status_code, current_method, current_url, next_url, _without_cookies_set_by(response, current_headers), current_payload,
         )
         if cross_origin:
             cookies = requests.cookies.RequestsCookieJar()
