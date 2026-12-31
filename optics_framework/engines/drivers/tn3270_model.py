@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+from collections.abc import Mapping
 from dataclasses import dataclass
 import re
 from typing import Any, Optional
@@ -51,17 +52,44 @@ def _clean_caption(text: str) -> str:
     return text.strip().rstrip(" \t\r\n.:=>-")
 
 
-def _decode_plane(plane_dc: bytes, encoding: str) -> list[str]:
-    """Decode each cell of ``plane_dc`` to a single visible character (NUL -> space)."""
-    decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+def _decode_plane(plane_dc: bytes, plane_cs: bytes, encoding: str, charsets: Mapping[int, str]) -> list[str]:
+    """Decode each cell of ``plane_dc`` to a single visible character (NUL -> space).
+
+    A cell in another character set, such as a Graphic Escape (GE) line-drawing character in set ``0xF1``, is
+    decoded with that set's code page, as ``tnz`` decodes it.
+    """
+    decoders: dict[int, Any] = {}
     chars: list[str] = []
-    for byte in plane_dc:
+    for byte, charset in zip(plane_dc, plane_cs):
         if byte == 0:
             chars.append(" ")
             continue
-        ch = decoder.decode(bytes([byte]), final=False)
+        if charset not in decoders:
+            decoders[charset] = codecs.getincrementaldecoder(charsets.get(charset, encoding))(errors="replace")
+        ch = decoders[charset].decode(bytes([byte]), final=False)
         chars.append(ch if ch and ch.isprintable() else " ")
     return chars
+
+
+def _field_owners(plane_fa: bytes, size: int) -> Optional[list[int]]:
+    """The address of the field attribute each cell belongs to, or ``None`` on a screen with no fields."""
+    owner = next((addr for addr in range(size - 1, -1, -1) if plane_fa[addr]), None)
+    if owner is None:
+        return None
+    owners: list[int] = []
+    for addr in range(size):
+        if plane_fa[addr]:
+            owner = addr
+        owners.append(owner)
+    return owners
+
+
+def _inherit(plane: bytes, owners: Optional[list[int]], size: int) -> bytes:
+    """Each cell's extended attribute; a cell with none (``0x00``) takes its field's, which Start Field Extended
+    stores on the field attribute cell."""
+    if owners is None:
+        return bytes(plane[:size])
+    return bytes(plane[addr] or plane[owners[addr]] for addr in range(size))
 
 
 def _cell_bounds(
@@ -433,12 +461,14 @@ class Screen3270:
         encoding: str = "cp037",
         model: str = "",
         lu_name: str = "",
+        plane_cs: Optional[bytes] = None,
+        charsets: Optional[Mapping[int, str]] = None,
     ) -> Screen3270:
         size = rows * cols
-        chars = _decode_plane(plane_dc[:size], encoding)
-        raw_fields, formatted = _extract_raw_fields(
-            rows, cols, curadd, plane_fa, plane_dc, plane_fg, plane_eh, chars
-        )
+        owners = _field_owners(plane_fa, size)
+        fg, bg, eh = (_inherit(plane, owners, size) for plane in (plane_fg, plane_bg, plane_eh))
+        chars = _decode_plane(plane_dc[:size], plane_cs or bytes(size), encoding, charsets or {})
+        raw_fields, formatted = _extract_raw_fields(rows, cols, curadd, plane_fa, plane_dc, fg, eh, chars)
         paired = _pair_captions(raw_fields) if formatted else raw_fields
         masked = "".join(chars)
         lines = tuple(masked[r * cols : (r + 1) * cols].rstrip() for r in range(rows))
@@ -453,9 +483,9 @@ class Screen3270:
             lu_name=lu_name,
             fields=tuple(paired),
             lines=lines,
-            fg_grid=bytes(plane_fg[:size]),
-            bg_grid=bytes(plane_bg[:size]),
-            eh_grid=bytes(plane_eh[:size]),
+            fg_grid=fg,
+            bg_grid=bg,
+            eh_grid=eh,
             masked_chars=masked,
             pf_keys=_parse_pf_keys(lines),
         )

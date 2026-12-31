@@ -197,6 +197,8 @@ class Tn3270(DriverInterface):
             encoding=self.capabilities.codepage,
             model=planes.model,
             lu_name=planes.lu_name,
+            plane_cs=planes.plane_cs,
+            charsets=planes.charsets,
         )
         self._cached_gen = self._generation
         self._cached_screen = screen

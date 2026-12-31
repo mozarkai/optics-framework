@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import locale
 from pathlib import Path
 import socket
 import threading
 import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -20,6 +22,7 @@ from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Scr
 from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, Tn3270SessionLost, TnzTransport
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
+from optics_framework.samples.mainframe import mock_mainframe
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
 
 
@@ -633,6 +636,44 @@ def test_a_write_lands_once_the_keyboard_unlocks_on_the_same_screen() -> None:
             driver.enter_text_element(user, "ALICE")
             answer.join()
             assert driver.get_text_element(screen_src.locate("label=USERID")).startswith("ALICE")
+        finally:
+            driver.terminate()
+
+
+def _addr(row: int, col: int) -> bytes:
+    """A 14-bit 3270 buffer address on an 80-column screen."""
+    return ((row - 1) * 80 + col - 1).to_bytes(2, "big")
+
+
+@pytest.mark.usefixtures("capfd")  # stdout is no terminal, so tnz reads the locale even under ``pytest -s``
+def test_a_screen_keeps_the_colour_and_line_drawing_the_host_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host colours a field on its attribute (Start Field Extended), recolours part of it with Set Attribute,
+    and draws a box with Graphic Escape characters, which tnz takes when the locale is UTF-8."""
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda *_args: "UTF-8")
+    record = (
+        bytes([0xF5, 0xC3])  # Erase/Write, keyboard restore
+        + b"\x11" + _addr(21, 10) + bytes([0x29, 3, 0xC0, 0xE8, 0x42, 0xF2, 0x41, 0xF2]) + "INVALID ".encode("cp037")
+        + bytes([0x28, 0x42, 0xF5]) + "PASSWORD".encode("cp037")
+        + bytes([0x1D, 0xE0])
+        + b"\x11" + _addr(22, 10) + bytes([0x08, 0xC5, 0x3C]) + _addr(22, 14) + bytes([0x08, 0xA2, 0x08, 0xD5])
+    )
+    first_screen = SimpleNamespace(inputs={}, build=lambda: record)
+    monkeypatch.setattr(mock_mainframe, "_logon_screen", lambda *_args: first_screen)
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+
+            red = screen_src.locate("//field[@color='red'][@highlight='reverse']")
+            assert red is not None
+            assert red.text == "INVALID PASSWORD"
+            frame = screen_src.capture()
+            (x1, y1), (x2, y2) = screen_src.get_bbox_for_element(red)
+            drawn = {tuple(int(v) for v in px) for px in frame[y1 : y2 - 4, x1:x2].reshape(-1, 3)}
+            assert (80, 80, 255) in drawn  # red, from the field
+            assert (240, 240, 70) in drawn  # turquoise, from Set Attribute
+            assert (64, 240, 64) not in drawn  # the default green
+            assert screen_src.locate("//line[@row='22']").text.strip() == "┌───┐"
         finally:
             driver.terminate()
 
