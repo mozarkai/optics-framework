@@ -5,7 +5,7 @@ from contextlib import suppress
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable, Set
 from dataclasses import dataclass
 from functools import wraps
 from threading import Lock
@@ -98,10 +98,10 @@ class _Buffer:
         self._bytes = 0
 
     def claim(
-        self, scope: Hashable, boundary: int, url: str, method: str | None, status: int | None
+        self, scopes: Set[Hashable], boundary: int, url: str, method: str | None, status: int | None
     ) -> dict[str, Any] | None:
         for index, entry in enumerate(self.entries):
-            if entry.start.scope == scope and entry.start.sequence > boundary and entry.fits(url, method, status):
+            if entry.start.scope in scopes and entry.start.sequence > boundary and entry.fits(url, method, status):
                 self._bytes -= self.entries.pop(index).size
                 return entry.result
         return None
@@ -330,15 +330,21 @@ class NetworkCapture:
         method: str | None,
         status: int | None,
         timeout_s: float,
+        *,
+        current: Callable[[], Hashable] | None = None,
     ) -> dict[str, Any]:
+        """Claim a matching response of ``scope``, and of each scope ``current`` names while the wait lasts."""
         method = self._wanted_method(method)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
-        while (found := self._claim(scope, url, method, status)) is None:
+        scopes = {scope}
+        while (found := self._claim(scopes, url, method, status)) is None:
             remaining = deadline - loop.time()
-            if remaining <= 0 or scope not in self._scopes:
-                raise self._timeout(scope, url, method, status, timeout_s)
+            if remaining <= 0 or self._scopes.isdisjoint(scopes):
+                raise self._timeout(scopes, url, method, status, timeout_s)
             await asyncio.sleep(min(0.1, remaining))
+            if current is not None:
+                scopes.add(current())
         return found
 
     def _wanted_method(self, method: str | None) -> str | None:
@@ -369,28 +375,29 @@ class NetworkCapture:
         """Claim a matching response synchronously, calling ``poll`` between checks when provided."""
         method = self._wanted_method(method)
         end = time.monotonic() + timeout_s if deadline is None else deadline
-        while (found := self._claim(scope, url, method, status)) is None:
+        scopes = {scope}
+        while (found := self._claim(scopes, url, method, status)) is None:
             if end - time.monotonic() <= 0 or scope not in self._scopes:
-                raise self._timeout(scope, url, method, status, timeout_s)
+                raise self._timeout(scopes, url, method, status, timeout_s)
             if poll is not None:
                 poll()
-                if (found := self._claim(scope, url, method, status)) is not None:
+                if (found := self._claim(scopes, url, method, status)) is not None:
                     return found
             self._sleep_until(end)
         return found
 
     def _claim(
-        self, scope: Hashable, url: str, method: str | None, status: int | None
+        self, scopes: Set[Hashable], url: str, method: str | None, status: int | None
     ) -> dict[str, Any] | None:
         with self._sequence_lock:
             boundary = self._boundary
         if method == EVENT:
-            return self._events.claim(scope, boundary, url, None, None)
-        return self._responses.claim(scope, boundary, url, method, status)
+            return self._events.claim(scopes, boundary, url, None, None)
+        return self._responses.claim(scopes, boundary, url, method, status)
 
     def _timeout(
         self,
-        scope: Hashable,
+        scopes: Set[Hashable],
         url: str,
         method: str | None,
         status: int | None,
@@ -401,12 +408,12 @@ class NetworkCapture:
             wanted = "event"
         else:
             wanted = " ".join(filter(None, (method, str(status) if status else None, "response")))
-        same_page = [r for r in (self._events if events else self._responses).entries if r.start.scope == scope]
+        same_page = [r for r in (self._events if events else self._responses).entries if r.start.scope in scopes]
         seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
         with self._sequence_lock:
             boundary = self._boundary
         missed_events = not events and any(
-            e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
+            e.start.scope in scopes and e.start.sequence > boundary and e.fits(url, None, None)
             for e in self._events.entries
         )
         return OpticsError(

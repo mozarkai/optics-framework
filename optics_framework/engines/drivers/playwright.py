@@ -22,6 +22,7 @@ from playwright.async_api import (
     Frame,
     Page,
     Request,
+    Response,
     WebError,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
@@ -84,6 +85,8 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
+# A finished response has its headers within milliseconds.
+_HEADERS_WAIT_S = 1
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -133,6 +136,17 @@ class RemoteBrowser:
 
 def _log_time(record: LogRecord) -> str:
     return record["timestamp"]
+
+
+async def _all_headers(response: Response) -> dict[str, str]:
+    """Every header of a finished response, or those a page can read when the rest does not come.
+
+    Chromium never reports the rest for a request sent by the blank document that a new tab starts with, and
+    the responses after it wait for this one."""
+    try:
+        return await asyncio.wait_for(response.all_headers(), _HEADERS_WAIT_S)
+    except TimeoutError:
+        return response.headers
 
 
 class Playwright(DriverInterface):
@@ -575,7 +589,11 @@ class Playwright(DriverInterface):
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
-        # On the context, not each page: a popup logs while it loads, before _on_page_opened runs.
+        # On the context, not each page: a popup logs and sends requests while it loads, and Playwright reports
+        # neither to a listener added once the popup is open.
+        self._context.on("request", self._on_request)
+        self._context.on("requestfinished", self._on_request_finished)
+        self._context.on("requestfailed", lambda request: self._started.pop(request, None))
         self._context.on("console", self._on_console)
         self._context.on("weberror", self._on_web_error)
         for page in self._context.pages:
@@ -597,16 +615,15 @@ class Playwright(DriverInterface):
         page.on("download", self._on_download)
         self._watch_repeat_page(page)
         self._network.open_scope(page)
-        page.on("request", lambda request: self._on_request(page, request))
-        page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
 
-    def _on_request(self, page: Page, request: Request):
-        if request.resource_type in self._CAPTURED_RESOURCES:
-            self._started[request] = self._network.request_started(page)
+    def _on_request(self, request: Request):
+        if request.resource_type not in self._CAPTURED_RESOURCES:
+            return
+        with contextlib.suppress(PlaywrightError):  # a service worker's request has no page
+            self._started[request] = self._network.request_started(request.frame.page)
 
     async def _on_request_finished(self, request: Request):
         start = self._started.pop(request, None)
@@ -626,7 +643,7 @@ class Playwright(DriverInterface):
 
             return RawResponse(
                 response.url, request.method, response.status,
-                await response.all_headers(), read, request.redirected_to is not None,
+                await _all_headers(response), read, request.redirected_to is not None,
             )
 
         try:
@@ -1082,7 +1099,9 @@ class Playwright(DriverInterface):
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         if self.page is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        return self.run(self._network.wait(self.page, url, method, status, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+        # A tab the last action opened can take the run over once the wait has begun.
+        wait = self._network.wait(self.page, url, method, status, timeout_s, current=lambda: self.page)
+        return self.run(wait, timeout_s=self._call_budget_s(timeout_s))
 
     @network_action
     def execute_main_script(self, script: str) -> Any:

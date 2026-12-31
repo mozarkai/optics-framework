@@ -24,7 +24,7 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty"):
+        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty", "/service-worker.js"):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
@@ -104,7 +104,8 @@ class _Shop(BaseHTTPRequestHandler):
                 self.server.sent.wait(10)
             self._send_json(200, {})
         else:
-            self._send(200, "text/html", (FIXTURE / route.lstrip("/")).read_bytes())
+            content_type = "text/javascript" if route.endswith(".js") else "text/html"
+            self._send(200, content_type, (FIXTURE / route.lstrip("/")).read_bytes())
 
     def _send_events(self):
         # EventSource needs HTTP/1.1 to keep the stream open between events.

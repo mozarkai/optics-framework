@@ -2224,6 +2224,70 @@ def test_background_responses_cannot_satisfy_an_active_page_wait(tmp_path, shop)
     assert "No response to '/api/tab' came within 1s" in _failure(project)
 
 
+def _add_button(name, script, delay_ms=500):
+    """A step that adds a button whose script runs ``delay_ms`` after the press, when the next step has begun."""
+    return _step("Execute Script", f"""
+        const button = document.createElement('button');
+        button.textContent = '{name}';
+        button.onclick = () => setTimeout(() => {{ {script} }}, {delay_ms});
+        document.body.append(button);
+        null
+    """)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("features", ["", "noopener"])
+def test_a_wait_follows_the_run_to_the_tab_a_press_opens(tmp_path, engine, shop, features):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Wait For Response,/api/orders,timeout=5",
+        _add_button("Open receipt", f"window.open('/network.html?receipt', '_blank', '{features}')"),
+        "Press Element,Open receipt",
+        "Wait For Response,/api/orders,timeout=10",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_wait_that_followed_the_run_reports_what_the_new_tab_loaded(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Wait For Response,/api/orders,timeout=5",
+        _add_button("Open receipt", "window.open('/network.html?receipt')"),
+        "Press Element,Open receipt",
+        "Wait For Response,/api/receipt,timeout=3",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert f"other responses: GET 200 {shop}/api/orders" in _failure(project)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_wait_still_claims_a_response_of_the_page_it_began_on(tmp_path, engine, shop):
+    script = "window.open('/network.html?receipt'); setTimeout(() => load('/api/fail', 'broken'), 1000);"
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _add_button("Save and open", script, delay_ms=2000),
+        "Press Element,Save and open",
+        "Wait For Response,/api/fail,status=500,timeout=10",
+        "Wait For Response,/api/fail,timeout=1",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is False
+    assert "No response to '/api/fail' came within 1s" in _failure(project)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_wait_follows_the_run_back_when_its_popup_closes(tmp_path, engine, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "window.signedIn = () => setTimeout(() => load('/api/fail', 'broken'), 1000); null"),
+        _step("Execute Script", "document.title = 'Shop'; window.open('/network.html?sign-in'); null"),
+        "Switch Window,Orders feed",
+        _add_button("Approve", "window.opener.signedIn(); window.close();"),
+        "Press Element,Approve",
+        "Wait For Response,/api/fail,status=500,timeout=10",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 def test_url_globs_include_the_query_and_respect_path_boundaries(tmp_path, shop):
     project = _project(tmp_path, [
         f"Launch App,{shop}/network.html",
@@ -2412,6 +2476,23 @@ def orders_sdk(tmp_path, shop):
         yield sdk
     finally:
         sdk.quit()
+
+
+def test_sdk_a_wait_claims_a_request_a_new_tab_sends_at_once(orders_sdk):
+    for _ in range(3):
+        orders_sdk.execute_script("window.open('').fetch('/api/fail'); null")
+        assert orders_sdk.wait_for_response("/api/fail", timeout="5")["status"] == 500
+
+
+def test_sdk_a_wait_claims_the_pages_request_and_not_its_service_workers(orders_sdk):
+    orders_sdk.execute_script("""
+        const controlled = new Promise(done => navigator.serviceWorker.oncontrollerchange = done);
+        navigator.serviceWorker.register('/service-worker.js').then(() => controlled).then(() => fetch('/api/tab'));
+        null
+    """)
+    assert orders_sdk.wait_for_response("/api/tab", timeout="10")["body"] == {"name": "café"}
+    with pytest.raises(OpticsError, match="No response to '/api/legacy'"):
+        orders_sdk.wait_for_response("/api/legacy", timeout="1")
 
 
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
