@@ -3,7 +3,6 @@
 import os
 from collections.abc import Callable
 from typing import Literal
-import cv2
 import numpy as np
 from optics_framework.common.error import Code, OpticsError
 
@@ -123,16 +122,18 @@ def image_size(data: bytes) -> tuple[int, int]:
     return width, height
 
 
-def decode_image(data: bytes, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
+def decode_image(data: bytes, flags: int | None = None) -> np.ndarray:
     """Decode encoded image bytes with OpenCV once the header is within budget; raises E0304 otherwise."""
+    import cv2
+
     image_size(data)
-    image = cv2.imdecode(np.frombuffer(data, np.uint8), flags)
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR if flags is None else flags)
     if image is None:
         raise _refused("OpenCV could not decode it")
     return image
 
 
-def read_image(path: str, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
+def read_image(path: str, flags: int | None = None) -> np.ndarray:
     """Read and decode an image file through :func:`decode_image`."""
     check_encoded_length(os.path.getsize(path))
     with open(path, "rb") as file:

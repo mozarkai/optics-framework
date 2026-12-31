@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import Optional, Any, Tuple, Callable, List
+from typing import TYPE_CHECKING, Optional, Any, Tuple, Callable, List
 import ast
 import itertools
 import operator
@@ -12,7 +12,6 @@ from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 import json
 from io import StringIO
-import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.utils import parse_json
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
@@ -31,6 +30,10 @@ import time
 
 # Read Data is the only user, and the CLI imports this module for every command.
 pd = utils.LazyModule("pandas")
+if TYPE_CHECKING:
+    import requests
+else:
+    requests = utils.LazyModule("requests")
 
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
@@ -1332,7 +1335,7 @@ class FlowControl:
             for name in api_def.expected_result.extract:
                 elements.remove_element(name)
 
-    def _response_body(self, response: requests.Response) -> Any:
+    def _response_body(self, response: "requests.Response") -> Any:
         """Parsed JSON body, or the raw text when the response is not JSON."""
         try:
             return response.json()
@@ -1519,7 +1522,7 @@ class FlowControl:
 
     def _execute_request(
         self, url: str, headers: Mapping[str, str], payload: bytes | None, method: str, timeout: int | None, literals: set[str],
-    ) -> tuple[requests.Response, float]:
+    ) -> "tuple[requests.Response, float]":
         """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``); ``literals``
         are the ``${name}`` texts the file escapes, which a response that echoes them does not teach as secrets."""
         if timeout is not None and timeout <= 0:
@@ -1645,7 +1648,7 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
+    def _process_response(self, response: "requests.Response", api_def: ApiDefinition, elapsed_ms: float) -> None:
         """Checks the response against its definition, then saves what it extracts to session elements."""
         if not api_def.expected_result:
             internal_logger.debug("No expected_result defined in API definition.")
@@ -1682,7 +1685,7 @@ class FlowControl:
                 response_data, api_def.expected_result.jsonpath_assertions
             )
 
-    def _parse_response_json(self, response: requests.Response, api_name: str):
+    def _parse_response_json(self, response: "requests.Response", api_name: str):
         """Parses the JSON response or raises OpticsError if it is invalid."""
         try:
             return response.json()
@@ -1830,7 +1833,7 @@ _CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization",
 _BODY_HEADERS = frozenset({"content-length", "content-type", "transfer-encoding"})
 
 
-def _redirect_location(response: requests.Response) -> str | None:
+def _redirect_location(response: "requests.Response") -> str | None:
     if response.status_code not in _REDIRECT_STATUSES:
         return None
     for name, value in response.headers.items():
@@ -1869,7 +1872,7 @@ def _next_redirect_request(
     return next_method, next_headers, next_payload, cross_origin
 
 
-def _answer_ms(response: requests.Response) -> float:
+def _answer_ms(response: "requests.Response") -> float:
     """Milliseconds until the answer's headers arrived, over every redirect hop, as ``_send_api_request`` follows each itself."""
     waited = sum((hop.elapsed for hop in response.history), response.elapsed)
     return round(waited.total_seconds() * 1000, 3)
@@ -1877,7 +1880,7 @@ def _answer_ms(response: requests.Response) -> float:
 
 def _send_api_request(
     config: Any, method: str, url: str, headers: Mapping[str, str], payload: bytes | None, timeout: int,
-) -> requests.Response:
+) -> "requests.Response":
     """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
     current_url, current_method, current_headers, current_payload = url, method, dict(headers), payload
     cookies = requests.cookies.RequestsCookieJar()
