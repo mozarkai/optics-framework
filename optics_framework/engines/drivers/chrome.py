@@ -814,6 +814,7 @@ class Chrome(DriverInterface):
     @_network_action
     def press_element(self, element: Any, repeat: int = 1, event_name: str | None = None) -> None:
         params = {"repeat": int(repeat or 1), "trusted": self.capabilities.trusted_input}
+        front = mac_front.front_pid() if self.capabilities.background else None
         result = self._element_rpc("page.click", element, params)
         if not params["trusted"] and any(n.get("kind") == "popupBlocked" for n in result.get("notices") or ()):
             # The page's handler has run, so a second press would repeat what it did.
@@ -822,6 +823,8 @@ class Chrome(DriverInterface):
                 message="Chrome blocked the popup that this press opened, because the press carried no user gesture.",
                 hint="Set capabilities.trusted_input: true on the chrome driver; its presses open popups.",
             )
+        if front is not None and front != self._browser_pid:
+            mac_front.give_front_back(self._browser_pid, mac_front.WINDOW_WATCH_S, front, owner=self)
         self._capture_event(event_name)
 
     @_network_action
