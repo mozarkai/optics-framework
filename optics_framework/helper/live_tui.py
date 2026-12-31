@@ -3,6 +3,7 @@
 import asyncio
 import functools
 import os
+import shlex
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -81,7 +82,8 @@ Slash commands (work in both modes)
   /save <test_case> <module_name>
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
-                 clears the buffer so the next actions form the next module)
+                 clears the buffer so the next actions form the next module); quote a
+                 name with spaces: /save "Pay Now" "Checkout Steps"
   /export [folder]
                  Write every keyword and instruction of the session so far, passed or
                  failed, as trajectory.json (ATIF agent trace) in [folder], by default
@@ -895,10 +897,20 @@ class LiveTUI:
             return
         handler(arg)
 
+    @staticmethod
+    def _save_names(arg: str) -> List[str]:
+        """The names /save is given, a quoted one keeping its spaces; a backslash stays as typed, so save refuses it."""
+        lexer = shlex.shlex(arg, posix=True)
+        lexer.whitespace_split, lexer.commenters, lexer.escape = True, "", ""
+        try:
+            return [token.strip() for token in lexer]
+        except ValueError:
+            return []
+
     def _cmd_save(self, arg: str) -> None:
-        tokens = arg.split()
+        tokens = self._save_names(arg)
         if len(tokens) != 2:
-            self._info("Usage: /save <test_case> <module_name>")
+            self._info("Usage: /save <test_case> <module_name> (quote a name with spaces)")
             self._pause_for_save()
             return
         test_case, module_name = tokens
