@@ -1265,6 +1265,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 self.driver, element, index=int(index or 0), exact=utils.strict_element_match(self.driver)
             )
         except Exception as e:
+            if isinstance(e, OpticsError) and e.code == Code.E0205:
+                raise  # the browser refused a written selector: a wrong locator, which a miss would hide
             internal_logger.error(
                 "[PlaywrightLocate] Error locating element '%s' (resolved='%s')",
                 original_element,
@@ -1286,6 +1288,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         try:
             return playwright_locator.is_present(self.driver, element, exact=utils.strict_element_match(self.driver))
         except Exception as e:
+            if isinstance(e, OpticsError) and e.code == Code.E0205:
+                raise  # a refused selector is not an absent element, or a check that it is gone would pass
             internal_logger.debug(
                 "[PlaywrightPageSource] Error checking '%s': %s",
                 element, str(e)

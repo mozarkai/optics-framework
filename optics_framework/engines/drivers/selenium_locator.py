@@ -26,10 +26,11 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
     """The ``index``-th (visible) match of ``element``, or ``None`` after ``timeout_s``; see ``playwright_locator.find``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, utils.strict_element_match(driver))
+    written = element if utils.is_written_selector(element) else None
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
-            matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
+            matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen, written=written)
             if len(matches) > index:
                 return matches[index]
         if looks.over():
@@ -39,7 +40,9 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
 def count(driver: Any, element: str) -> int:
     """How many visible nodes the first query of ``element`` with a visible match finds."""
     webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, utils.strict_element_match(driver)) if (m := _matches(webdriver, q, True, False))), 0)
+    written = element if utils.is_written_selector(element) else None
+    queries = _queries(element, utils.strict_element_match(driver))
+    return next((len(m) for q in queries if (m := _matches(webdriver, q, True, False, written=written))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
@@ -59,13 +62,22 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
+def _matches(
+    webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool, file_inputs: bool = False,
+    written: Optional[str] = None,
+) -> list[Any]:
+    """The nodes ``query`` finds. ``written`` is the element when it was written as a selector: the browser
+    refusing it then fails with E0205, where a refused guess at a plain value only finds nothing."""
     try:
         matches = webdriver.find_elements(*query)
         if visible_only and matches:
             flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen, file_inputs)
             matches = [match for match, shown in zip(matches, flags) if shown]
-    except (InvalidSelectorException, StaleElementReferenceException):
+    except InvalidSelectorException as e:
+        if written is not None:
+            raise utils.refused_selector(written, e) from e
+        return []
+    except StaleElementReferenceException:
         return []
     return matches
 
