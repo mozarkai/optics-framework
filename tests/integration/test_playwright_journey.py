@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from urllib.parse import urlencode
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -871,14 +872,15 @@ def remote_headless_chromium(tmp_path, full_chromium):
     )
     try:
         for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
+            # The port answers a moment before the browser has opened its first tab.
+            with contextlib.suppress(OSError), urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as tabs:
+                if any(tab["type"] == "page" for tab in json.load(tabs)):
                     break
             time.sleep(0.1)
         else:
             if os.environ.get("CI"):
-                pytest.fail("a headless Chromium would not open its debugging port")
-            pytest.skip("a headless Chromium would not open its debugging port")
+                pytest.fail("a headless Chromium would not open its first tab")
+            pytest.skip("a headless Chromium would not open its first tab")
         yield f"http://127.0.0.1:{port}"
     finally:
         browser.terminate()
@@ -2276,6 +2278,169 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     failure = _failure(project)
     assert "No response to '/api/stream' came within 1s" in failure
     assert "streaming response" in failure
+
+
+def _short_launch_config(endpoint):
+    """``context: existing`` with a launch budget of 9 s, of which one action is 3 s."""
+    return CONFIG.replace(
+        "      enabled: true\n      capabilities:\n        headless: true",
+        f"      enabled: true\n      url: {endpoint}\n      capabilities:\n        context: existing\n"
+        "        connect_timeout_ms: 3000\n        navigation_timeout_ms: 3000\n        action_timeout_ms: 3000", 1,
+    )
+
+
+def _open_shop_around_a_stuck_widget(endpoint, shop, in_use):
+    """Open the shop in the remote browser, then keep the script of a widget from another site busy, in its only tab or in one of two."""
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            if not in_use:
+                await browser.contexts[0].new_page()
+            await browser.close()
+            # A new connection mostly lists the tabs as Optics will see them, the one it drives first; only a single tab is certain.
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            pages = browser.contexts[0].pages
+            for page in pages:
+                await page.goto(f"{shop}/network.html")
+            holder = pages[-1]
+            await holder.evaluate(
+                "url => new Promise(done => document.body.append("
+                "Object.assign(document.createElement('iframe'), {src: url, onload: () => done()})))",
+                shop.replace("127.0.0.1", "localhost") + "/events.html",
+            )
+            # Longer than the whole launch budget, once this call has answered.
+            await holder.frames[1].evaluate("void setTimeout(() => { const end = Date.now() + 30000; while (Date.now() < end); })")
+
+    asyncio.run(load())
+
+
+@pytest.mark.parametrize(("in_use", "trace"), [
+    pytest.param(True, False, id="in-the-tab-in-use"),
+    pytest.param(False, False, id="in-another-tab"),
+    pytest.param(True, True, id="with-a-trace"),
+])
+def test_a_widget_stuck_for_the_whole_run_holds_up_neither_the_launch_nor_the_end(
+        tmp_path, shop, remote_headless_chromium, in_use, trace):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use)
+    config = _short_launch_config(remote_headless_chromium)
+    if trace:
+        config = config.replace("        context: existing", "        context: existing\n        trace_on_failure: true")
+    project = _project(tmp_path, [
+        "Press Element,Load orders",
+        "Wait For Response,/api/orders,path=$.items,condition=len($) == 3",
+    ], config=config, launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_failing_run_keeps_its_trace_once_it_has_left_a_stuck_widget(tmp_path, shop, remote_headless_chromium):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    config = _short_launch_config(remote_headless_chromium).replace(
+        "        context: existing", "        context: existing\n        trace_on_failure: true",
+    )
+    project = _project(tmp_path, [f"Launch App,{shop}/network.html", "Assert Presence,#not-on-the-page,1"], config=config, launch_url="")
+    assert run_project(project, use_printer=False) is False
+    (trace,) = (tmp_path / "execution_output").glob("playwright-traces-*/trace.zip")
+    with ZipFile(trace) as archive:
+        assert archive.testzip() is None
+
+
+@pytest.mark.parametrize("left_between_the_runs", [
+    pytest.param(True, id="widget-left-between-the-runs"),
+    pytest.param(False, id="widget-left-in-the-next-run"),
+])
+def test_a_trace_held_up_past_its_run_leaves_the_next_run_its_own(tmp_path, shop, remote_headless_chromium, left_between_the_runs):
+    """An API session stays open between runs, so a widget can hold up the trace of one until the next."""
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {
+        "context": "existing", "trace_on_failure": True, "action_timeout_ms": 2000,
+    }})
+    driver.launch_app()
+    try:
+        _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+        finish = driver.start_run_artifacts(str(tmp_path))
+        # A trace that was on would wait for the widget here too, to take its snapshot.
+        assert driver.execute_script("document.title")
+        assert finish(True) == []
+        if left_between_the_runs:
+            driver.launch_app(f"{shop}/network.html?between-the-runs")
+            driver.launch_app(f"{shop}/network.html")
+        finish = driver.start_run_artifacts(str(tmp_path))
+        driver.launch_app(f"{shop}/network.html")
+        driver.launch_app(f"{shop}/network.html?next-run")
+        (trace,) = finish(True)
+        with ZipFile(trace) as archive:
+            recorded = b"".join(archive.read(name) for name in archive.namelist())
+        assert b"?next-run" in recorded
+        assert b"?between-the-runs" not in recorded
+    finally:
+        driver.terminate()
+
+
+def test_a_trace_that_starts_after_its_run_has_ended_does_not_stop_the_next_one_from_starting(tmp_path, shop, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True, "trace_on_failure": True, "action_timeout_ms": 2000}})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        answered = threading.Event()
+        tracing = type(driver.page.context.tracing)
+        start = tracing.start
+
+        async def start_and_answer_late(self, **options):
+            await start(self, **options)
+            while not answered.is_set():
+                await asyncio.sleep(0.05)
+
+        monkeypatch.setattr(tracing, "start", start_and_answer_late)
+        assert driver.start_run_artifacts(str(tmp_path))(True) == []
+        finish = driver.start_run_artifacts(str(tmp_path))
+        answered.set()
+        driver.launch_app(f"{shop}/network.html")
+        assert len(finish(True)) == 1
+    finally:
+        driver.terminate()
+
+
+def test_a_wait_for_an_event_is_refused_while_a_stuck_widget_holds_up_the_recording(shop, remote_headless_chromium):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {"context": "existing", "action_timeout_ms": 2000}})
+    driver.launch_app()
+    try:
+        with pytest.raises(OpticsError) as refused:
+            driver.wait_for_response("/api/events", "EVENT", None, 1)
+        assert refused.value.code == Code.E0105
+    finally:
+        driver.terminate()
+
+
+def test_a_session_ends_around_a_stuck_widget_when_part_of_the_recording_is_refused(shop, remote_headless_chromium, monkeypatch):
+    """The part that the widget still holds up must count as unanswered, or the end closes the browser under it."""
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    async def refused(*_args):
+        raise playwright_api.Error("refused")
+
+    monkeypatch.setattr(playwright_api.BrowserContext, "expose_binding", refused)
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    driver = Playwright({"url": remote_headless_chromium, "capabilities": {"context": "existing", "action_timeout_ms": 2000}})
+    driver.launch_app()
+    driver.terminate()
+    assert driver.page is None
+
+
+def test_the_next_page_records_its_events_after_a_launch_around_a_stuck_widget(tmp_path, shop, remote_headless_chromium):
+    _open_shop_around_a_stuck_widget(remote_headless_chromium, shop, in_use=True)
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_short_launch_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
