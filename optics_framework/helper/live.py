@@ -10,7 +10,6 @@ import shlex
 import shutil
 import logging
 import tempfile
-import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
 import inspect
 from contextlib import contextmanager
 from functools import partial
@@ -382,6 +381,7 @@ class LiveController:
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to create live session")
         self.session: Session = session
+        self._handoff_discovery: Callable[[str | None], list[tuple[str, str]]] | None = None
 
         self.keyword_map: Dict[str, Callable[..., Any]] = {}
         self._action_keyword: Optional[ActionKeyword] = None
@@ -1223,54 +1223,25 @@ class LiveController:
         caps = self._enabled_driver_caps() or {}
         return str(caps.get("platformName", "")).lower() == "android"
 
-    @staticmethod
-    def list_android_devices() -> List[str]:
-        """Connected Android device serials via ``adb devices`` (best effort, never raises)."""
-        try:
-            output = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, tool from PATH
-                ["adb", "devices"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            ).stdout
-        except (FileNotFoundError, subprocess.SubprocessError):
-            return []
-        devices: List[str] = []
-        for line in output.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                devices.append(parts[0])
-        return devices
+    def list_android_devices(self) -> List[str] | None:
+        """Preserve the monitor's last observation while a device switch rebuilds the session."""
+        devices = self._discover_devices("android")
+        return None if devices is None else [serial for serial, _ in devices]
 
-    @staticmethod
-    def list_ios_devices() -> List[str]:
-        """Return connected iOS UDIDs via ``idevice_id -l`` (first token per line to ignore ``(USB)``/``(Network)`` suffixes)."""
-        try:
-            output = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, tool from PATH
-                ["idevice_id", "-l"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            ).stdout
-        except (FileNotFoundError, subprocess.SubprocessError):
-            return []
-        devices: List[str] = []
-        for line in output.splitlines():
-            tokens = line.split()
-            if tokens:
-                devices.append(tokens[0])
-        return devices
+    def list_devices(self, platform: str | None = None) -> List[Tuple[str, str]]:
+        """List available mobile devices through the session's driver."""
+        return self._discover_devices(platform) or []
 
-    @staticmethod
-    def list_devices() -> List[Tuple[str, str]]:
-        """Return connected Android and iOS devices as ``(udid, platform)`` pairs (best effort)."""
-        devices: List[Tuple[str, str]] = [
-            (serial, "android") for serial in LiveController.list_android_devices()
-        ]
-        devices.extend((udid, "ios") for udid in LiveController.list_ios_devices())
-        return devices
+    def _discovery_provider(self) -> Callable[[str | None], list[tuple[str, str]]] | None:
+        driver = self.session.driver
+        active = driver.active_instance if driver is not None else None
+        if active is None:
+            return self._handoff_discovery
+        return active.discover_devices if active.supports("discover_devices") else None
+
+    def _discover_devices(self, platform: str | None) -> List[Tuple[str, str]] | None:
+        discover = self._discovery_provider() if self.device is None else None
+        return discover(platform) if discover is not None else None
 
     def switch_device(self, udid: str) -> None:
         """Rebuild an Appium session targeting ``udid``."""
@@ -1289,6 +1260,9 @@ class LiveController:
             caps["udid"] = udid
             caps["deviceName"] = udid
         existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
+        # Host discovery needs no live connection. Keep it available to the monitor and
+        # the picker until a replacement session exists, including after a failed switch.
+        self._handoff_discovery = self._discovery_provider()
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
@@ -1302,6 +1276,7 @@ class LiveController:
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
         self.session = session
+        self._handoff_discovery = None
         self._build_registry()
         self.active_target_label = udid
 

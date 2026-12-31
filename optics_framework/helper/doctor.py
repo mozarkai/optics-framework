@@ -28,6 +28,7 @@ from pydantic import TypeAdapter, ValidationError
 from rich.cells import cell_len
 from rich.text import Text
 
+from optics_framework.common.adb_devices import parse_adb_devices
 from optics_framework.common.config_handler import (
     config_from,
     expand_env,
@@ -303,7 +304,7 @@ def _adb_devices_row(adb: str) -> Check:
     except (OSError, subprocess.SubprocessError) as exc:
         return Check(_ADB_DEVICES, "warn", f"could not run adb: {exc}",
                      "Check your platform-tools installation.")
-    serials = _parse_adb_devices(result.stdout)
+    serials = parse_adb_devices(result.stdout)
     if serials is None:
         first_line = next((line.strip() for line in result.stdout.splitlines()
                            if line.strip()), "(no output)")
@@ -315,22 +316,6 @@ def _adb_devices_row(adb: str) -> Check:
                      f"{len(serials)} connected: {', '.join(serials)}")
     return Check(_ADB_DEVICES, "warn", "no devices attached",
                  "Connect a device or start an emulator (USB debugging on).")
-
-
-def _parse_adb_devices(stdout: str) -> list[str] | None:
-    """Return ``device``-state serials from ``adb devices``, or None if the header is absent (avoids treating banners/errors as zero devices)."""
-    serials: list[str] = []
-    in_list = False
-    for line in stdout.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("List of devices attached"):
-            in_list = True
-            continue
-        if in_list and stripped:
-            parts = stripped.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                serials.append(parts[0])
-    return serials if in_list else None
 
 
 def _appium_row(host: str, port: int) -> Check:

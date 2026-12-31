@@ -1138,7 +1138,11 @@ class LiveTUI:
 
         async def _monitor() -> None:
             loop = asyncio.get_running_loop()
-            self._known_devices = await _poll_devices(loop) or []
+            baseline = await _poll_devices(loop)
+            while baseline is None:
+                await asyncio.sleep(3)
+                baseline = await _poll_devices(loop)
+            self._known_devices = baseline
             while True:
                 await asyncio.sleep(3)
                 devices = await _poll_devices(loop)
