@@ -209,7 +209,7 @@ def test_an_assertion_keeps_reading_the_native_tree_while_the_camera_is_blind(ca
     phone.placement = None
     tree = _NativeTree()
     strategies = StrategyManager(InstanceFallback([tree, source]), _ReadsNothing(), None)
-    assert strategies.assert_presence(["Settings"], "Text", timeout=5)
+    assert strategies.assert_presence(["Settings"], timeout=5)
     assert tree.looks == 2
 
 

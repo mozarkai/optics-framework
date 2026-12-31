@@ -29,7 +29,7 @@ class TestAssertPresence:
     def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
         screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
         with keyword_outcome.capture() as outcome:
-            screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
+            screen.assert_presence(["Submit"], timeout=1, rule="any")
         assert set(outcome.lookup_s) == {"Text", "OCR"}
         assert all(seconds > 0 for seconds in outcome.lookup_s.values())
 
@@ -68,7 +68,7 @@ class _TableWebDriver:
 class TestEvidenceNeverDecidesTheVerdict:
     def test_a_found_element_passes_when_its_bounds_cannot_be_read(self):
         manager = phone_screen(None, sources=[AppiumFindElement(_TableWebDriver()), source_of(Phone([]))])
-        passed, _, frame, _ = manager.assert_presence(["//button[@name='% CPU']"], "XPath", timeout=1, rule="any")
+        passed, _, frame, _ = manager.assert_presence(["//button[@name='% CPU']"], timeout=1, rule="any")
         assert passed is True
         assert frame is not None
 
@@ -91,7 +91,7 @@ def _locate(manager):
     pytest.param("locate", _dead(), _locate, Code.E0106, id="locate"),
     pytest.param("locate", OpticsError(Code.E0201, message="Element of type XPath not found", cause=_dead()), _locate,
                  Code.E0106, id="locate wrapped"),
-    pytest.param("check_elements", _dead(), lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"),
+    pytest.param("check_elements", _dead(), lambda m: m.assert_presence(["text=Search"], timeout=10, rule="any"),
                  Code.E0106, id="assert"),
     pytest.param("get_page_source", _dead(), lambda m: m.capture_pagesource(), Code.E0106, id="page source"),
     pytest.param("capture", _dead(), lambda m: m.capture_screenshot(), Code.E0106, id="screenshot"),
@@ -116,7 +116,7 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
 
 @pytest.mark.parametrize(("method", "call"), [
     pytest.param("locate", _locate, id="locate"),
-    pytest.param("check_elements", lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"), id="assert"),
+    pytest.param("check_elements", lambda m: m.assert_presence(["text=Search"], timeout=10, rule="any"), id="assert"),
 ])
 def test_a_refused_locator_outlasts_a_later_source_that_fails(fake_time, method, call):
     refusing, failing = source_of(Phone([])), source_of(Phone([]))
@@ -136,5 +136,23 @@ def test_a_refused_locator_outlasts_a_camera_that_sees_nothing(fake_time):
         source.capture = _raises(OpticsError(Code.E0305, message="The camera does not see the screen."))
     screen = phone_screen(phone, ocr=True, sources=[refusing, missing])
     with pytest.raises(OpticsError) as caught:
-        screen.assert_presence(["Search"], "Text", timeout=10, rule="any")
+        screen.assert_presence(["Search"], timeout=10, rule="any")
     assert caught.value.code == Code.E0205
+
+
+@pytest.mark.parametrize(("blind", "elements", "rule", "code", "ends_by"), [
+    pytest.param(True, ["Submit", "logo.png"], "all", Code.E0305, 1, id="a blind camera under all"),
+    pytest.param(True, ["//nothing", "logo.png"], "any", Code.E0305, 11, id="a blind camera under any"),
+    pytest.param(False, ["Submit", "logo.png"], "all", Code.E0201, 1, id="an image with no engine under all"),
+])
+def test_an_assertion_of_several_kinds_ends_when_its_rule_cannot_be_met(fake_time, blind, elements, rule, code, ends_by):
+    phone = Phone([Node("Submit", (50, 50))])
+    source = source_of(phone)
+    if blind:
+        source.capture = _raises(OpticsError(Code.E0305, message="The camera does not see the screen."))
+    screen = phone_screen(phone, images=blind, sources=[source])
+    started = fake_time.monotonic()
+    with pytest.raises(OpticsError) as caught:
+        screen.assert_presence(elements, timeout=10, rule=rule)
+    assert caught.value.code == code
+    assert fake_time.monotonic() - started < ends_by

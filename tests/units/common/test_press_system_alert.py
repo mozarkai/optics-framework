@@ -114,11 +114,13 @@ class TestSystemAlertButtons:
 
         # Typing or long-pressing a label that only exists on an alert must not answer or mutate the alert.
         phone_alert = ios_phone()
-        action = phone_keywords(phone_alert, tmp_path).action_keyword
+        keywords = phone_keywords(phone_alert, tmp_path)
+        action = keywords.action_keyword
         for call in (
             lambda: action.enter_text("Allow Once", "hello"),
             lambda: action.long_press_element("Allow Once"),
             lambda: action.press_element("TEXT_ONLY:Allow Once"),
+            lambda: keywords.verifier.assert_presence("TEXT_ONLY:Allow Once", "0"),
         ):
             with pytest.raises(OpticsError) as missed:
                 call()
