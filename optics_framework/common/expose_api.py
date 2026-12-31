@@ -503,6 +503,7 @@ class SessionConfig(BaseModel):
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
     strict_xpath_match: Optional[bool] = None
+    secret_variables: List[str] = []  # names whose values are masked in logs, reports and events
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
@@ -866,6 +867,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
             "strict_xpath_match": bool(config.strict_xpath_match),
+            "secret_variables": config.secret_variables,
             "ocr_while_waiting": config.ocr_while_waiting is not False,
             "fallbacks_while_waiting": config.fallbacks_while_waiting is not False,
             "popup_rules": parse_popup_rules(config.popup_rules),
@@ -1303,6 +1305,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         store = sharing[-1].elements
         if isinstance(store, ElementData):
             store.elements.update(elements.elements)
+            store.mark_secret(session.config.secret_variables)
     if body.modules_csv is not None:
         for member in sharing:
             member.modules = modules

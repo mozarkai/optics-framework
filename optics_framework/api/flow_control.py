@@ -608,9 +608,9 @@ class FlowControl:
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
                 for var_name, iterable_values in zip(var_names, parsed_iterables):
                     value = iterable_values[i]
-                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
                     runner_elements.remove_element(var_name)
                     runner_elements.add_element(var_name, value)
+                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Set {var_name} = {value}")
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
                 result = self.execute_module(target)
                 results.append(result)
@@ -1079,6 +1079,7 @@ class FlowControl:
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
             for text in (store_value, *cells):
+                runner_elements.mask_if_secret(elem_name, text)
                 register_secret(runner_elements.secrets, elem_name, text)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
@@ -1728,6 +1729,7 @@ class FlowControl:
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             runner_elements = ElementData()
+            runner_elements.mark_secret(self.session.config.secret_variables)
             self.session.elements = runner_elements
         return runner_elements
 

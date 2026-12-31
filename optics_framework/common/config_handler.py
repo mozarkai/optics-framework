@@ -544,6 +544,7 @@ class Config(BaseModel):
     event_attributes_json: Optional[str] = None
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    secret_variables: List[str] = Field(default_factory=list)
     strict_xpath_match: bool = False  # XPath as written, not once normalized; text and OCR keep their loose matching
     case_isolation: bool = Field(default=False, strict=True)
     ocr_while_waiting: bool = True
