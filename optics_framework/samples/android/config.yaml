@@ -39,7 +39,8 @@ ai_self_heal: false
 
 # Decision models (opt-in): a feature that makes a closed choice asks the engine named here, which must be enabled
 # above, with its own model if you name one. Without this block, nothing changes. recording_cleanup keeps the steps a
-# self-heal or an optics live instruction needs; any failure keeps every step.
+# self-heal or an optics live instruction needs; any failure keeps every step. error_detection finds an error of
+# error_definitions.csv that the final screen words differently; an exact match still wins.
 # decision_models:
 #   timeout_s: 10            # per decision; a later reply is dropped
 #   max_decisions: 50        # per feature and run; an identical situation reuses its answer and costs nothing
@@ -48,3 +49,5 @@ ai_self_heal: false
 #     recording_cleanup:
 #       engine: gemini
 #       model: gemini-2.5-flash
+#     error_detection:
+#       engine: gemini

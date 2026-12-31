@@ -135,9 +135,13 @@ def extract_visible_text(page_source: str) -> str:
 
 
 def describe_detected_error(error: Dict) -> str:
-    """One detected error as ``code | severity | match_string | description``, leaving out empty parts; the device that shows it comes first."""
+    """One detected error as ``code | severity | match_string | description``, leaving out empty parts; the device that
+    shows it comes first, and a decision model's match ends with the model and its reason."""
     parts = (error.get("device", ""), error["error_code"], error.get("severity", ""), error.get("match_string", ""), error.get("description", ""))
-    return " | ".join(filter(None, parts))
+    described = " | ".join(filter(None, parts))
+    if error.get("matched_on") == "model":
+        described += f" (matched by {error.get('decided_by', 'a decision model')}: {error.get('reason') or 'no reason given'})"
+    return described
 
 
 def _whole_numbers(text: str) -> str:

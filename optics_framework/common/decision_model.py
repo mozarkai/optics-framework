@@ -25,8 +25,9 @@ from optics_framework.common.logging_config import internal_logger, mask_secrets
 NONE = "none"  # offered in every situation: "none of these"
 RECORDING_CLEANUP = "recording_cleanup"
 POPUP_HANDLING = "popup_handling"
+ERROR_DETECTION = "error_detection"
 # The features that ask for decisions; a configured feature outside these is never asked.
-FEATURES = frozenset({RECORDING_CLEANUP, POPUP_HANDLING})
+FEATURES = frozenset({RECORDING_CLEANUP, POPUP_HANDLING, ERROR_DETECTION})
 _PICKS = ("one", "some")
 
 
