@@ -183,10 +183,10 @@ Set `case_isolation: true` at the top level of `config.yaml` to start each test 
 
 | Driver | Fresh session per case |
 | --- | --- |
-| `playwright` (launched locally, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
+| `playwright` (local or remote with `context: new`, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
 | `selenium` (Chrome) | A new ChromeDriver session with a temporary profile. |
 
-Other drivers, persistent profiles, attached browsers, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
+Other drivers, persistent profiles, remote browsers with `context: existing`, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
 
 ## One suite, many targets
 
