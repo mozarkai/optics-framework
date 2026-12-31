@@ -4,6 +4,7 @@ import shlex
 import time
 import json
 import pathlib
+import re
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
@@ -31,6 +32,7 @@ from optics_framework.common.error import Code, ElementNotFound, NotActed, Optic
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
+from optics_framework.common.runner.step_params import checked_in_dry_run
 from .verifier import Verifier
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
@@ -212,6 +214,34 @@ def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], 
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+_HTTP_METHOD = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+
+def _http_method(value: Any) -> str:
+    """``value`` stripped; E0403 unless it is an HTTP method token (RFC 9110 ``tchar``, which has no ``=``)."""
+    method = str(value).strip()
+    if not _HTTP_METHOD.fullmatch(method):
+        raise OpticsError(
+            Code.E0403,
+            message=(
+                "Not an HTTP method: Wait For Response takes url, method, status, path, "
+                "condition and timeout, so a misspelt param such as stauts=200 is read as the method"
+            ),
+        )
+    return method
+
+
+def _dry_run_wait_for_response(_instance: Any, method: Optional[str], _deferred: "frozenset[str]") -> List[str]:
+    """A dry run refuses a method that is not an HTTP token, as a run does before it waits.
+
+    The check reads the bound ``method`` param, so a named one, and one written after a named param, reads as the run
+    reads it. It is ``None`` when only the run knows the value, such as a ``${name}`` another step defines first.
+    """
+    if method is not None and str(method).strip():
+        _http_method(method)
+    return []
 
 
 def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
@@ -994,6 +1024,7 @@ class ActionKeyword:
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
 
+    @checked_in_dry_run("method", _dry_run_wait_for_response)
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
@@ -1029,7 +1060,7 @@ class ActionKeyword:
             raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
         parsed = prepare_response_assertion(path, condition) if path is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
-        method = (method or "").strip() or None
+        method = _http_method(method) if method is not None and str(method).strip() else None
         if code is not None and method is not None and method.upper() == EVENT:
             raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
         response = self.driver.wait_for_response(
