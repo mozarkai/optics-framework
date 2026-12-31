@@ -23,6 +23,7 @@ from optics_framework.common.logging_config import holding_logs_for_secret, inte
 from optics_framework.common import fallback
 from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
+    RUN_ONLY_SETTINGS,
     ConfigHandler,
     config_from,
     is_devices_block,
@@ -342,6 +343,9 @@ class Optics:
         config_obj = config_from({k: v for k, v in config_data.items() if v is not None})
         self.config_handler = ConfigHandler(config_obj)
         self.config = config_obj
+        for name, instead in RUN_ONLY_SETTINGS.items():
+            if getattr(config_obj, name):
+                internal_logger.warning("%s has no effect in a script or a Robot suite. %s", name, instead)
         self._initialize_session_and_keywords()
 
     def _extract_config_data(

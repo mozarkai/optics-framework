@@ -143,3 +143,13 @@ def test_setup_refuses_a_config_string_that_writes_a_key_twice(config, message):
         optics.setup(config=config)
     assert caught.value.code == Code.E0501
     assert message in caught.value.message
+
+
+def test_a_script_is_told_which_of_its_settings_need_a_run_of_test_cases(internal_log):
+    optics = Optics()
+    optics.setup(config={**APPIUM_ONLY, "case_isolation": True, "include": ["Pay"], "exclude": []})
+    optics.quit()
+
+    told = [message for _, message in internal_log if "has no effect" in message]
+    assert [message.split()[0] for message in told] == ["include", "case_isolation"]
+    assert "call setup again" in told[1]
