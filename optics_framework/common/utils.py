@@ -146,6 +146,7 @@ def cached_signature(method: Callable) -> Optional[inspect.Signature]:
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]
+    secret_names: set[str]
 
     def get_element(self, name: str) -> list[str] | None: ...
 
@@ -245,7 +246,7 @@ def store_result(elements: ElementStore, name: str, result: Any) -> str:
 
 def call_and_store(elements: ElementStore, method: Callable, args: list, kwargs: dict, store_as: str | None) -> tuple[Any, dict[str, str]]:
     """Returns the keyword's result and, masked for reports, what store_as kept."""
-    with holding_logs_for_secret(store_as):
+    with holding_logs_for_secret(store_as, elements.secret_names):
         returned = method(*args, **kwargs)
         if store_as is None:
             return returned, {}

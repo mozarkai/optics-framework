@@ -511,7 +511,7 @@ class Optics:
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
         if callable(value):
-            with holding_logs_for_secret(name):
+            with holding_logs_for_secret(name, self._shared_store().secret_names):
                 value = value()
                 utils.store_result(self._shared_store(), name, value)
             return value
