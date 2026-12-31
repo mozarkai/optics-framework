@@ -14,6 +14,9 @@
     <svg width="12" height="12" aria-hidden="true"></svg>
     Save draft
   </button>
+  <button onclick="hit('optional')">(Optional)</button>
+  <button onclick="hit('unknown')">(N/A)</button>
+  <button onclick="hit('required')">(*)</button>
   <p>Total: <b>3</b> items in cart</p>
   <script>
     function hit(name) { document.getElementById('status').textContent = 'hit ' + name; }
