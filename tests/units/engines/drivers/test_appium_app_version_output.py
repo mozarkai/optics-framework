@@ -27,7 +27,7 @@ def version_error(driver):
     (ANDROID, {"deviceUDID": "emulator-5554"}, "  versionCode=7\n    versionName=1.2.3\n", "1.2.3",
      "adb -s emulator-5554 shell pm dump in.app"),
     (IOS, {"udid": "00008"}, 'org.other, "1.0", "Other"\nin.app, "4.5.6", "Example"\n', "4.5.6",
-     "ideviceinstaller -u 00008 -l"),
+     "ideviceinstaller -u 00008 list --all -b in.app -a CFBundleIdentifier -a CFBundleShortVersionString"),
 ], ids=["android version name", "ios bundle version"])
 def test_the_version_of_the_app(monkeypatch, tools, capabilities, device, listing, version, command):
     ran = tools(listing)
