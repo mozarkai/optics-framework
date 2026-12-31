@@ -10,6 +10,9 @@ driver_sources:
 elements_sources:
   - usb_screenshot:
       enabled: true
+      # Optional: scope Get Logs to one Android app's exclusive UID (strict single-app logs).
+      # capabilities:
+      #   log_package: com.example.app
 
 text_detection:
   - rapidocr:

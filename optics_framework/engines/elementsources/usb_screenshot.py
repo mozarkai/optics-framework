@@ -2,14 +2,20 @@ import json
 import shutil
 import subprocess  # nosec B404 - fixed adb and devicectl argument lists, never a shell
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from optics_framework.common.android_usb import ADB_TIMEOUT_S, AndroidUsbDevice, adb_selector
+from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.session_logs import LogReader
+from optics_framework.engines.drivers.android_usb_logs import AndroidUsbLogs
 
 CAPTURE_TIMEOUT_S = 20
 LIST_TIMEOUT_S = 15
@@ -22,6 +28,14 @@ class Capabilities(BaseModel):
     serial: Optional[str] = None
     # Taken from the driver when unset.
     platform: Optional[Literal["android", "ios"]] = None
+    # Optional Android package ID to scope USB Get Logs to that app's exclusive UID.
+    log_package: Optional[str] = Field(None, min_length=1, max_length=255)
+
+
+@dataclass(frozen=True)
+class UsbLogBinding:
+    reader: LogReader
+    capture_pinned: Callable[[], Optional[bytes]]
 
 
 @dataclass(frozen=True)
@@ -31,16 +45,27 @@ class UsbPlatform:
     hint: str
     devices: Callable[[], list[str]]
     capture: Callable[[str], bytes]
+    open_logs: Optional[Callable[[Callable[[], Optional[str]], Optional[str]], UsbLogBinding]] = None
+
+
+def _remote_config(driver: Optional[Any], config: Optional[dict[str, Any]]) -> Any:
+    session_cfg = getattr(getattr(getattr(driver, "event_sdk", None), "config_handler", None), "config", None)
+    if session_cfg is not None:
+        return session_cfg
+    if isinstance(config, dict) and config.get("remote_caller") is True:
+        return SimpleNamespace(remote_caller=True)
+    return None
 
 
 class UsbScreenshot(EncodedScreenshotSource):
-    """Reads the screen of a phone on USB with adb or devicectl; it never acts, so taps stay with the driver."""
+    """Reads the screen (and local USB logs where supported) of a phone on USB; it never acts, so taps stay with the driver."""
 
     DEPENDENCY_TYPE = "elements_sources"
     NAME = "usb_screenshot"
     ACCEPTS_ANY_DRIVER = True
 
     def __init__(self, config: Optional[dict[str, Any]] = None, driver: Optional[Any] = None) -> None:
+        refuse_server_read(_remote_config(driver, config), "usb_screenshot")
         try:
             caps = Capabilities(**(config or {}).get("capabilities", {}))
         except ValidationError as exc:
@@ -51,11 +76,38 @@ class UsbScreenshot(EncodedScreenshotSource):
         if shutil.which(self.platform.tool) is None:
             raise OpticsError(Code.E0501, message=self.platform.missing)
         self.serial = caps.serial
+        self._log_binding: Optional[UsbLogBinding] = None
+        self._attach_logs(caps.log_package)
+
+    def _attach_logs(self, log_package: Optional[str]) -> None:
+        if self.platform.open_logs is None:
+            if log_package is not None:
+                raise OpticsError(Code.E0501, "usb_screenshot capabilities.log_package is currently supported only on Android")
+            return
+        if self.driver is None and log_package is None:
+            return
+        if self.driver is not None and self.driver.supports("read_logs"):
+            return
+        binding = self.platform.open_logs(lambda: self.serial, log_package)
+        self._log_binding = binding
+        if self.driver is not None:
+            self.driver.attach_log_reader(binding.reader)
 
     def capture_screenshot_bytes(self) -> bytes:
+        if self._log_binding is not None:
+            pinned = self._log_binding.capture_pinned()
+            if pinned is not None:
+                return pinned
         if self.serial is None:
             self.serial = only_device(self.platform)
         return self.platform.capture(self.serial)
+
+    def close(self) -> None:
+        if self._log_binding is not None:
+            self._log_binding.reader.close()
+            if self.driver is not None:
+                self.driver.attach_log_reader(None)
+            self._log_binding = None
 
 
 def usb_platform(name: Optional[str]) -> UsbPlatform:
@@ -80,7 +132,24 @@ def _android_devices() -> list[str]:
 
 
 def _android_capture(serial: str) -> bytes:
-    return _run(["adb", "-s", serial, "exec-out", "screencap", "-p"], "adb").stdout
+    return _run(["adb", *adb_selector(serial), "exec-out", "screencap", "-p"], "adb").stdout
+
+
+def _open_android_logs(get_serial: Callable[[], Optional[str]], log_package: Optional[str]) -> UsbLogBinding:
+    reader = AndroidUsbLogs(
+        lambda deadline: AndroidUsbDevice.select(get_serial(), deadline),
+        log_package,
+        deadline=time.monotonic() + ADB_TIMEOUT_S if log_package is not None else None,
+    )
+
+    def capture_pinned() -> Optional[bytes]:
+        device = reader.device
+        if device is None:
+            return None
+        device.verify(time.monotonic() + ADB_TIMEOUT_S)
+        return _run(device.command("exec-out", "screencap", "-p"), "adb").stdout
+
+    return UsbLogBinding(reader=reader, capture_pinned=capture_pinned)
 
 
 def _ios_devices() -> list[str]:
@@ -123,6 +192,7 @@ PLATFORMS = {
         hint="Plug the phone in, turn on USB debugging and accept the prompt on the phone; check with adb devices.",
         devices=_android_devices,
         capture=_android_capture,
+        open_logs=_open_android_logs,
     ),
     "ios": UsbPlatform(
         tool="xcrun",

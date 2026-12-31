@@ -1525,7 +1525,10 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         )] = {},  # noqa: B006
         elements_sources: Annotated[list[str | dict[str, dict[str, Any]]] | None, Field(description=(
             "Omit for the driver's own. A name, or a config.yaml entry: "
-            '{"camera_screenshot": {"capabilities": {"camera_index": 0, "find_screen": "auto"}}}.'
+            '{"camera_screenshot": {"capabilities": {"camera_index": 0, "find_screen": "auto"}}}, '
+            '{"usb_screenshot": {"capabilities": {"serial": "PHONE1", "log_package": "com.example.app"}}}. '
+            "usb_screenshot captures Android/iOS over USB and exposes local Android Get Logs; "
+            "capabilities.log_package is optional strict single-app UID scoping."
         ))] = None,
         text_detection: Annotated[list[str] | None, Field(description="OCR engines; omit for the default.")] = None,
         image_detection: Annotated[list[str] | None, Field(description="Image engines; omit for the default.")] = None,

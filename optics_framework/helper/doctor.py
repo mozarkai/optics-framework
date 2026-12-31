@@ -71,6 +71,7 @@ _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
 _USB_SCREEN = "usb screenshot"
+_USB_LOGS = "usb logs"
 _BOARD_SOUND = "audio: airhand"
 _HOST_SOUND = "audio: host_sound"
 _CONFIG_AUDIO = "config: audio"
@@ -1058,15 +1059,47 @@ def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check
     if shutil.which(usb.tool) is None:
         return [Check(_USB_SCREEN, "fail", usb.missing, "")]
     try:
-        source = usb_screenshot.UsbScreenshot({"capabilities": {**usb_caps, "platform": platform}})
+        usb_screenshot.Capabilities(**usb_caps)
+        source = usb_screenshot.UsbScreenshot({"capabilities": {
+            **{key: value for key, value in usb_caps.items() if key != "log_package"},
+            "platform": platform,
+        }})
         width, height = image_size(source.capture_screenshot_bytes())
+    except ValidationError as exc:
+        return [Check(_USB_SCREEN, "fail", f"Invalid usb_screenshot capabilities: {exc}", usb.hint)]
     except OpticsError as exc:
         return [Check(_USB_SCREEN, "fail", exc.message or str(exc), usb.hint)]
     frame = ble_caps.get("frame") if isinstance(ble_caps.get("frame"), dict) else None
     if frame is not None and (frame.get("width"), frame.get("height")) != (width, height):
         return [Check(_USB_SCREEN, "fail", f"the screenshot is {width}x{height}, but the ble frame is {frame.get('width')}x{frame.get('height')}",
                       f"Set the ble frame to {{width: {width}, height: {height}}}.")]
-    return [Check(_USB_SCREEN, "ok", f"{width}x{height} from {source.serial}")]
+    rows = [Check(_USB_SCREEN, "ok", f"{width}x{height} from {source.serial}")]
+    if platform == "android":
+        rows.append(_usb_logs_row(usb_caps, usb.hint))
+    return rows
+
+
+def _usb_logs_row(usb_caps: dict, hint: str) -> Check:
+    """Whether local Android Get Logs can pin an authorized USB transport, resolve the current user and read logcat."""
+    from optics_framework.common.android_usb import ADB_TIMEOUT_S, AndroidUsbDevice
+    from optics_framework.engines.drivers.android_usb_logs import AndroidUsbLogs
+
+    package = usb_caps.get("log_package")
+    reader = None
+    try:
+        reader = AndroidUsbLogs(
+            lambda deadline: AndroidUsbDevice.select(usb_caps.get("serial"), deadline),
+            package,
+            deadline=time.monotonic() + ADB_TIMEOUT_S if package is not None else None,
+        )
+        reader.read()
+    except OpticsError as exc:
+        return Check(_USB_LOGS, "fail", exc.message or str(exc), exc.hint or hint)
+    finally:
+        if reader is not None:
+            reader.close()
+    scope = f"strict UID for {package}" if package is not None else "device-wide"
+    return Check(_USB_LOGS, "ok", f"logcat over USB ready ({scope})")
 
 
 def _enabled_caps(stack: dict, section: str, name: str) -> dict | None:

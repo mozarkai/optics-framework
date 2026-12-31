@@ -156,6 +156,10 @@ def _ask_bluetooth(answers: dict) -> None:
     answers["ble_screen"] = _ask("How does Optics see the screen?", choices=screens, default="camera")
     while answers["ble_screen"] == "camera" and not answers.get("camera_url"):
         answers["camera_url"] = _ask("Camera screenshot URL").strip()
+    if answers["ble_screen"] == "usb" and answers["ble_platform"] == "android":
+        answers["log_package"] = _ask(
+            "Android package id to scope Get Logs to its app UID (empty: device-wide)",
+            default="").strip()
 
 
 def ask_platform(domain: str | None = None) -> str:
@@ -396,6 +400,13 @@ def _reads_screen(answers: dict) -> bool:
     return bool(answers.get("camera_url")) or answers.get("ble_screen") == "usb"
 
 
+def _usb_screenshot_capabilities(answers: dict) -> list[str]:
+    package = answers.get("log_package")
+    if package:
+        return [_CAPABILITIES_KEY, f"        log_package: {_quote(package)}"]
+    return ["      # Optional: capabilities.log_package: com.example.app scopes Android Get Logs to that app's UID."]
+
+
 def _elements_sources_section(driver: str, answers: dict) -> list[str]:
     wanted = _ELEMENTS_SOURCES_BY_DRIVER[driver]
     if driver == "ble":
@@ -413,6 +424,8 @@ def _elements_sources_section(driver: str, answers: dict) -> list[str]:
             lines.append(f"      enabled: {_enabled(source in wanted)}")
             if source == "camera_screenshot":
                 lines += _camera_capabilities(answers)
+            elif source == "usb_screenshot":
+                lines += _usb_screenshot_capabilities(answers)
         lines.append("")
     return lines
 
