@@ -2034,7 +2034,7 @@ async function cdpWheel(params) {
 async function cdpLongPress(params) {
   const tab = await resolveTab(params);
   const [x, y] = ['x', 'y'].map((name) => requireNumber(params, name));
-  const holdMs = Math.round(clampNumber(params.holdMs, 1000, 0, 30000));
+  const holdMs = Math.round(clampNumber(params.holdMs, 1000, 0, 60000));
   await throwIfDialogPending(tab.id);
   await steadyViewport(tab.id);
   await sendControl({ tabId: tab.id, allFrames: true }, openActionWindow(tab.id));
