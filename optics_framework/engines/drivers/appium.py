@@ -376,6 +376,12 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
     return max(parts, key=lambda part: part["width"] * part["height"], default=None)
 
 
+def in_app_area(bbox: tuple[tuple[int, int], tuple[int, int]], areas: list[dict]) -> bool:
+    """Whether a box reaches into an area of the app: Appium calls an element scrolled off the screen displayed."""
+    (left, top), (right, bottom) = bbox
+    return largest_part({"x": left, "y": top, "width": right - left, "height": bottom - top}, areas) is not None
+
+
 UIA2_SERVER_GONE = "instrumentation process is not running"
 
 
