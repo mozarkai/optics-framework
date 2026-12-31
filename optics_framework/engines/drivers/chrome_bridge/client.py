@@ -7,6 +7,7 @@ import os
 import socket
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from optics_framework.engines.drivers.chrome_bridge.protocol import (
@@ -171,6 +172,7 @@ class BridgeClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         target: str | None = None,
         reconnect_timeout_s: float = 0.0,
+        before_send: Callable[[], None] | None = None,
     ) -> Any:
         """Send one RPC and return its result; a pinned ``target`` that is away is retried for ``reconnect_timeout_s``."""
         envelope = _envelope(method, params, target)
@@ -178,6 +180,8 @@ class BridgeClient:
         while True:
             try:
                 with self._open() as sock:
+                    if before_send is not None:
+                        before_send()
                     return _exchange(sock, envelope, timeout_s)
             except BridgeNotConnectedError as exc:
                 if not (target and _undelivered(exc) and time.monotonic() < retry_until):
