@@ -8,11 +8,12 @@ import shutil
 import sys
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
+from base64 import b64decode
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
@@ -38,7 +39,9 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
+from optics_framework.common.network_capture import (
+    BODY_LIMIT, NetworkCapture, RawResponse, RequestStart, body_skip_reason, network_action, url_matches,
+)
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead, restarting
@@ -152,6 +155,104 @@ class Playwright(DriverInterface):
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
     _STREAM_BINDING = "__opticsStreamEvent"
+    _BODY_BINDING = "__opticsResponseBody"
+    # Runs before the page's own scripts in every frame. Taps fetch and XHR responses asynchronously without
+    # delaying header resolution or streaming, so bodies that finish right before a navigation are preserved
+    # even if the browser evicts CDP's response cache.
+    _RESPONSE_BODY_RECORDER = """(() => {
+      if (window.__opticsBodyRecorded) return;
+      window.__opticsBodyRecorded = true;
+      const LIMIT = 1000000;
+      const TEXT_TYPES = ['text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded'];
+      const eligible = (status, contentType, contentLength) => {
+        if (!status || status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400)) return false;
+        const rawLen = String(contentLength || '').trim();
+        if (/^\\d+$/.test(rawLen)) {
+          const n = Number(rawLen);
+          if (n === 0 || n > LIMIT) return false;
+        }
+        const media = String(contentType || '').split(';')[0].trim().toLowerCase();
+        if (media.includes('text/event-stream')) return false;
+        return !media || TEXT_TYPES.some((kind) => media.includes(kind));
+      };
+      const toBase64 = (bytes) => {
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        return btoa(binary);
+      };
+      const report = (method, url, status, bytes) => {
+        if (!url || bytes.byteLength > LIMIT) return;
+        try {
+          window.__opticsResponseBody({ method, url, status, body: toBase64(bytes) });
+        } catch (_) {}
+      };
+      const captureFetch = (method, response) => {
+        if (method === 'HEAD' || !response || response.type === 'opaque' || !response.body) return;
+        if (!eligible(response.status, response.headers.get('content-type'), response.headers.get('content-length'))) return;
+        let copy;
+        try { copy = response.clone(); } catch (_) { return; }
+        (async () => {
+          const reader = copy.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              total += value.byteLength;
+              if (total > LIMIT) {
+                reader.cancel().catch(() => {});
+                return;
+              }
+              chunks.push(value);
+            }
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            report(method, response.url, response.status, merged);
+          } catch (_) {}
+        })();
+      };
+      if (typeof window.fetch === 'function') {
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          const method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+          return nativeFetch(input, init).then((response) => {
+            captureFetch(method, response);
+            return response;
+          });
+        };
+      }
+      if (typeof window.XMLHttpRequest === 'function') {
+        const nativeOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function(method) {
+          this.__opticsMethod = String(method || 'GET').toUpperCase();
+          if (!this.__opticsListening) {
+            this.__opticsListening = true;
+            this.addEventListener('load', () => {
+              try {
+                const m = this.__opticsMethod || 'GET';
+                if (m === 'HEAD' || !this.responseURL) return;
+                if (!eligible(this.status, this.getResponseHeader('content-type'), this.getResponseHeader('content-length'))) return;
+                if (this.responseType === '' || this.responseType === 'text') {
+                  report(m, this.responseURL, this.status, new TextEncoder().encode(this.responseText || ''));
+                } else if (this.responseType === 'json' && this.response !== null && this.response !== undefined) {
+                  report(m, this.responseURL, this.status, new TextEncoder().encode(JSON.stringify(this.response)));
+                } else if (this.responseType === 'arraybuffer' && this.response instanceof ArrayBuffer) {
+                  report(m, this.responseURL, this.status, new Uint8Array(this.response));
+                }
+              } catch (_) {}
+            });
+          }
+          return nativeOpen.apply(this, arguments);
+        };
+      }
+    })();"""
     # Runs before the page's own scripts in every frame. An EventSource reports each message, open and
     # error event, and each other named event the page listens for; other named events with no page
     # listener are not seen. A server event is a MessageEvent whatever its name, even "open" or "error";
@@ -270,6 +371,9 @@ class Playwright(DriverInterface):
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
+        self._responses: WeakKeyDictionary[Request, Any] = WeakKeyDictionary()
+        self._response_bodies: WeakKeyDictionary[Request, asyncio.Task[bytes | None]] = WeakKeyDictionary()
+        self._captured_bodies: WeakKeyDictionary[Page, deque[tuple[tuple[str, str, int], bytes]]] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs, self._main_logs = SessionLog(), SessionLog()
@@ -483,6 +587,7 @@ class Playwright(DriverInterface):
             await self._context.route("**/*", self._guard_remote_route)
         await self._allow_page_copies()
         await self._record_streams()
+        await self._record_response_bodies()
         self._follow_pages()
         await self._start_failure_trace()
 
@@ -572,6 +677,50 @@ class Playwright(DriverInterface):
             str(event.get("data", "")), str(event.get("id", "")),
         )
 
+    async def _record_response_bodies(self) -> None:
+        """Capture fetch/XHR response bodies in-page without pausing headers, as a fallback if navigation evicts CDP's copy."""
+        try:
+            await self._context.expose_binding(self._BODY_BINDING, self._on_response_body)
+            await self._context.add_init_script(self._RESPONSE_BODY_RECORDER)
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] In-page response body capture is not enabled: %s", e)
+
+    def _on_response_body(self, source, event) -> None:
+        page = source.get("page") if isinstance(source, dict) else getattr(source, "page", None)
+        if page is None or not isinstance(event, dict):
+            return
+        method = event.get("method")
+        url = event.get("url")
+        status = event.get("status")
+        encoded = event.get("body")
+        if not (
+            isinstance(method, str) and isinstance(url, str)
+            and isinstance(status, int) and not isinstance(status, bool)
+            and isinstance(encoded, str)
+        ):
+            return
+        try:
+            body = b64decode(encoded, validate=True)
+        except ValueError:
+            return
+        if len(body) > BODY_LIMIT:
+            return
+        entries = self._captured_bodies.setdefault(page, deque(maxlen=200))
+        entries.append(((method.upper(), url, status), body))
+
+    def _take_captured_body(self, page: Page | None, response, *, expected: bytes | None = None) -> bytes | None:
+        if page is None:
+            return None
+        entries = self._captured_bodies.get(page)
+        if not entries:
+            return None
+        target = (response.request.method.upper(), response.url, response.status)
+        for index, (key, body) in enumerate(entries):
+            if key == target and (expected is None or body == expected):
+                del entries[index]
+                return body
+        return None
+
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
@@ -598,8 +747,9 @@ class Playwright(DriverInterface):
         self._watch_repeat_page(page)
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
+        page.on("response", self._on_response)
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -608,31 +758,92 @@ class Playwright(DriverInterface):
         if request.resource_type in self._CAPTURED_RESOURCES:
             self._started[request] = self._network.request_started(page)
 
-    async def _on_request_finished(self, request: Request):
+    def _on_response(self, response):
+        request = response.request
+        if request in self._started:
+            self._responses[request] = response
+
+    def _start_response_body(self, page: Page | None, response) -> asyncio.Task[bytes | None]:
+        return asyncio.Task(
+            self._read_response_body(page, response),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+
+    async def _read_response_body(self, page: Page | None, response) -> bytes | None:
+        try:
+            if body_skip_reason(response.headers, redirected=response.request.redirected_to is not None):
+                return None
+            raw = await response.body()
+            self._take_captured_body(page, response, expected=raw)
+            return raw
+        except PlaywrightError:
+            # A navigation may have evicted CDP's body; use the in-page copy captured before navigation.
+            return self._take_captured_body(page, response)
+
+    def _on_request_failed(self, request: Request):
+        self._started.pop(request, None)
+        self._forget_response(request)
+
+    def _forget_response(self, request: Request):
+        self._responses.pop(request, None)
+        self._cancel_response_body(self._response_bodies.pop(request, None))
+
+    @staticmethod
+    def _cancel_response_body(task: asyncio.Task[bytes | None] | None) -> None:
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _on_request_finished(self, request: Request):
+        # A finished request is the earliest point the body is safe to read; start the read before the
+        # connection delivers the next event, which can be the navigation that evicts it.
+        asyncio.Task(
+            self._on_request_finished_async(request),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+
+    async def _on_request_finished_async(self, request: Request):
         start = self._started.pop(request, None)
+        response = self._responses.pop(request, None)
         if start is None:
             return
-
-        async def describe() -> RawResponse | None:
-            response = await request.response()
-            if response is None:
-                return None
-
-            async def read() -> bytes | None:
-                try:
-                    return await response.body()
-                except PlaywrightError:
-                    return None
-
-            return RawResponse(
-                response.url, request.method, response.status,
-                await response.all_headers(), read, request.redirected_to is not None,
-            )
-
+        page = start.scope if isinstance(start.scope, Page) else None
+        body = (
+            self._start_response_body(page, response)
+            if response is not None
+            else self._response_bodies.pop(request, None)
+        )
         try:
-            await self._network.request_finished(start, describe)
+            await self._network.request_finished(
+                start, lambda: self._describe_response(request, response, body)
+            )
         except PlaywrightError:
             internal_logger.debug("[Playwright] A completed response was unavailable")
+        finally:
+            self._cancel_response_body(body)
+
+    @staticmethod
+    async def _describe_response(request: Request, response, body) -> RawResponse | None:
+        response = response or await request.response()
+        if response is None:
+            return None
+
+        async def read() -> bytes | None:
+            if body is not None:
+                try:
+                    return await body
+                except PlaywrightError:
+                    return None
+            try:
+                return await response.body()
+            except PlaywrightError:
+                return None
+
+        return RawResponse(
+            response.url, request.method, response.status,
+            await response.all_headers(), read, request.redirected_to is not None,
+        )
 
     def _on_console(self, message: ConsoleMessage):
         self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
@@ -690,9 +901,11 @@ class Playwright(DriverInterface):
                 if frame.page is page:
                     self._repeat_request_ended(request)
         self._network.close_scope(page)
+        self._captured_bodies.pop(page, None)
         for request, start in list(self._started.items()):
             if start.scope is page:
                 self._started.pop(request, None)
+                self._forget_response(request)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -2005,6 +2218,10 @@ class Playwright(DriverInterface):
         self._downloads.clear()
         self._network.clear()
         self._started.clear()
+        self._responses.clear()
+        self._captured_bodies.clear()
+        for request in list(self._response_bodies):
+            self._forget_response(request)
         self._clipboard_origins.clear()
         self._clipboard_used = False
         if self._repeat_requests is not None:

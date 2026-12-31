@@ -18,6 +18,10 @@ _MAX_PENDING = 200
 ReadBody = Callable[[str], bytes | None]
 
 
+class BodyReadPending(Exception):
+    """The source could not read a body now; the event stays pending for the wait to retry."""
+
+
 def is_number(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
 

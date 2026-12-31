@@ -28,6 +28,9 @@ const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
+const MAX_NETWORK_BODY_BYTES = 1000000;
+// Keep replies below the native protocol's 64 MiB limit with room for JSON framing and escaping.
+const MAX_NETWORK_TAKE_BYTES = 32 * 1024 * 1024;
 const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
@@ -1653,7 +1656,7 @@ async function unpinPageEvents(tabId) {
 
 function onDebuggerEvent(source, method, params) {
   if (method === 'Fetch.requestPaused') {
-    answerPaused(source, params);
+    answerPaused(source, params).catch(() => {});
     return;
   }
   if (NETWORK_EVENTS.has(method)) {
@@ -1685,7 +1688,7 @@ async function attachDebuggerSession(tabId) {
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
   const session = {
-    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, holds: new Map(), detaching: null,
+    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, fetchEnable: null, holds: new Map(), detaching: null,
   };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
@@ -1768,6 +1771,38 @@ function restoreHold(session, key, existing, hold, epoch) {
   else session.holds.delete(key);
 }
 
+// Read and remember each fetch/XHR body as its response arrives, before a navigation can clear Chrome's inspector cache.
+function fetchPatterns(session) {
+  const patterns = session.fetchEnable ? (session.fetchEnable.patterns || [{ urlPattern: '*' }]) : [];
+  if (!session.networkPinned) return patterns;
+  const responsePatterns = ['Fetch', 'XHR']
+    .filter((resourceType) => !patterns.some((pattern) => pattern.resourceType === resourceType && pattern.requestStage === 'Response'))
+    .map((resourceType) => ({ resourceType, requestStage: 'Response' }));
+  return [...patterns, ...responsePatterns];
+}
+
+async function syncFetch(session, { bestEffort = false } = {}) {
+  const patterns = fetchPatterns(session);
+  const command = patterns.length
+    ? cdpSend(session.target, 'Fetch.enable', { ...(session.fetchEnable || {}), patterns })
+    : cdpSend(session.target, 'Fetch.disable');
+  return bestEffort ? command.catch(() => {}) : command;
+}
+
+async function runHoldCommand(session, method, args) {
+  if (method === 'Fetch.enable' || method === 'Fetch.disable') {
+    const previous = session.fetchEnable;
+    session.fetchEnable = method === 'Fetch.enable' ? { ...(args || {}) } : null;
+    try {
+      return await syncFetch(session);
+    } catch (error) {
+      session.fetchEnable = previous;
+      throw error;
+    }
+  }
+  return cdpSend(session.target, method, args);
+}
+
 async function applyHold(target, session, { key, sig, data, commands, hold, epoch }) {
   const existing = session.holds.get(key);
   // Same commands are already in force (and some, like addVirtualAuthenticator, must not run twice); updated commands run.
@@ -1775,7 +1810,7 @@ async function applyHold(target, session, { key, sig, data, commands, hold, epoc
   if (hold) session.holds.set(key, { sig, data });
   else session.holds.delete(key);
   try {
-    for (const [method, args] of toRun) await cdpSend(target, method, args); // NOSONAR: the commands of a hold run in order.
+    for (const [method, args] of toRun) await runHoldCommand(session, method, args); // NOSONAR: the commands of a hold run in order.
     if (hold && !controlLive(epoch)) failPaused();
   } catch (error) {
     restoreHold(session, key, existing, hold, epoch);
@@ -1832,9 +1867,68 @@ function urlFits(pattern, url) {
   return ends.includes(url.length);
 }
 
+const TEXT_MEDIA_TYPES = ['text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded'];
+
+function pausedHeader(headers, lowerName) {
+  const header = Array.isArray(headers)
+    ? headers.find((item) => String(item.name).toLowerCase() === lowerName)
+    : null;
+  return header?.value === undefined ? '' : String(header.value);
+}
+
+function pausedBodyEligible(params) {
+  const status = params.responseStatusCode;
+  const method = String(params.request?.method || '').toUpperCase();
+  if (typeof status !== 'number' || method === 'HEAD' || status === 204 || status === 205 || status === 304) {
+    return false;
+  }
+  const headers = params.responseHeaders;
+  if (status >= 300 && status < 400 && pausedHeader(headers, 'location')) return false;
+  if (pausedHeader(headers, 'transfer-encoding').toLowerCase().includes('chunked')) return false;
+  // Require a finite declared Content-Length within the capture limit so open streams (e.g. NDJSON/SSE) are
+  // never held at the response stage waiting for EOF.
+  const rawLength = pausedHeader(headers, 'content-length').trim();
+  if (!/^\d+$/.test(rawLength)) return false;
+  const declared = Number(rawLength);
+  if (!Number.isSafeInteger(declared) || declared === 0 || declared > MAX_NETWORK_BODY_BYTES) return false;
+  const mediaType = pausedHeader(headers, 'content-type').split(';')[0].trim().toLowerCase();
+  if (mediaType.includes('text/event-stream')) return false;
+  return !mediaType || TEXT_MEDIA_TYPES.some((kind) => mediaType.includes(kind));
+}
+
+async function rememberPausedBody(source, params) {
+  const network = tabStates.get(source.tabId)?.network;
+  if (!network || !params.networkId || !network.requests.has(params.networkId) || !pausedBodyEligible(params)) return;
+  try {
+    const result = await cdpSend(source, 'Fetch.getResponseBody', { requestId: params.requestId });
+    if (!result || typeof result.body !== 'string') return;
+    if (bodyBytes(result.body, result.base64Encoded) > MAX_NETWORK_BODY_BYTES) return;
+    network.capturedBodies.set(params.networkId, result);
+    if (network.capturedBodies.size > MAX_NETWORK_EVENTS) {
+      network.capturedBodies.delete(network.capturedBodies.keys().next().value);
+    }
+  } catch {
+    // Chrome keeps no body for some responses; leave the later wait to report it.
+  }
+}
+
+async function answerResponsePaused(source, params) {
+  try {
+    await rememberPausedBody(source, params);
+  } finally {
+    await cdpSend(source, 'Fetch.continueResponse', { requestId: params.requestId })
+      .catch(() => cdpSend(source, 'Fetch.continueRequest', { requestId: params.requestId }).catch(() => {}));
+  }
+}
+
 // A request that fits a mock gets the run's answer, with the headers that let a page of another origin read it.
 // The preflight of such a request is allowed what it asks for, so the request itself is sent and gets the mock.
-function answerPaused(source, { requestId, request }) {
+async function answerPaused(source, params) {
+  const { requestId, request, resourceType } = params;
+  if ('responseStatusCode' in params || 'responseErrorReason' in params) {
+    await answerResponsePaused(source, params);
+    return;
+  }
   const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks')?.data || [];
   const mock = mocks.find((candidate) => urlFits(candidate.url, request.url));
   if (!mock) {
@@ -1895,11 +1989,15 @@ async function armNetwork(tabId, buffers) {
   let capture = null;
   try {
     await enableNetworkDomains(session, buffers);
+    await syncFetch(session);
     assertArmLive(session, epoch);
     const state = tabState(tabId);
     // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
     const nextSeq = state.network?.nextSeq ?? 0;
-    capture = { events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
+    capture = {
+      events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins,
+      received: new Map(), declared: new Map(), pendingBodies: new Set(), capturedBodies: new Map(),
+    };
     state.network = capture;
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
     assertArmLive(session, epoch, state, capture);
@@ -1929,6 +2027,7 @@ async function disarmNetwork(tabId) {
     if (!session.holds.has('network')) await cdpSend(session.target, 'Network.disable').catch(() => {});
     await cdpSend(session.target, 'Performance.disable').catch(() => {});
   }
+  await syncFetch(session, { bestEffort: true });
   touchDebugger(session);
 }
 
@@ -1944,12 +2043,84 @@ function keepNetworkEvent(tabId, method, params) {
   if (!network) return;
   // With allowed_origins, a request counts only when the page or frame that sent it is on the list: a tab that leaves
   // the list keeps none of what it sends there.
-  if (method === 'Network.requestWillBeSent') admitRequest(network, params);
+  if (method === 'Network.requestWillBeSent') {
+    admitRequest(network, params);
+    network.received.delete(params.requestId);
+    network.declared.delete(params.requestId);
+    network.capturedBodies.delete(params.requestId);
+  }
   if (!network.requests.has(params.requestId)) return;
-  network.events.push({ seq: network.nextSeq, method, params: networkParams(method, params) });
+  if (method === 'Network.responseReceived') network.declared.set(params.requestId, declaredBytes(params.response?.headers));
+  if (method === 'Network.dataReceived') {
+    const received = Number(params.dataLength);
+    if (Number.isFinite(received) && received > 0) {
+      network.received.set(params.requestId, (network.received.get(params.requestId) || 0) + received);
+    }
+  }
+  const event = { seq: network.nextSeq, method, params: networkParams(method, params) };
+  if (method === 'Network.loadingFinished') {
+    const bodyState = { done: false, value: null };
+    event.bodyState = bodyState;
+    const captured = network.capturedBodies.get(params.requestId);
+    network.capturedBodies.delete(params.requestId);
+    if (captured) {
+      bodyState.value = captured;
+      bodyState.done = true;
+    } else {
+      const pending = keepResponseBody(network, tabId, params);
+      if (pending) {
+        network.pendingBodies.add(pending);
+        pending.then((body) => {
+          bodyState.value = body;
+          bodyState.done = true;
+        }).finally(() => network.pendingBodies.delete(pending));
+      } else {
+        bodyState.done = true;
+      }
+    }
+  }
+  network.events.push(event);
   network.nextSeq += 1;
   if (network.events.length > MAX_NETWORK_EVENTS) network.events.shift();
-  if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') network.requests.delete(params.requestId);
+  if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+    network.requests.delete(params.requestId);
+    network.received.delete(params.requestId);
+    network.declared.delete(params.requestId);
+    network.capturedBodies.delete(params.requestId);
+  }
+}
+
+function declaredBytes(headers) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const name = Object.keys(headers).find((key) => key.toLowerCase() === 'content-length');
+  const value = name === undefined ? undefined : Number(headers[name]);
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function bodyBytes(body, base64Encoded) {
+  if (base64Encoded) {
+    const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
+  }
+  return new TextEncoder().encode(body).length;
+}
+
+// Capture a fetch/XHR body while Chrome still holds it: navigation can evict it before a wait reads it.
+function keepResponseBody(network, tabId, params) {
+  const requestId = params.requestId;
+  const received = network.received.get(requestId) || 0;
+  const declared = network.declared.get(requestId);
+  if (received > MAX_NETWORK_BODY_BYTES || (declared !== undefined && declared > MAX_NETWORK_BODY_BYTES)) {
+    return null;
+  }
+  const session = debuggerSessions.get(tabId);
+  if (!session?.networkEnabled) return null;
+  return cdpSend(session.target, 'Network.getResponseBody', { requestId })
+    .then((result) => {
+      if (!result || typeof result.body !== 'string') return null;
+      return bodyBytes(result.body, result.base64Encoded) > MAX_NETWORK_BODY_BYTES ? null : result;
+    })
+    .catch(() => null);
 }
 
 // Only what the run reads of each event: a request's initiator stack or post data can be large.
@@ -1968,13 +2139,42 @@ function responseBrief(response) {
   return response ? { url: response.url, status: response.status, headers: response.headers } : undefined;
 }
 
+function serializedBytes(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
 async function networkTake(params) {
   const tab = await resolveTab(params);
   const network = tabStates.get(tab.id)?.network;
-  if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0 };
+  if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0, pending: false, more: false };
   const since = Number(params.sinceSeq) || 0;
   network.events = network.events.filter((event) => event.seq >= since);
-  return { events: network.events.map(({ method, params: eventParams }) => ({ method, params: eventParams })), nextSeq: network.nextSeq };
+  const snapshot = network.events.slice();
+  const cursor = network.nextSeq;
+  const events = [];
+  let bytes = 32;
+  let nextSeq = since;
+  let pending = false;
+  let index = 0;
+  for (; index < snapshot.length; index += 1) {
+    const event = snapshot[index];
+    if (event.bodyState && !event.bodyState.done) {
+      pending = true;
+      break;
+    }
+    const kept = { method: event.method, params: event.params };
+    if (event.bodyState?.value) {
+      const body = event.bodyState.value;
+      kept.params = { ...event.params, body: body.body, base64Encoded: Boolean(body.base64Encoded) };
+    }
+    const size = serializedBytes(kept) + 1;
+    if (events.length && bytes + size > MAX_NETWORK_TAKE_BYTES) break;
+    events.push(kept);
+    bytes += size;
+    nextSeq = event.seq + 1;
+  }
+  if (!snapshot.length) return { events, nextSeq: cursor, pending: false, more: false };
+  return { events, nextSeq, pending, more: !pending && index < snapshot.length };
 }
 
 async function networkBody(params) {

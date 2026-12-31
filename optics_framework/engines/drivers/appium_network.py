@@ -16,7 +16,7 @@ from urllib3.exceptions import MaxRetryError, TimeoutError as HTTPTimeout
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
+from optics_framework.engines.drivers.cdp_responses import BodyReadPending, CdpResponses, decode_body, is_number
 
 _CDP_EXECUTE = "opticsExecuteCdp"
 _RECREATE = ("appium:recreateChromeDriverSessions", "recreateChromeDriverSessions")
@@ -55,7 +55,10 @@ def network_action(method):
             self._arm_network_capture()
             return method(self, *args, **kwargs)
         finally:
-            self._network_action_active = False
+            try:
+                self._finish_network_capture()
+            finally:
+                self._network_action_active = False
     return marked
 
 
@@ -98,11 +101,13 @@ def _timestamp(driver: WebDriver) -> float:
     return float(stamp)
 
 
-def _read_body(driver: WebDriver, request_id: str) -> bytes | None:
+def _read_body(driver: WebDriver, request_id: str, *, defer_failure: bool = False) -> bytes | None:
     try:
         return decode_body(execute_cdp(driver, "Network.getResponseBody", requestId=request_id))
     except WebDriverException as error:
         raise_if_session_dead(error)
+        if defer_failure:
+            raise BodyReadPending from error
         # Chrome evicts old bodies and does not retain every response.
         return None
     except (KeyError, AttributeError, TypeError, ValueError):
@@ -159,6 +164,17 @@ class AppiumNetwork:
         execute_cdp(driver, "Performance.enable")
         self._configured = scope
 
+    @property
+    def armed(self) -> bool:
+        return self._active is not None
+
+    def finish(self, driver: WebDriver) -> None:
+        """Read the bodies of the responses the action started while Chrome still holds them."""
+        scope = _target(driver)
+        if scope != self._active:
+            return
+        self._drain(driver, scope, monotonic() + 2.0, defer_failures=True)
+
     def wait(
         self, driver: WebDriver, url: str, method: str | None,
         status: int | None, timeout_s: float, deadline: float,
@@ -176,24 +192,39 @@ class AppiumNetwork:
             return self._capture.wait_sync(scope, url, method, status, timeout_s)
         return self._capture.wait_sync(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
 
-    def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
+    def _drain(
+        self, driver: WebDriver, scope: tuple[str, str, str], deadline: float, *, defer_failures: bool = False,
+    ) -> None:
+        failed: deque[dict[str, Any]] = deque()
         try:
             self._backlog.extend(_performance_log(driver))
             while self._backlog and monotonic() < deadline:
-                self._event(driver, scope, self._backlog[0])
+                record = self._backlog[0]
+                try:
+                    self._event(driver, scope, record, defer_failures=defer_failures)
+                except BodyReadPending:
+                    failed.append(self._backlog.popleft())
+                    continue
                 self._backlog.popleft()
         except TRANSPORT_TIMEOUTS as error:
             raise_if_session_dead(error)
             if monotonic() < deadline:
                 raise
+        finally:
+            self._backlog.extendleft(reversed(failed))
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
         _performance_log(driver)
         _timestamp(driver)
 
-    def _event(self, driver: WebDriver, scope: tuple[str, str, str], record: dict[str, Any]) -> None:
+    def _event(
+        self, driver: WebDriver, scope: tuple[str, str, str], record: dict[str, Any], *, defer_failures: bool = False,
+    ) -> None:
         parsed = _parse_event(scope, record)
         if parsed is not None:
             method, params, _ = parsed
-            self._responses.event(scope, method, params, lambda request_id: _read_body(driver, request_id))
+            self._responses.event(
+                scope, method, params,
+                lambda request_id: _read_body(driver, request_id, defer_failure=defer_failures),
+            )
