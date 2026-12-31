@@ -27,7 +27,7 @@ from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import (
-    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
+    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, print_report_error, project_uses_keywords, stops,
 )
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -123,6 +123,7 @@ class _Pool:
         self.attempt_of = {case.name: case.repeat["logical_case"] for case in self.plan if case.repeat}
         self.attempts: dict[str, Counter] = defaultdict(Counter)
         self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
+        self.report_failed = False
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
         self.devices: dict[Connection, _Device] = {}
         self.waiting: deque[_Device] = deque()
@@ -170,6 +171,8 @@ class _Pool:
                         self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
+                if self.report.write_failed:
+                    self._report_write_failure(self.report.output_path)
                 flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
                 elapsed = time.monotonic() - started
                 page = write_report(PoolRun(
@@ -186,7 +189,11 @@ class _Pool:
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
-        return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+        return not self.report_failed and bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+
+    def _report_write_failure(self, path: Path) -> None:
+        self.report_failed = True
+        print_report_error(path)
 
     def _abort_workers(self) -> None:
         """Close every worker's pipes on a pool exception and release every leased session so nothing leaks or hangs."""
@@ -301,6 +308,8 @@ class _Pool:
                 self._event(device, Event.model_validate(body[0]))
             case Ask.PROBLEM:
                 self._problem(device.name, *body)
+            case Ask.REPORT_FAILED:
+                self._report_write_failure(body[0])
             case Ask.TAKE:
                 self._settle(device)
                 device.assigned = None
