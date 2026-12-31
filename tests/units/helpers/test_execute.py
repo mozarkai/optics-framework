@@ -237,6 +237,31 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
+_DEEP = 500
+
+
+class TestAProjectYamlFileNestedTooDeep:
+
+    @pytest.mark.parametrize("file_name, text", [
+        ("api.yaml", "collections:\n  demo:\n    base_url: http://127.0.0.1:1\n    apis:\n      login:\n        endpoint: /login\n"
+                     "        request: {method: GET}\n        expected_result:\n          json_schema: "
+                     + '{"not": ' * _DEEP + "{}" + "}" * _DEEP + "\n"),
+        ("suite.yaml", "Elements:\n  start: " + "[" * _DEEP + "]" * _DEEP + "\n"),
+    ], ids=["api json_schema", "element value"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_the_file(self, tmp_path, monkeypatch, capsys, entry, file_name, text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / file_name).write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / file_name} nests too deep to read" in shown
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a

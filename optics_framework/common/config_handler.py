@@ -123,6 +123,8 @@ def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = 
     try:
         node = _checked_node(loader, name)
         return None if node is None else loader.construct_document(_text_kept(loader, node, set(keep_text), {}))
+    except RecursionError:
+        raise _nests_too_deep(name) from None
     finally:
         loader.dispose()
 
@@ -132,8 +134,14 @@ def compose_yaml(source: Any, name: str) -> yaml.Node | None:
     loader = _ProjectLoader(source, name)
     try:
         return _checked_node(loader, name)
+    except RecursionError:
+        raise _nests_too_deep(name) from None
     finally:
         loader.dispose()
+
+
+def _nests_too_deep(name: str) -> ProjectYamlError:
+    return ProjectYamlError(Code.E0501, message=f"{name} nests too deep to read. Flatten it, or split it into smaller files.")
 
 
 def _checked_node(loader: yaml.SafeLoader, name: str) -> yaml.Node | None:
