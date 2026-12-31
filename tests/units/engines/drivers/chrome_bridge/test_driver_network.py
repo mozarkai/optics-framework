@@ -33,6 +33,8 @@ class FakeNetwork:
         self.on_press: list[Any] = []
         self.click_result: dict[str, Any] = {}
         self.arm_error: FakeError | None = None
+        # Each closed tab and the tab that opened it.
+        self.closed: dict[int, int | None] = {}
 
     def send(self, tab: int, request_id: str, url: str = ORDERS, *, began: float | None = None, body: Any = '{"n": 2}',
              headers: dict[str, str] | None = None) -> None:
@@ -62,6 +64,9 @@ class FakeNetwork:
 
     def handler(self, method: str, params: dict[str, Any]) -> Any:
         tab = params.get("tabId")
+        if tab in self.closed:
+            opener = {} if self.closed[tab] is None else {"openerTabId": self.closed[tab]}
+            raise FakeError("no_tab", f"Tab {tab} is closed.", tabId=tab, **opener)
         if method == "tabs.active":
             return {"tab": {"id": 7, "title": "Shop", "url": "https://shop.test/"}}
         if method == "network.arm":
@@ -354,6 +359,7 @@ def test_deferred_events_from_a_timed_out_wait_are_cleared_by_the_next_action(br
 def test_a_popup_that_closes_before_arm_is_forgotten_without_killing_the_session(broker):
     network = FakeNetwork()
     network.click_result = {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+    network.on_press.append(lambda: network.send(7, "r1"))
 
     def handler(method: str, params: dict[str, Any]) -> Any:
         if method == "network.arm" and params.get("tabId") == 8:
@@ -366,7 +372,236 @@ def test_a_popup_that_closes_before_arm_is_forgotten_without_killing_the_session
         driver.press_element(BUTTON)
         # Session stays usable on the opener tab.
         assert driver.window_titles() == []
+        # The press still counts there.
+        response = driver.wait_for_response("/api/orders", None, None, 2)
         driver.terminate()
+
+    assert response["body"] == {"n": 2}
+
+
+SESSION = "https://shop.test/api/session"
+
+
+def _in_sign_in_popup(network: FakeNetwork, caps: dict[str, Any] = CAPTURE) -> Chrome:
+    """A run whose first press opened popup 8 from tab 7, and which is on the popup now."""
+    network.click_result = {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+    driver = Chrome({"capabilities": caps})
+    driver.launch_app()
+    driver.press_element(BUTTON)
+    network.click_result = {}
+    return driver
+
+
+@pytest.mark.parametrize("caps", [ATTACH, CAPTURE], ids=["without capture", "with capture"])
+def test_a_press_after_the_popup_closed_itself_goes_to_its_opener(broker, caps):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler) as host:
+        driver = _in_sign_in_popup(network, caps)
+        network.closed[8] = 7
+        driver.press_element(BUTTON)
+        driver.terminate()
+
+    assert sent(host, "page.click")[-1] == ("page.click", 7)
+
+
+@pytest.mark.parametrize("opener_asks", ["before the wait", "during the wait", "after a look at the opener", "on a press there"])
+def test_a_wait_after_the_popup_closed_itself_claims_the_openers_response(broker, opener_asks):
+    network = FakeNetwork()
+    takes = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take" and opener_asks == "during the wait":
+            takes.append(params["tabId"])
+            if len(takes) == 2:
+                network.closed[8] = 7
+            if len(takes) == 4:
+                network.send(7, "me", SESSION, body='{"signed_in": true}')
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = _in_sign_in_popup(network)
+        # Allow, in the popup: its answer closes the popup once the press is over, and the opener asks who signed in.
+        driver.press_element(BUTTON)
+        if opener_asks != "during the wait":
+            network.closed[8] = 7
+        if opener_asks == "on a press there":
+            network.on_press.append(lambda: network.send(7, "me", SESSION, body='{"signed_in": true}'))
+            driver.press_element(BUTTON)
+        elif opener_asks != "during the wait":
+            network.send(7, "me", SESSION, body='{"signed_in": true}')
+        if opener_asks == "after a look at the opener":
+            driver.page_source()
+        response = driver.wait_for_response("/api/session", None, None, 3)
+        driver.terminate()
+
+    assert response["body"] == {"signed_in": True}
+
+
+def test_back_on_the_opener_a_request_from_before_the_last_action_is_not_claimed(broker):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = _in_sign_in_popup(network)
+        # The opener polls while the run signs in; the press on Allow comes after it.
+        network.send(7, "poll", SESSION)
+        driver.press_element(BUTTON)
+        network.closed[8] = 7
+        with pytest.raises(OpticsError) as missed:
+            driver.wait_for_response("/api/session", None, None, 0.5)
+        driver.terminate()
+
+    assert (missed.value.code, "within 0.5s" in missed.value.message) == (Code.E0401, True)
+
+
+@pytest.mark.parametrize("popup_error", [None, FakeError("not_scriptable", "Cannot access a chrome:// URL")],
+                         ids=["the run reads the popup", "Chrome lets no extension debug the popup"])
+def test_the_response_to_the_press_that_opened_a_popup_is_claimed_once_when_the_popup_closes_itself(broker, popup_error):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1"))
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.arm" and params["tabId"] == 8 and popup_error is not None:
+            raise popup_error
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = _in_sign_in_popup(network)
+        network.closed[8] = 7
+        response = driver.wait_for_response("/api/orders", None, None, 2)
+        with pytest.raises(OpticsError) as again:
+            driver.wait_for_response("/api/orders", None, None, 0)
+        driver.terminate()
+
+    assert (response["body"], again.value.code) == ({"n": 2}, Code.E0401)
+
+
+def test_a_claimed_response_is_not_claimed_again_after_a_popup_no_action_opened_came_and_went(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1"))
+    notices: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        result = network.handler(method, params)
+        return {**result, "notices": [notices.pop()]} if method == "page.source" and notices else result
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        driver.wait_for_response("/api/orders", None, None, 2)
+        # The page opens a popup by itself, and the popup closes.
+        notices.append({"kind": "popup", "tabId": 8, "openerTabId": 7})
+        driver.page_source()
+        network.closed[8] = 7
+        with pytest.raises(OpticsError) as again:
+            driver.wait_for_response("/api/orders", None, None, 0)
+        network.send(7, "r2", body='{"n": 3}')
+        later = driver.wait_for_response("/api/orders", None, None, 2)
+        driver.terminate()
+
+    assert ("network.arm", 8) in sent(host)
+    assert (again.value.code, later["body"]) == (Code.E0401, {"n": 3})
+
+
+def test_a_request_the_first_page_sent_while_a_popup_opened_another_is_claimed_when_both_have_closed(broker):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = _in_sign_in_popup(network)
+        # The press in the popup makes the first page ask who signed in, then opens a second popup.
+        network.on_press.append(lambda: network.send(7, "me", SESSION, body='{"signed_in": true}'))
+        network.click_result = {"notices": [{"kind": "popup", "tabId": 9, "openerTabId": 8}]}
+        driver.press_element(BUTTON)
+        network.closed.update({8: 7, 9: 8})
+        response = driver.wait_for_response("/api/session", None, None, 2)
+        driver.terminate()
+
+    assert response["body"] == {"signed_in": True}
+
+
+def test_back_on_the_opener_after_an_action_on_a_popup_chrome_would_not_debug_the_wait_says_so(broker):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = _in_sign_in_popup(network)
+        # The opener polls before the last action, whose start Chrome did not tell.
+        network.send(7, "poll", SESSION)
+        network.arm_error = FakeError("not_scriptable", "Cannot access a chrome:// URL")
+        driver.press_element(BUTTON)
+        network.closed[8] = 7
+        driver.page_source()
+        with pytest.raises(OpticsError) as unknown:
+            driver.wait_for_response("/api/session", None, None, 0.5)
+        # The next action on the opener counts from its own start.
+        network.arm_error = None
+        network.on_press.append(lambda: network.send(7, "me", SESSION, body='{"signed_in": true}'))
+        driver.press_element(BUTTON)
+        response = driver.wait_for_response("/api/session", None, None, 2)
+        driver.terminate()
+
+    assert unknown.value.code == Code.E0105
+    assert "Cannot access a chrome:// URL" in unknown.value.message
+    assert response["body"] == {"signed_in": True}
+
+
+@pytest.mark.parametrize("refused", [{7}, {7, 8}], ids=["the opener", "the opener and the popup"])
+def test_a_wait_back_on_an_opener_chrome_would_not_debug_says_why_it_cannot_read_it(broker, refused):
+    network = FakeNetwork()
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.arm" and params["tabId"] in refused:
+            raise FakeError("not_scriptable", f"Chrome lets no extension debug tab {params['tabId']}.")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = _in_sign_in_popup(network)
+        network.closed[8] = 7
+        with pytest.raises(OpticsError) as why:
+            driver.wait_for_response("/api/session", None, None, 0.5)
+        driver.terminate()
+
+    assert why.value.code == Code.E0105
+    assert "Chrome lets no extension debug tab 7." in why.value.message
+
+
+def test_a_wait_on_a_tab_chrome_would_not_debug_says_when_the_browser_is_gone(broker):
+    network = FakeNetwork()
+    network.arm_error = FakeError("not_scriptable", "Cannot access a chrome:// URL")
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            raise FakeError("not_connected", "The browser is not connected.")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        with pytest.raises(OpticsError) as gone:
+            driver.wait_for_response("/api/orders", None, None, 0.5)
+        driver.terminate()
+
+    assert gone.value.code == Code.E0106
+
+
+@pytest.mark.parametrize("caps", [ATTACH, CAPTURE], ids=["without capture", "with capture"])
+def test_a_run_whose_only_tab_closed_fails_its_press_and_launches_again(broker, caps):
+    network = FakeNetwork()
+    active = [7, 9]
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "tabs.active":
+            return {"tab": {"id": active.pop(0), "title": "Shop", "url": "https://shop.test/"}}
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        driver = Chrome({"capabilities": caps})
+        driver.launch_app()
+        network.closed[7] = None
+        with pytest.raises(OpticsError) as gone:
+            driver.press_element(BUTTON)
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        driver.terminate()
+
+    assert gone.value.code == Code.E0106
+    assert sent(host, "page.click")[-1] == ("page.click", 9)
 
 
 def test_releasing_a_hold_cleans_remaining_tabs_and_retains_transient_failures_for_retry(broker):
