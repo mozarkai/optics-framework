@@ -27,6 +27,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
+    DIAGNOSTIC_KEYWORDS,
     TYPED_VALUE_PARAMS,
     Field,
     Focus,
@@ -35,6 +36,7 @@ from optics_framework.common.agent_core import (
     element_params,
     keyword_line,
     mask_typed_secret,
+    replay_policy,
     runner_params,
     secret_element,
     secret_hint,
@@ -156,6 +158,7 @@ class ActionResult:
     # history pane can render it as an indented child / muted thinking line.
     nl_child: bool = False
     nl_thinking: bool = False
+    advances_log_cursor: bool = False
 
 
 @dataclass
@@ -617,12 +620,19 @@ class LiveController:
         with trajectory.collecting_heals() as heals:
             result = self._attempt_combos(method, param_candidates, raw, func_name, params, start, store_as=store_as)
         self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)
-        if result.status is ActionStatus.PASS:
-            self._focus.moved(func_name, typing[1])
-            self._keep_stores(result.stored)
-            self.recorded.append((func_name, self._typed_params(method, func_name, params, typing, secret, store_as)))
-            self.saved = False
-            result.recorded = True
+        if result.status is not ActionStatus.PASS:
+            return result
+        self._focus.moved(func_name, typing[1])
+        policy = replay_policy(
+            func_name, stores_result=store_as is not None, advances_log_cursor=result.advances_log_cursor,
+        )
+        if policy == "skip":
+            return result
+        replay = ["since_last_call=true"] if policy == "cursor" else params
+        self._keep_stores(result.stored)
+        self.recorded.append((func_name, self._typed_params(method, func_name, replay, typing, secret, store_as)))
+        self.saved = False
+        result.recorded = True
         return result
 
     def _keep_stores(self, stored: dict[str, Optional[List[str]]], written: set[str] | None = None) -> None:
@@ -683,8 +693,10 @@ class LiveController:
             "check `optics list` or Tab-complete for the signature."
         )
 
-    def _run_single_combo(self, method: Callable[..., Any], combo: Tuple[str, ...], store_as: str | None = None) -> tuple[Any, str | None]:
-        """Run one combination; returns its value and strategy, raising E0401 for an error logged without a raise."""
+    def _run_single_combo(
+        self, method: Callable[..., Any], combo: Tuple[str, ...], store_as: str | None = None,
+    ) -> tuple[Any, str | None, bool]:
+        """Run one combination; return its value, strategy and whether it advanced the log cursor."""
         with keyword_outcome.capture() as outcome:
             positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
             value, _ = self.session.on_device(
@@ -692,7 +704,11 @@ class LiveController:
             )
         if outcome.silent is not None:
             raise OpticsError(Code.E0401, message=outcome.silent)
-        return value, outcome.strategy
+        advances_log_cursor = False
+        if method.__name__ in DIAGNOSTIC_KEYWORDS:
+            bound = inspect.signature(method).bind_partial(*positional, **keywords)
+            advances_log_cursor = utils.to_bool(bound.arguments.get("since_last_call"))
+        return value, outcome.strategy, advances_log_cursor
 
     def _attempt_combos(
         self, method: Callable[..., Any], param_candidates: List[List[str]],
@@ -704,7 +720,7 @@ class LiveController:
         kept: set[str] = set()
         keeping = test_context.step_stores.set(kept)
         try:
-            value, strategy = fallback.run(
+            value, strategy, advances_log_cursor = fallback.run(
                 param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'"
             )
         # Surfaced to the user, never crashes the controller.
@@ -732,6 +748,7 @@ class LiveController:
             message=self._start_notes(func_name),
             value=value,
             stored={name: held.get(name) for name in kept},
+            advances_log_cursor=advances_log_cursor,
         )
 
     def _start_notes(self, func_name: str) -> str | None:

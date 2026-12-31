@@ -44,7 +44,7 @@ class SessionLog:
 
     def __init__(self, kept: int = KEPT_RECORDS):
         self._records: deque[LogRecord] = deque(maxlen=kept)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # A drain can narrow the buffered history once the app is identified.
         self._added = 0
         self._read_to = 0
 
@@ -56,6 +56,18 @@ class SessionLog:
         """Add what ``fetch`` reads from a backend that hands each line out once, so two readers never split one read."""
         with self._lock:
             self._extend(fetch())
+
+    def retain(self, keep: Callable[[LogRecord], bool]) -> None:
+        """Filter buffered lines without moving unread lines across the last incremental read."""
+        with self._lock:
+            retained: deque[LogRecord] = deque(maxlen=self._records.maxlen)
+            first = self._added - len(self._records) + 1
+            for position, record in enumerate(self._records, first):
+                if keep(record):
+                    retained.append(record)
+                elif position > self._read_to:
+                    self._added -= 1
+            self._records = retained
 
     def read(self, since_last_call: bool) -> list[LogRecord]:
         """The kept lines, oldest first; with ``since_last_call`` only those added after the last such read."""

@@ -2,7 +2,7 @@
 import re
 from typing import Any, Optional
 
-from optics_framework.common.session_logs import LogRecord, log_record
+from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 
 # The log types each platform's Appium driver captures from the session's start, read in this order.
 LOG_TYPES = {"android": ("logcat",), "ios": ("syslog", "crashlog")}
@@ -71,17 +71,20 @@ class AppLogcat:
         self._pids: set[str] = set()
         self._seen = False
 
-    def lines(self, records: list[LogRecord], own_only: bool = False) -> list[LogRecord]:
+    def lines(self, records: list[LogRecord], history: SessionLog, own_only: bool = False) -> list[LogRecord]:
         """The app's lines of one read, in order; a process id learned anywhere in it counts from the start of the
         read, so the "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it,
         and stops counting after the line that says the process ended."""
         if own_only:
             return self._own_lines(records)
-        started = [self._started.search(record["message"]) for record in records]
+        started = [self._process(record["message"]) for record in records]
         pids = self._pids | {found.group(1) or found.group(2) for found in started if found}
-        self._seen = self._seen or bool(pids)
         if not self._seen:
-            return records
+            if not pids:
+                return records
+            # Earlier polls may have buffered unscoped lines, including the start of this crash.
+            history.retain(lambda record: self._is_the_apps(record["message"], pids))
+            self._seen = True
         kept = []
         for record, found in zip(records, started):
             if found:
@@ -92,6 +95,16 @@ class AppLogcat:
         self._pids = pids
         return kept
 
+    def _process(self, line: str) -> re.Match[str] | None:
+        """Only ActivityManager starts and a crash report from its own writer identify an app process."""
+        found = self._started.search(line)
+        if not found:
+            return None
+        started, crashed = found.groups()
+        if (started and _tag(line) == "ActivityManager") or (crashed and crashed == _writer(line)):
+            return found
+        return None
+
     def _own_lines(self, records: list[LogRecord]) -> list[LogRecord]:
         """Only the lines the app's processes wrote, for a reader that must not see another app's. An id from "Start
         proc" counts only on ActivityManager's line, and from that line on, since before it the id may still have been
@@ -101,11 +114,10 @@ class AppLogcat:
         pids, kept = set(self._pids), set()
         for index, record in enumerate(records):
             line = record["message"]
-            found = self._started.search(line)
-            started, crashed = (found.group(1), found.group(2)) if found else (None, None)
-            if (started and _tag(line) == "ActivityManager") or (crashed and crashed == _writer(line)):
-                pids.add(started or crashed)
-                kept.update(_crash_report(records, index) if crashed else ())
+            if found := self._process(line):
+                pids.add(found.group(1) or found.group(2))
+                if found.group(2):
+                    kept.update(_crash_report(records, index))
             if _writer(line) in pids:
                 kept.add(index)
             self._end(line, pids)

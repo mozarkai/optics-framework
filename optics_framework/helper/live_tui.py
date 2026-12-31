@@ -67,7 +67,8 @@ Optics Live — command reference
       enter_text ${username} "hello world"
 
   The target (appium/selenium/playwright/…) comes from the project's config.yaml.
-  Recording is always on — every successful action is buffered. Use /save to persist.
+  Use /save to write successful steps to your suite. Plain Get Logs reads only display logs.
+  Get Logs with store_as or since_last_call=true is saved for replay.
 
 Natural-language mode (Ctrl-N)
   Toggle AI mode and type an instruction in plain English, e.g.
