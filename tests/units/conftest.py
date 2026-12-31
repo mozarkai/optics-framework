@@ -26,6 +26,7 @@ def fake_time(monkeypatch):
 
 TOOL = """#!/bin/sh
 echo "${0##*/} $*" >> "$FAKE_TOOL_LOG"
+case " $* " in *" ${FAKE_TOOL_REFUSES:-no such argument} "*) echo "Usage: ${0##*/} OPTIONS"; exit 2 ;; esac
 printf '%s' "$FAKE_TOOL_OUTPUT"
 exit "${FAKE_TOOL_STATUS:-0}"
 """
@@ -46,15 +47,17 @@ def tool_folder(tmp_path_factory):
 
 @pytest.fixture
 def tools(request, tmp_path, monkeypatch):
-    """Fake device and installer tools on PATH. ``reply(output, status, installed)`` sets what each prints and exits
-    with, or leaves them off PATH, and returns a function that lists the command lines they ran."""
+    """Fake device and installer tools on PATH. ``reply(output, status, installed, refuses)`` sets what each prints and
+    exits with, or leaves them off PATH. A tool given the argument ``refuses`` prints its usage and exits 2 instead.
+    Returns a function that lists the command lines they ran."""
     ran = tmp_path / "ran"
 
-    def reply(output="", status=0, installed=True):
+    def reply(output="", status=0, installed=True, refuses=""):
         monkeypatch.setenv("PATH", str(request.getfixturevalue("tool_folder") if installed else tmp_path))
         monkeypatch.setenv("FAKE_TOOL_LOG", str(ran))
         monkeypatch.setenv("FAKE_TOOL_OUTPUT", output)
         monkeypatch.setenv("FAKE_TOOL_STATUS", str(status))
+        monkeypatch.setenv("FAKE_TOOL_REFUSES", refuses)
         return lambda: ran.read_text().splitlines() if ran.exists() else []
     return reply
 
