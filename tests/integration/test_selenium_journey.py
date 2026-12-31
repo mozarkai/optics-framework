@@ -309,6 +309,30 @@ def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(serv
     assert dict(zip(PINNED_SHOWN, shown)) == PINNED_SHOWN
 
 
+def test_an_iphone_web_session_reads_what_a_form_shows(monkeypatch, server_url):
+    """Chrome stands in for Safari: it runs the page scripts of the Appium driver's session."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from tests.units.fake_appium import AppiumServer, started_driver
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    try:
+        browser.execute_script("""document.body.innerHTML = `
+            <select><option value="us">United States</option><option value="in" selected>India</option></select>
+            <textarea>old</textarea><input value="Pune"><p>Total</p><span></span>`""")
+        browser.execute_script("document.querySelector('textarea').value = 'typed'")
+        phone = started_driver(monkeypatch, AppiumServer({"page script": browser.execute_script}), {
+            "platformName": "iOS", "appium:automationName": "XCUITest", "browserName": "Safari"})
+        shown = {tag: phone.get_text_element(browser.find_element("css selector", tag))
+                 for tag in ("select", "textarea", "input", "p", "span")}
+    finally:
+        browser.quit()
+    assert shown == {"select": "in", "textarea": "typed", "input": "Pune", "p": "Total", "span": ""}
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
