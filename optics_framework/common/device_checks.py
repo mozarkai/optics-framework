@@ -4,7 +4,7 @@ import re
 
 from optics_framework.common.error import Code, OpticsError
 
-_COUNTED = re.compile(r"(?P<text>.+?):\s*(?P<how>exactly|at most|at least)\s+(?P<count>\d+)", re.IGNORECASE)
+_COUNTED = re.compile(r"(?P<text>.+?):\s*(?P<how>exactly|at most|at least)\s+(?P<count>\d+)", re.IGNORECASE | re.DOTALL)
 _SAME = "same"
 _COMPARE = {"exactly": operator.eq, "at most": operator.le, "at least": operator.ge}
 
@@ -15,14 +15,16 @@ def judge(rule: str, values: dict[str, str]) -> tuple[bool, str]:
     ``rule`` is ``<text>: exactly <n>``, ``<text>: at most <n>``, ``<text>: at least <n>``, which count the devices
     whose value is ``<text>``, or ``same``, which every device's value must be."""
     said = _said(values)
+    # A value often comes from the screen with a trailing newline or tab; the rule's own text is read stripped.
+    plain = [(value or "").strip() for value in values.values()]
     if rule.strip().casefold() == _SAME:
-        return len(set(values.values())) <= 1, said
+        return len(set(plain)) <= 1, said
     counted = _COUNTED.fullmatch(rule.strip())
     if counted is None:
         raise OpticsError(Code.E0403, message=(
             f"'{rule}' is not a rule across devices. Write '<value>: exactly <n>', '<value>: at most <n>', "
             "'<value>: at least <n>' or 'same'."))
-    have = sum(1 for value in values.values() if value == counted["text"].strip())
+    have = plain.count(counted["text"].strip())
     return _COMPARE[counted["how"].casefold()](have, int(counted["count"])), said
 
 
