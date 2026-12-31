@@ -12,6 +12,7 @@ from lxml import etree
 
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.text_match import token_spans
 
 CELL_W = 10
 CELL_H = 20
@@ -626,8 +627,7 @@ class Screen3270:
         exact = [item for item in items if getter(item).casefold() == t_low]
         if exact or strict or not target:
             return exact
-        partial = [item for item in items if t_low in getter(item).casefold()]
-        return partial or [item for item in items if utils.compare_text(getter(item), target, strict=False)]
+        return [item for item in items if utils.compare_text(getter(item), target, strict=False)]
 
     def _locate_pf_key(self, target: str, *, strict: bool) -> list[PFKey]:
         if not target:
@@ -681,27 +681,24 @@ class Screen3270:
                 return exact
         if strict:
             return []
-        return self._containing(visible, query) or self._locate_in_lines(query) or self._loose_match(
-            visible, lambda f: f.text, query, strict=False
-        )
-
-    @staticmethod
-    def _containing(fields: list[Field3270], query: str) -> list[Field3270]:
-        """The fields whose text is ``query``, else those that contain it."""
-        q_low = query.casefold()
-        return [f for f in fields if f.text.casefold() == q_low] or [f for f in fields if q_low in f.text.casefold()]
+        return self._loose_match(visible, lambda f: f.text, query, strict=False) or self._locate_in_lines(query)
 
     def _locate_in_lines(self, query: str) -> list[Field3270]:
-        """The phrase as a region of a screen row, for text that runs across fields; blanks match any run of blanks."""
+        """The phrase as a region of a screen row, for text that runs across fields: whole words, where blanks match
+        any run of blanks."""
         words = query.split()
         if not words:
             return []
         phrase = re.compile(r"\s+".join(map(re.escape, words)), re.IGNORECASE)
-        return [
-            self._region(row, hit.start() + 1, row, hit.end())
-            for row, line in enumerate(self.lines, start=1)
-            for hit in phrase.finditer(line)
-        ]
+        regions = []
+        for row, line in enumerate(self.lines, start=1):
+            if not phrase.search(line):
+                continue
+            spans = list(token_spans(line))
+            ends = {end for _, end in spans}
+            hits = (phrase.match(line, start) for start, _ in spans)
+            regions += [self._region(row, hit.start() + 1, row, hit.end()) for hit in hits if hit and hit.end() in ends]
+        return regions
 
     def render_bgr(self, cell_w: int = CELL_W, cell_h: int = CELL_H) -> np.ndarray:
         """Render the masked 3270 screen to a BGR image with non-black CRT background."""
