@@ -175,7 +175,8 @@ class TestFailOnScreenError:
         assert ended == [record("test_case", "T", FAIL, "ERR_91: The issuer is down; ERR_5: Busy", code="ERR_91", extra=TEST)]
         assert [(error["error_code"], error["test_case"]) for error in detected] == [("ERR_91", "T"), ("ERR_5", "T")]
         assert self.runner.session.test_cases.state == State.COMPLETED_FAILED
-        assert self.runner.result_printer.test_state["T"].status == "FAIL"
+        shown = self.runner.result_printer.test_state["T"]
+        assert (shown.status, shown.reason) == ("FAIL", "ERR_91: The issuer is down; ERR_5: Busy")
 
     async def test_a_dry_run_does_not_look_at_the_screen(self, run):
         [passed], written = await run("Busy", dry=True)

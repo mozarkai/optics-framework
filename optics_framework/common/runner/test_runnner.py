@@ -938,11 +938,13 @@ class TestRunner(Runner):
             self._record_detected_errors(errors, stamp, self.session.config.execution_output_path)
         return errors
 
-    def _fail_on_screen_errors(self, test_case: TestCaseNode) -> bool:
+    def _fail_on_screen_errors(self, test_case: TestCaseNode, result: TestCaseResult) -> bool:
         """Make the errors on the final screen the reason ``test_case`` failed; whether there were any."""
         errors = self._screen_errors_after(test_case)
         if errors:
-            self._note_failure(screen_error_reason(errors), errors[0]["error_code"])
+            result.reason = screen_error_reason(errors)
+            self._note_failure(result.reason, errors[0]["error_code"])
+            self._last_failure_device = errors[0].get("device")
         return bool(errors)
 
     async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
@@ -1130,7 +1132,7 @@ class TestRunner(Runner):
         # A device whose session died has no screen to read.
         if dry_run or (not passed and self._last_failure_status is EventStatus.ERROR):
             return passed
-        return not self._fail_on_screen_errors(case) and passed
+        return not self._fail_on_screen_errors(case, result) and passed
 
     async def _run_case_modules(
         self, case: TestCaseNode, result: TestCaseResult, dry_run: bool,
