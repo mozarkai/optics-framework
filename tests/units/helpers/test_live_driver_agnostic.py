@@ -95,7 +95,7 @@ class TestApiOnlyLiveMode:
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(200)
+                self.send_response(404 if self.path == "/gone" else 200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(b'{"ok": true}')
@@ -127,6 +127,13 @@ class TestApiOnlyLiveMode:
                                     method: GET
                                   expected_result:
                                     expected_status: 200
+                                gone:
+                                  name: "Gone"
+                                  endpoint: "/gone"
+                                  request:
+                                    method: GET
+                                  expected_result:
+                                    expected_status: 200
                         """
                     )
                 )
@@ -135,6 +142,8 @@ class TestApiOnlyLiveMode:
                     "Modules:\n"
                     "  - CallPing:\n"
                     "      - Invoke API health.ping\n"
+                    "  - Gone:\n"
+                    "      - Invoke API health.gone\n"
                     "  - Tap:\n"
                     "      - Press Element login\n"
                 )
@@ -158,6 +167,8 @@ class TestApiOnlyLiveMode:
 
                 cond_res = ctrl.run_keyword("condition True CallPing")
                 assert cond_res.status == live_mod.ActionStatus.PASS
+                assert ctrl.run_keyword("condition Gone CallPing").status == live_mod.ActionStatus.PASS
+                assert ctrl.run_keyword("condition !Gone CallPing").status == live_mod.ActionStatus.PASS
 
                 api_res = ctrl.run_keyword("invoke_api health.ping")
                 assert api_res.status == live_mod.ActionStatus.PASS
