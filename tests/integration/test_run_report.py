@@ -55,10 +55,10 @@ def _run(tmp_path, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Ele
 
 @pytest.fixture
 def run_with(tmp_path, cli):
-    def run(runner: str, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Element]:
+    def run(runner: str, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Element, str]:
         _project(tmp_path, test_cases)
-        passed = cli("execute", str(tmp_path), "--runner", runner, "--output", "none").returncode == 0
-        return passed, *_report(tmp_path)
+        result = cli("execute", str(tmp_path), "--runner", runner, "--output", "plain")
+        return result.returncode == 0, *_report(tmp_path), result.stdout
     return run
 
 
@@ -67,7 +67,7 @@ _RUNNERS = pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 
 @_RUNNERS
 def test_failed_suite_setup_skips_every_test_but_runs_the_suite_teardown(run_with, runner):
-    passed, cases, suite = run_with(runner, (
+    passed, cases, suite, _ = run_with(runner, (
         "Suite Setup,Break\n"
         "Test Setup,Pass\n"
         "TC One,Pass\n"
@@ -93,7 +93,7 @@ def test_failed_suite_setup_skips_every_test_but_runs_the_suite_teardown(run_wit
 
 @_RUNNERS
 def test_failed_test_setup_skips_only_its_test_and_still_runs_its_teardown(run_with, runner):
-    passed, cases, _ = run_with(runner, (
+    passed, cases, _, printed = run_with(runner, (
         "Test Setup,Break\n"
         "TC One,Pass\n"
         "TC Two,Pass\n"
@@ -104,6 +104,7 @@ def test_failed_test_setup_skips_only_its_test_and_still_runs_its_teardown(run_w
         assert cases[f"Test Setup ({test})"].get("status") == "FAIL"
         assert cases[test].get("status") == "NOT_RUN"
         assert cases[test].find("skipped").get("message", "").startswith("Setup failed: 'Not A Keyword' is not a keyword.")
+        assert f'test case "{test}": Setup failed: \'Not A Keyword\' is not a keyword.' in printed
         assert cases[f"Test Teardown ({test})"].get("status") == "PASS"
 
 
