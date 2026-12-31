@@ -62,6 +62,26 @@ def _accepted(fields: dict[str, Any]) -> bool:
     return True
 
 
+def _with_enabled(sources: list[dict[str, DependencyConfig]], names: list[str]) -> list[dict[str, DependencyConfig]]:
+    """The sources with ``names`` enabled first, in that order, then every other entry disabled; each keeps its settings.
+
+    The editor shows only the enabled names, so a source left out of the answer is turned off, not deleted.
+    Each typed name takes the next entry of that name not yet taken, an enabled one first, since a config
+    may list one source twice (a local and a cloud Appium); a name with no entry left gets an empty one.
+    """
+    left = [(name, details) for item in sources for name, details in item.items()]
+    named: list[dict[str, DependencyConfig]] = []
+    for name in names:
+        matches = [(entry_name, details) for entry_name, details in left if entry_name == name]
+        if matches:
+            taken = next((match for match in matches if match[1].enabled), matches[0])
+            left.remove(taken)
+            named.append({name: taken[1].model_copy(update={"enabled": True})})
+        else:
+            named.append({name: DependencyConfig(enabled=True)})
+    return named + [{name: details.model_copy(update={"enabled": False})} for name, details in left]
+
+
 def _warn(warning: str | None) -> None:
     if warning:
         print(f"Warning: {warning}", file=sys.stderr)
@@ -264,10 +284,7 @@ class ProjectConfigTUI(App):
                 parsed = ast.literal_eval(new_value)
                 if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
                     raise ValueError("Must be a list of strings")
-                # Each entry must be keyed by the actual source name (e.g. "appium"),
-                # not the literal "name" — otherwise every source collapses to one
-                # unresolvable key.
-                sources = [{source: DependencyConfig(enabled=True)} for source in parsed]
+                sources = _with_enabled(current_value, parsed)
                 # The whole config is checked, so a driver enabled beside a devices block is refused before a save.
                 config_from({**self.config.model_dump(), key: sources})
                 self._set(key, sources)
