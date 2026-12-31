@@ -11,6 +11,7 @@ from rich.panel import Panel
 from rich.progress import Progress, TaskID
 from rich.console import Group
 from rich import get_console
+from optics_framework.common.keyword_outcome import lookup_text
 from optics_framework.common.logging_config import mask_secret_values, mask_secrets, quiet_console_logs, restore_console_logs, session_secrets
 
 
@@ -35,6 +36,8 @@ class KeywordResult(BaseModel):
     warning: str = ""
     # What store_as kept, masked, so reports show the value per step.
     stored: dict[str, str] = Field(default_factory=dict)
+    # Seconds each locate strategy spent looking, shown beside the step in the tree.
+    lookup_s: dict[str, float] = Field(default_factory=dict)
 
 
 class ModuleResult(BaseModel):
@@ -129,6 +132,8 @@ class TerminalWidthProvider:
 
 class TreeResultPrinter(IResultPrinter):
     _instance: Optional["TreeResultPrinter"] = None
+    SEPARATOR = " | "
+    ELAPSED_WIDTH = STATUS_WIDTH = 10
     STATUS_COLORS: Dict[str, str] = {
         "NOT RUN": "grey50",
         "RUNNING": "yellow",
@@ -176,17 +181,19 @@ class TreeResultPrinter(IResultPrinter):
         self.task_id = self.progress.add_task(
             "Running tests", total=max(1, total_test_cases))
 
+    @staticmethod
+    def _name_width(width: int, level: int) -> int:
+        """What a row has left for its name after the indentation, elapsed and status columns."""
+        fixed_fields_width = len(TreeResultPrinter.SEPARATOR) * 2 + TreeResultPrinter.ELAPSED_WIDTH + TreeResultPrinter.STATUS_WIDTH
+        return width - level * 4 - fixed_fields_width - 2
+
     def create_label(
         self, display_name: str, elapsed: str, status: str, level: int, suffix: str = "", *, width: int | None = None
     ) -> Text:
         """One row of the tree; a name too long for the row is cut, and its suffix stays when the row has room for it."""
         if width is None:
             width = self.terminal_width_provider.get_terminal_width()
-        ELAPSED_WIDTH, STATUS_WIDTH = 10, 10
-        SEPARATOR = " | "
-        FIXED_FIELDS_WIDTH = len(SEPARATOR) * 2 + ELAPSED_WIDTH + STATUS_WIDTH
-        indentation_width = level * 4
-        name_width = width - indentation_width - FIXED_FIELDS_WIDTH - 2
+        name_width = self._name_width(width, level)
 
         label = display_name + suffix
         room = name_width - 3 - len(suffix)
@@ -197,14 +204,14 @@ class TreeResultPrinter(IResultPrinter):
         else:
             name_part = label[:max(name_width - 3, 0)] + "..."
         elapsed_part = "..." + \
-            elapsed[-7:] if len(elapsed) > ELAPSED_WIDTH else elapsed.rjust(ELAPSED_WIDTH)
-        status_part = status.center(STATUS_WIDTH)
+            elapsed[-7:] if len(elapsed) > self.ELAPSED_WIDTH else elapsed.rjust(self.ELAPSED_WIDTH)
+        status_part = status.center(self.STATUS_WIDTH)
 
         return Text.assemble(
             Text(name_part, style="bold"),
-            SEPARATOR,
+            self.SEPARATOR,
             Text(elapsed_part, style="cyan"),
-            SEPARATOR,
+            self.SEPARATOR,
             Text(status_part, style=self.STATUS_COLORS.get(status, "white"))
         )
 
@@ -260,8 +267,7 @@ class TreeResultPrinter(IResultPrinter):
                 module_node = test_case_node.add(self.create_label(
                     module.name, module.elapsed, module.status, 1, module.on_device, width=width))
                 for keyword in module.keywords:
-                    module_node.add(self.create_label(
-                        keyword.resolved_name, keyword.elapsed, keyword.status, 2, width=width))
+                    self._add_keyword_row(module_node, keyword, width)
 
         completed = sum(1 for tc in self._display_cases.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])
@@ -278,6 +284,17 @@ class TreeResultPrinter(IResultPrinter):
         renderables = [self.progress, tree, summary_panel]
         renderables.extend(panel for panel in (self._warning_panel(), self._failure_panel()) if panel is not None)
         return Group(*renderables)
+
+    def _add_keyword_row(self, module_node: Tree, keyword: KeywordResult, width: int) -> None:
+        """A step's row, with its lookup times beside the name, or under it when that leaves the name too little."""
+        lookups = f"[{lookup_text(keyword.lookup_s)}]" if keyword.lookup_s else ""
+        suffix = f"  {lookups}" if lookups else ""
+        name_width = self._name_width(width, 2)
+        below = bool(suffix) and len(keyword.resolved_name + suffix) > name_width and name_width - len(suffix) < 20
+        step_node = module_node.add(self.create_label(
+            keyword.resolved_name, keyword.elapsed, keyword.status, 2, "" if below else suffix, width=width))
+        if below:
+            step_node.add(Text(lookups, style="bold"))
 
     def _copy_case(self, source: TestCaseResult) -> None:
         """Copy the case structure once and index its display rows by runner object identity."""

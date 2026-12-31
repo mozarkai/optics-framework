@@ -151,3 +151,35 @@ def test_tree_lists_what_a_dry_run_warns_of_on_a_step_that_passed(manual_tree, c
     assert "Buy a ticket › Checkout on phone › Press Element" in output
     assert step.warning in output
     assert "Failures" not in output
+
+
+@pytest.mark.parametrize(("columns", "timed", "beside"), [
+    (120, True, True),
+    (97, True, True),  # the narrowest row that still leaves the name 20 columns beside the timings
+    (96, True, False),
+    (80, True, False),
+    (77, True, False),
+    (60, True, False),
+    (80, False, False),
+])
+def test_tree_keeps_the_step_name_and_its_lookup_times_on_a_narrow_terminal(
+        manual_tree, checkout_case, columns, timed, beside):
+    printer, width, refresh, _ = manual_tree
+    case, _, step = checkout_case
+    times = "[Text 0.412s, OCR 1.020s, Image 0.123s]"
+    step.resolved_name = "Press Element (//android.widget.Button[@content-desc='Confirm and pay'])"
+    step.lookup_s = {"Text": 0.412, "OCR": 1.02, "Image": 0.123} if timed else {}
+    width.width = columns
+    printer.test_state = {case.name: case}
+    printer.start_run(1)
+    printer.start_live()
+
+    lines = refresh().splitlines()
+    tree = lines[lines.index("Test Suite"):next(i for i, line in enumerate(lines) if line.startswith("\u256d"))]
+    rows = [line.rstrip() for line in tree if line.strip()]
+    at = next(i for i, row in enumerate(rows) if "Press Element" in row)
+
+    assert all(len(row) <= columns for row in rows), rows
+    assert (times in rows[at]) is beside, rows
+    below = rows[at + 1:]
+    assert [row.split("\u2500\u2500 ")[-1] for row in below] == ([times] if timed and not beside else []), rows
