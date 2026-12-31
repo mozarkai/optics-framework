@@ -1574,6 +1574,19 @@ def test_quoted_text_matches_only_the_whole_text(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
+@pytest.mark.parametrize(("step", "passes"), [
+    pytest.param("Press Element,Save", True, id="a-word-of-save-changes"),
+    pytest.param("Assert Presence,4041 placed,1", True, id="words-side-by-side"),
+    pytest.param("Press Element,Pin", False, id="pin-in-unpin"),
+    pytest.param("Press Element,PIN", False, id="pin-in-unpin-shown-in-capitals"),
+    pytest.param("Assert Presence,successful,1", False, id="successful-in-unsuccessful"),
+    pytest.param("Assert Presence,404,1", False, id="404-in-4041"),
+])
+def test_unquoted_text_matches_whole_words_only(tmp_path, step, passes):
+    project = _project(tmp_path, [f"Launch App,{(FIXTURE / 'locators.html').as_uri()}", step])
+    assert run_project(project, use_printer=False) is passes
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [

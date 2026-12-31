@@ -1,7 +1,7 @@
 """Find web elements for the Selenium element sources."""
 
 import time
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException, WebDriverException
 from selenium.webdriver.common.by import By
@@ -20,6 +20,16 @@ _VISIBLE_FLAGS = (
     ".map((shown, i) => shown || (fileInputs && els[i].matches('input[type=file]')));"
 )
 _POLL_INTERVAL_S = 0.25
+# The texts a partial query found its value in: an element's own text nodes, or a link's rendered text.
+_OWN_TEXT_JS = "return arguments[0].map((el) => Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.nodeValue));"
+_LINK_TEXT_JS = "return arguments[0].map((el) => [el.innerText]);"
+
+
+class _Query(NamedTuple):
+    by: str
+    selector: str
+    words: str = ""  # a partial query keeps a match only when one of its texts, read by texts_js, holds these words whole
+    texts_js: str = ""
 
 
 def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True, on_screen: bool = False, timeout_s: float = 0.0) -> Any:
@@ -59,9 +69,12 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
+def _matches(webdriver: Any, query: _Query, visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
     try:
-        matches = webdriver.find_elements(*query)
+        matches = webdriver.find_elements(query.by, query.selector)
+        if query.words and matches:
+            texts = webdriver.execute_script(query.texts_js, matches)
+            matches = [match for match, own in zip(matches, texts) if any(utils.compare_text(text, query.words) for text in own)]
         if visible_only and matches:
             flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen, file_inputs)
             matches = [match for match, shown in zip(matches, flags) if shown]
@@ -70,26 +83,27 @@ def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_scre
     return matches
 
 
-def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
+def _queries(element: str, strict: bool) -> list[_Query]:
     """The lookups ``element`` may mean, most specific first."""
     element_type = utils.determine_element_type(element)
     if element_type == "CSS":
-        return [(By.CSS_SELECTOR, utils.without_prefix(element, "css="))]
+        return [_Query(By.CSS_SELECTOR, utils.without_prefix(element, "css="))]
     if element_type == "XPath":
-        return [(By.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))]
+        return [_Query(By.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))]
     if element_type != "Text":
         return []
     value = utils.without_prefix(element, "text=")
     literal = utils.xpath_literal(value)
     # A string function given text() reads only the first text node (the whitespace before an icon, or the words
     # before an inline child), so each text node is tested on its own.
-    exact = (By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={literal}]]")
+    exact = _Query(By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={literal}]]")
     if strict:
         return [exact]
     return [
-        exact, (By.XPATH, f"{_RENDERED}[text()[contains(., {literal})]]"),
-        (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
-        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
+        exact, _Query(By.XPATH, f"{_RENDERED}[text()[contains(., {literal})]]", value, _OWN_TEXT_JS),
+        _Query(By.ID, value), _Query(By.NAME, value), _Query(By.CLASS_NAME, value), _Query(By.TAG_NAME, value),
+        _Query(By.LINK_TEXT, value), _Query(By.PARTIAL_LINK_TEXT, value, value, _LINK_TEXT_JS),
+        _Query(By.CSS_SELECTOR, value), _Query(By.XPATH, value),
     ]
 
 
