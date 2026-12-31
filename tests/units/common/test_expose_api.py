@@ -517,15 +517,14 @@ def _healthcheck_path(service: str) -> str:
     return urlsplit(next(part for part in command if part.startswith("http"))).path
 
 
-# Only the images that install this repository's wheel: app and mcp install the release their Dockerfiles pin.
-@pytest.mark.parametrize("service", ["dev"])
+@pytest.mark.parametrize("service", ["app", "dev"])
 def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, client, service):
     """The healthcheck runs ``curl -f``, which fails on any status of 400 or more."""
     path = _healthcheck_path(service)
     healthy = client.get(path).status_code
     monkeypatch.setattr(expose_api.server_state, "draining", True)
 
-    assert (healthy, client.get(path).status_code >= 400) == (200, True)
+    assert (healthy, client.get(path).status_code) == (200, 503)
 
 
 def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):
