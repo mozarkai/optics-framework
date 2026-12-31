@@ -113,6 +113,12 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
     # Under a content type that is not JSON, the text is the body.
     pytest.param({}, {"headers": {"content-type": _FORM}, "body": "sku=A1&qty=${qty}"}, {"Content-Type": _FORM}, b"sku=A1&qty=2",
                  id="text_body_under_form_content_type"),
+    # A mapping under a form Content-Type goes as its fields, as an OAuth token endpoint reads them: a list is one field
+    # per item, and a value that is not text goes as JSON writes it.
+    pytest.param({}, {"headers": {"Content-Type": _FORM}, "body": {"grant_type": "password", "max": 1.5, "otp": None, "qty": "${qty}",
+                                                                    "remember": True, "scope": ["read", "write"], "username": "a b&c"}},
+                 {"Content-Type": _FORM}, b"grant_type=password&max=1.5&otp=&qty=2&remember=true&scope=read&scope=write&username=a+b%26c",
+                 id="mapping_body_under_form_content_type"),
     # The request's Content-Type replaces the collection's whatever their case, and decides how the body is filled.
     pytest.param({"content-type": "text/plain"}, {"headers": {"Content-Type": _JSON}, "body": '{"note": "${note}"}'},
                  {"Content-Type": _JSON}, rb'{"note": "a\"b"}', id="request_content_type_replaces_the_collections"),
@@ -187,6 +193,20 @@ api:
     assert run_project(str(tmp_path), use_printer=False) is True
     [(headers, raw)] = backend.received
     assert (headers.get("X-Api-Version"), json.loads(raw)) == ("1.10", {"version": 1.1})
+
+
+# A form body is a mapping, and each field holds text, a number, a boolean, nothing or a list of those.
+@pytest.mark.parametrize("body", [
+    pytest.param({"sku": "A1", "value": {"sku": "A1"}}, id="mapping_field"),
+    pytest.param({"sku": "A1", "value": [["read"]]}, id="list_in_a_list"),
+    pytest.param(["sku=A1"], id="list_body"),
+])
+def test_a_form_body_a_form_cannot_hold_stops_the_step(tmp_path, backend, body):
+    _project(tmp_path, backend.server_port, {}, {"headers": {"Content-Type": _FORM}, "body": body})
+
+    assert run_project(str(tmp_path), use_printer=False) is False
+    failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase/failure")  # nosec B314
+    assert (failure is not None and failure.get("code"), backend.received) == ("E0403", [])
 
 
 def _project(tmp_path, port: int, collection_headers: dict, request_fields: dict) -> None:
