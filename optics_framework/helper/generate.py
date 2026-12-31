@@ -352,12 +352,31 @@ def _is_output(arg: _Arg, position: int, method_name: str) -> bool:
     return parameter is not None and (arg.name == parameter or (arg.name is None and position == 0))
 
 
+def _runs_module(keyword: str, modules: Mapping[str, Any]) -> bool:
+    """Whether a module step runs one of the project's modules: a keyword of the same name is the one the runner calls."""
+    return keyword in modules and not callable(_runner_keyword("_".join(keyword.lower().split())))
+
+
+def _robot_name(name: str) -> str:
+    """A keyword name as Robot matches it: case, spaces and underscores ignored."""
+    return "".join(name.split()).replace("_", "").casefold()
+
+
+def _robot_keyword(keyword: str, modules: Modules, shadowing: frozenset[str]) -> str:
+    """The name a Robot step calls ``keyword`` by: a module (a user keyword) or BuiltIn's Evaluate would take an unqualified
+    call of an Optics keyword of the same name, so that keyword is called by its library's name."""
+    name = " ".join(keyword.split())
+    if _runs_module(keyword, modules) or _robot_name(name) not in shadowing:
+        return name
+    return f"optics_framework.optics.Optics.{name}"
+
+
 def _runtime_names(modules: Modules) -> set[str]:
     names = set()
     for steps in modules.values():
         for keyword, params in steps:
             method = "_".join(keyword.lower().split())
-            if keyword not in modules and method in _OUTPUT_VARIABLE_PARAMS:
+            if not _runs_module(keyword, modules) and method in _OUTPUT_VARIABLE_PARAMS:
                 names.update(
                     whole_var_name(arg.value) or arg.value.strip()
                     for i, arg in enumerate(_written_args(params, method)) if _is_output(arg, i, method)
@@ -601,7 +620,7 @@ class PytestGenerator(TestFrameworkGenerator):
     ) -> str:
         lines = [f"def {func_name}(optics: Optics) -> None:"]
         for keyword, params in steps:
-            if keyword in module_funcs:
+            if _runs_module(keyword, module_funcs):
                 lines.append(f"    {module_funcs[keyword]}(optics)")
                 continue
             method_name = self._method_name(keyword)
@@ -779,17 +798,14 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Quit",
             "",
         ]
+        shadowing = frozenset(_robot_name(str(module_name)) for module_name in modules) | {"evaluate"}
         for module_name, steps in modules.items():
             lines.append(_robot_cell(str(module_name)))
             for keyword, params in steps:
                 method = self._method_name(keyword)
-                name = " ".join(keyword.split())
-                if method == "evaluate" and keyword not in modules:
-                    # Robot also has a built-in Evaluate with a different signature.
-                    name = "optics_framework.optics.Optics.Evaluate"
                 clean_params, store_as = split_store_as(params)
                 # The runner keeps nothing from a step that runs a module, so neither does the suite.
-                store_as = None if keyword in modules else store_as
+                store_as = None if _runs_module(keyword, modules) else store_as
                 args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
                 if store_as:
                     # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
@@ -798,7 +814,7 @@ class RobotGenerator(TestFrameworkGenerator):
                     cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
                              f"store_as={_robot_cell(store_as)}"]
                 else:
-                    cells = [_robot_cell(name), *args]
+                    cells = [_robot_cell(_robot_keyword(keyword, modules, shadowing)), *args]
                 lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
