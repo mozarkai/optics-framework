@@ -2,6 +2,8 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from itertools import groupby
+from operator import eq
 
 from optics_framework.common.text_match import token_spans
 
@@ -124,10 +126,27 @@ def _near(heard: str, wanted: str) -> bool:
     return any(short == long[:i] + long[i + 1:] for i in range(len(long)))
 
 
+def _joined(words: list[str]) -> list[str]:
+    """A code or phone number read out in parts as one number: "7", "3", "0", "2" is "7302", and "98765", "43210" is one.
+
+    Parts longer than one digit join only from seven digits on, because one 500 rupee note is not 1500 rupees.
+    """
+    out: list[str] = []
+    for numeric, run in groupby(words, str.isdigit):
+        parts = list(run)
+        number = "".join(parts)
+        read_out = len(number) == len(parts) > 2 or len(number) >= 7
+        out.extend([number] if numeric and read_out else parts)
+    return out
+
+
+def _in_sequence(heard: list[str], wanted: list[str], exact: bool) -> bool:
+    same = eq if exact else _near
+    return any(all(same(h, w) for h, w in zip(heard[at:], wanted)) for at in range(len(heard) - len(wanted) + 1))
+
+
 def holds(transcript: str, phrase: str, exact: bool = False) -> bool:
     """True when the words of ``phrase`` are in ``transcript``, in sequence."""
     heard, wanted = words(transcript), words(phrase)
-    same = (lambda a, b: a == b) if exact else _near
-    return bool(wanted) and any(
-        all(same(h, w) for h, w in zip(heard[at:], wanted)) for at in range(len(heard) - len(wanted) + 1)
-    )
+    # As heard first, so that "three" is still found in "three, two, one".
+    return bool(wanted) and (_in_sequence(heard, wanted, exact) or _in_sequence(_joined(heard), _joined(wanted), exact))
