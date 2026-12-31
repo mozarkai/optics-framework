@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import xml.etree.ElementTree as ET  # nosec B405
 from contextlib import nullcontext
 
@@ -110,7 +111,18 @@ def _logs(tmp_path):
     return "".join(p.read_text() for p in (tmp_path / "execution_output").glob("*.log"))
 
 
-def test_the_pytest_runner_keeps_a_value_across_test_cases_too(run, device):
+@pytest.mark.parametrize("coverage", ["installed", "missing", "disabled_by_addopts", "disabled_by_autoload"])
+def test_the_pytest_runner_keeps_a_value_across_test_cases_too(run, device, monkeypatch, coverage):
+    if coverage == "missing":
+        # Hiding the package is what an environment without pytest-cov looks like.
+        find_spec = importlib.util.find_spec
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *rest: None if name == "pytest_cov" else find_spec(name, *rest))
+    elif coverage == "disabled_by_addopts":
+        # Installed, but pytest is told not to load it: --no-cov would be an unknown flag.
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:cov")
+    elif coverage == "disabled_by_autoload":
+        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
     run({"Store": [("Get Text", "${price_label}", "store_as=price")],
          "Use": [("Press Element", "${price}")]},
         {"TC1": ["Store"], "TC2": ["Use"]}, runner="pytest")

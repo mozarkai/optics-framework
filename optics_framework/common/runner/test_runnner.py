@@ -6,8 +6,10 @@ import uuid
 import asyncio
 import contextlib
 import contextvars
+import importlib.util
 import tempfile
 import threading
+import shlex
 import shutil
 import sys
 import logging
@@ -283,6 +285,33 @@ async def queue_event(event: Event, event_manager) -> None:
 _STOPS = (KeyboardInterrupt, SystemExit)
 _STOPPED = "The run was stopped."
 _PYTEST_FAILED = "Pytest execution failed"
+
+
+def _pytest_cov_runs() -> bool:
+    """Whether pytest will load pytest-cov, which decides whether ``--no-cov`` is a flag it knows.
+
+    Follows pytest's rules: ``-p`` entries apply in order and the last one that names pytest-cov decides
+    (``no:cov`` / ``no:pytest_cov`` turn it off, ``pytest_cov`` loads it even with autoload off); with no such entry
+    it loads when autoload is on. Autoload is off with PYTEST_DISABLE_PLUGIN_AUTOLOAD or --disable-plugin-autoload.
+    """
+    if importlib.util.find_spec("pytest_cov") is None:
+        return False
+    args = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    autoload_off = bool(os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")) or "--disable-plugin-autoload" in args
+    loaded = None
+    for i, arg in enumerate(args):
+        if arg == "-p" and i + 1 < len(args):
+            name = args[i + 1]
+        elif arg.startswith("-p") and len(arg) > 2:
+            name = arg[2:]
+        else:
+            continue
+        name = name.strip()
+        if name in ("no:cov", "no:pytest_cov"):
+            loaded = False
+        elif name == "pytest_cov":
+            loaded = True
+    return loaded if loaded is not None else not autoload_off
 
 
 def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
@@ -1451,6 +1480,9 @@ def runner():
         loop = asyncio.get_running_loop()
 
         def invoke_pytest() -> int:
+            # --no-cov keeps a --cov from the environment out of the run, but only a pytest that loads pytest-cov knows the flag.
+            # Computed here so a parse error still reaches the cleanup in the finally below.
+            no_coverage = ["--no-cov"] if _pytest_cov_runs() else []
             # stdout carries the run's progress lines, bound before pytest starts: pytest
             # reports on stderr and captures at sys level, so neither one lands in it.
             with contextlib.redirect_stdout(sys.stderr):
@@ -1462,7 +1494,7 @@ def runner():
                         "--capture=sys",
                         "--disable-warnings",
                         f"--junitxml={junit_path}",
-                        "--no-cov",
+                        *no_coverage,
                     ]
                 )
 
