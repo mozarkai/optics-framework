@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import uvicorn
+from fastapi import HTTPException
 
 pytest.importorskip("fastmcp")
 
@@ -504,6 +505,37 @@ def test_a_secret_reaches_the_steps_and_the_saved_file_only_as_a_variable(deskto
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
     assert not any(reply.is_error for reply in replies)
+
+
+STORED = "hunter2-stored-99"
+REFUSED = f"Expression 'int('{STORED}')' refused"
+
+
+@pytest.fixture
+def holding_token(desktop, monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    elements.secrets.add(STORED)
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    return desktop
+
+
+def test_a_keyword_error_reaches_the_agent_without_the_secret_it_quotes(holding_token):
+    def refuse():
+        raise OpticsError(Code.E0406, message=REFUSED)
+    holding_token.effect = refuse
+
+    reply, = _calls(("tap", {"target": "Add Event"}))
+
+    assert reply.is_error
+    assert "Expression 'int('****')' refused" in _shown(reply)
+    assert STORED not in _shown(reply)
+
+
+def test_a_full_toolset_keyword_error_reaches_the_agent_without_the_secret(holding_token):
+    error = mcp_server._tool_error(HTTPException(status_code=400, detail={"code": "E0406", "message": REFUSED}))
+    assert str(error) == "[E0406] Expression 'int('****')' refused"
 
 
 def _trajectory_of(sid):

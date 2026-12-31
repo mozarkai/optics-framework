@@ -75,6 +75,7 @@ from optics_framework.common.logging_config import (
     decouple_console_logs,
     drain_console_logs,
     internal_logger,
+    mask_secrets,
 )
 from optics_framework.common.server_metrics import METRICS_PATH, request_timer, serve_metrics
 from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, max_sessions, probe_endpoints
@@ -261,6 +262,7 @@ def _require_fastmcp() -> None:
 
 def _tool_error(exc: HTTPException) -> "ToolError":
     code, message = error_parts(exc)
+    message = mask_secrets(message, _caller_secrets())
     return ToolError(f"[{code}] {message}" if code else message)
 
 
@@ -462,7 +464,10 @@ def _fail_lines(fail: Fail) -> list[str]:
     fact = _fact(fail)
     ask = _FEEDBACK_HINT if fail.kind in _FEEDBACK_KINDS and feedback.enabled() else ""
     advice = fail.hint if fail.kind in _OWN_HINT_KINDS and fail.hint else ADVICE[fail.kind]
-    return [f"[{fail.code}] {fact}" if fail.code else fact, f"Next: {advice}{docs}{ask}"]
+    lines = (f"[{fail.code}] {fact}" if fail.code else fact, f"Next: {advice}{docs}{ask}")
+    # A failure can quote a value the session holds, and the agent's transcript keeps what it reads.
+    secrets = _caller_secrets()
+    return [mask_secrets(line, secrets) for line in lines]
 
 
 def _failure_reply(fail: Fail, more: Sequence[str] = ()) -> Any:
@@ -1103,7 +1108,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
                     if not is_read_only(slug):
                         slot.session.refs.latest = None
         except Fail as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(mask_secrets(str(exc), _caller_secrets())) from exc
         except HTTPException as exc:
             raise _tool_error(exc) from exc
         return _result(response)
