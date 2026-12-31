@@ -96,10 +96,20 @@ def _seed_elements_csv(tmp_path, content: str) -> str:
     return str(elements_path)
 
 
-def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
+@pytest.mark.parametrize(
+    "other_file,content",
+    [
+        pytest.param("elements/limits.yaml", "elements:\n  Limit: '10'\n", id="yaml"),
+        pytest.param("elements/limits.csv", "Element_Name,Element_ID\nLimit,10\n", id="csv"),
+    ],
+)
+def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session, other_file, content):
     elements_path = _seed_elements_csv(tmp_path, "Element_Name,Element_ID\nHeading,//h1\n")
+    (tmp_path / "elements").mkdir()
+    (tmp_path / other_file).write_text(content, encoding="utf-8")
     c = _Controller(str(tmp_path), driverless_session(ElementData(elements={
         "Heading": ["//h1"],
+        "Limit": ["10"],
         "Submit_Button": ["//button[@type='submit']"],
     })))
     c.recorded = [("launch_app", [])]
@@ -113,3 +123,14 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+def test_save_refused_by_an_elements_file_writes_nothing(c):
+    os.makedirs(os.path.join(c.folder_path, "elements"))
+    with open(os.path.join(c.folder_path, "elements", "a.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("elements:\n  A: x\nElements:\n  A: y\n")
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError):
+        c.save("TC", "mod")
+    assert c.recorded == [("launch_app", [])]
+    assert not os.path.exists(os.path.join(c.folder_path, "modules", "modules.csv"))
