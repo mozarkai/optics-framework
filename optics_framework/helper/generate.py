@@ -129,6 +129,21 @@ _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
     {"FOR", "END", "IF", "ELSE", "ELSE IF", "WHILE", "TRY", "EXCEPT", "FINALLY", "BREAK", "CONTINUE", "RETURN", "VAR", "GROUP"}
 )
+# A module becomes a user keyword, which Robot prefers over a library keyword of the same name,
+# so every library call the Robot export writes itself names its library. Robot still prefers a
+# user keyword named with that dotted form, so a module may not take any name the export calls.
+_OPTICS = "optics_framework.optics.Optics"
+_ROBOT_OWN_KEYWORDS = (
+    "Setup Optics", "Quit Optics", "BuiltIn.Evaluate", "BuiltIn.Catenate", "Collections.Set To Dictionary",
+    *(f"{_OPTICS}.{keyword}" for keyword in (
+        "Setup", "Quit", "Evaluate", "Add Module", "Add Element", "Get Element Value", "Store Element", "Use Device",
+    )),
+)
+
+
+def _robot_name(name: str) -> str:
+    """A keyword name as Robot compares it: case, spaces and underscores ignored."""
+    return "".join(name.split()).replace("_", "").casefold()
 
 
 @dataclass(frozen=True)
@@ -632,6 +647,13 @@ class RobotGenerator(TestFrameworkGenerator):
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
+        own = {_robot_name(keyword): keyword for keyword in _ROBOT_OWN_KEYWORDS}
+        for module_name in modules:
+            if (keyword := own.get(_robot_name(str(module_name)))) is not None:
+                raise ValueError(
+                    f"Cannot generate: the Robot suite calls its own keyword '{keyword}', "
+                    f"so rename the module '{module_name}'."
+                )
         names = _Identifiers()
         self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
@@ -649,7 +671,7 @@ class RobotGenerator(TestFrameworkGenerator):
         return "\n".join(
             [
                 "*** Settings ***",
-                "Library    optics_framework.optics.Optics",
+                f"Library    {_OPTICS}",
                 "Library    Collections",
                 "Library    optics_framework.common.utils",
                 "",
@@ -709,7 +731,7 @@ class RobotGenerator(TestFrameworkGenerator):
             for step in steps:
                 device = getattr(step, "device", None) if devices else None
                 if device != in_use:
-                    lines.append(f"    Use Device    {_robot_cell(device)}")
+                    lines.append(f"    {_OPTICS}.Use Device    {_robot_cell(device)}")
                     in_use = device
                 lines.append(f"    {_robot_cell(str(step))}")
             lines.append("    [Teardown]    Quit Optics")
@@ -730,7 +752,7 @@ class RobotGenerator(TestFrameworkGenerator):
             return self._render(arg, keys, free_named)
         if arg.runtime:
             variable = f"${{optics_runtime_{index}}}"
-            lines.append(f"    {variable}=    Get Element Value    {_robot_cell(arg.value)}")
+            lines.append(f"    {variable}=    {_OPTICS}.Get Element Value    {_robot_cell(arg.value)}")
             value = variable if arg.fallback else f"{variable}[0]"
         else:
             value = self._render_inline(arg, index, lines)
@@ -742,7 +764,7 @@ class RobotGenerator(TestFrameworkGenerator):
         for part_index, (part, lookup) in enumerate(arg.inline):
             if lookup:
                 variable = f"${{optics_runtime_{index}_{part_index}}}"
-                lines.append(f"    {variable}=    Get Element Value    {_robot_cell(part)}")
+                lines.append(f"    {variable}=    {_OPTICS}.Get Element Value    {_robot_cell(part)}")
                 parts.append(f"{variable}[0]")
             else:
                 parts.append(_robot_cell(part).replace("=", r"\=", 1))
@@ -771,12 +793,12 @@ class RobotGenerator(TestFrameworkGenerator):
             "*** Keywords ***",
             "Setup Optics",
             "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
-            "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
-            "    Setup    config=${config}",
+            "    Collections.Set To Dictionary    ${config}    project_path=${EXECDIR}",
+            f"    {_OPTICS}.Setup    config=${{config}}",
             *(self._session_setup() if session else []),
             "",
             "Quit Optics",
-            "    Quit",
+            f"    {_OPTICS}.Quit",
             "",
         ]
         for module_name, steps in modules.items():
@@ -786,7 +808,7 @@ class RobotGenerator(TestFrameworkGenerator):
                 name = " ".join(keyword.split())
                 if method == "evaluate" and keyword not in modules:
                     # Robot also has a built-in Evaluate with a different signature.
-                    name = "optics_framework.optics.Optics.Evaluate"
+                    name = f"{_OPTICS}.Evaluate"
                 clean_params, store_as = split_store_as(params)
                 # The runner keeps nothing from a step that runs a module, so neither does the suite.
                 store_as = None if keyword in modules else store_as
@@ -795,7 +817,7 @@ class RobotGenerator(TestFrameworkGenerator):
                     # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
                     # stored as a secret; Run And Store stores it first and returns nothing. Qualified, as Evaluate is,
                     # since a project module named Run And Store would otherwise take the call.
-                    cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
+                    cells = [f"{_OPTICS}.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
                              f"store_as={_robot_cell(store_as)}"]
                 else:
                     cells = [_robot_cell(name), *args]
@@ -808,11 +830,11 @@ class RobotGenerator(TestFrameworkGenerator):
         return [
             "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
             "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
-            "        Add Module    ${name}    ${steps}",
+            f"        {_OPTICS}.Add Module    ${{name}}    ${{steps}}",
             "    END",
             "    FOR    ${name}    ${values}    IN    &{session_data}[elements]",
             "        FOR    ${value}    IN    @{values}",
-            "            Add Element    ${name}    ${value}",
+            f"            {_OPTICS}.Add Element    ${{name}}    ${{value}}",
             "        END",
             "    END",
         ]
