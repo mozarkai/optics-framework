@@ -6,13 +6,16 @@ from urllib.parse import unquote_plus
 
 import requests
 
-from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret
+from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret, secret_word
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
 LEARNED_SECRET_MIN_LENGTH = 8
 FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
 AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
 _WORD_SEPARATOR = re.compile(r"[ ._-]")
+# These name only a credential, so what they hold is one even as plain words ("secret_sauce", a passphrase); "key" or
+# "token" may also name a thing ("key": "environment").
+_CREDENTIAL_WORDS = frozenset({"pass", "password", "passwd", "passcode", "passphrase", "pwd", "secret", "credential"})
 
 
 def _plain_words(text: str) -> bool:
@@ -33,7 +36,8 @@ def scalar_text(value: Any) -> Optional[str]:
 
 
 def secret_texts(value: Any, key: str | None = None) -> set[str]:
-    """Each value whose own key names a secret, unless it is plain words; a ``Bearer <token>`` under any secret-looking
+    """Each value whose own key names a secret, unless it is plain words under a key that may also name a thing (``key``,
+    ``token``); a ``Bearer <token>`` under any secret-looking
     key, and the token. A key that only describes a secret (``token_type``, ``refresh_token_expires_at``) names none."""
     if isinstance(value, dict):
         return {text for name, item in value.items() for text in secret_texts(item, str(name))}
@@ -46,18 +50,8 @@ def secret_texts(value: Any, key: str | None = None) -> set[str]:
     # After a scheme, a value is a credential however it reads, all letters included, and whatever its key says of it.
     if scheme.lower() in AUTH_SCHEMES:
         return {text, credential.strip()} if credential.strip() else set()
-    return {text} if names_a_secret(key) and not _plain_words(text.strip()) else set()
-
-
-def _under_secret_keys(value: Any) -> list[Any]:
-    """What the outermost keys in ``value`` that name a secret hold, at any depth, and each item of a list whose items
-    name secrets, since such an item that names none is one whole. A key that describes a secret (``token_type``,
-    ``key_expires_in``) names none."""
-    if isinstance(value, dict):
-        return [found for key, item in value.items() for found in ([item] if names_a_secret(str(key)) else _under_secret_keys(item))]
-    if isinstance(value, list):
-        return list(value) if any(_under_secret_keys(item) for item in value) else []
-    return []
+    credential = secret_word(key) in _CREDENTIAL_WORDS or not _plain_words(text.strip())
+    return {text} if names_a_secret(key) and credential else set()
 
 
 def named_texts(value: Any) -> set[str]:
@@ -69,15 +63,37 @@ def named_texts(value: Any) -> set[str]:
     secret hold. Inside an object, a list counts as a list of secrets when one of its items names one, and each of its
     items is then judged the same way.
     """
-    if not isinstance(value, (list, dict)):
-        text = scalar_text(value)
-        return set() if text is None else {text}
+    return _named_texts(value)[0]
+
+
+def _named_texts(value: Any) -> tuple[set[str], set[str], bool]:
+    """What ``named_texts`` gives for ``value``, the part of it that keys naming a secret hold, at any depth, and whether
+    ``value`` has such a key. One pass gives all three, since asking a child for each apart doubles the work at every level.
+
+    A key that describes a secret (``token_type``, ``key_expires_in``) names none; ``value`` beside a key that holds one
+    (``{"value": ..., "passphrase": ...}``) does. Each item of a list whose items name secrets counts as held by such a key,
+    since an item that names none is one whole.
+    """
     if isinstance(value, list):
-        return {text for item in value for text in named_texts(item)}
+        texts, names_one = set(), False
+        for item in value:
+            whole, _, names = _named_texts(item)
+            texts |= whole
+            names_one = names_one or names
+        return texts, texts if names_one else set(), names_one
+    if not isinstance(value, dict):
+        text = scalar_text(value)
+        return set() if text is None else {text}, set(), False
+    children = {str(key): _named_texts(item) for key, item in value.items()}
+    # A passphrase opens another secret, whose own key may not say so ("recovery_code"), so it narrows nothing.
+    named = {key for key in children if names_a_secret(key) and secret_word(key) != "passphrase"}
+    if any(children[key][0] for key in named):
+        named |= {key for key in children if key.lower() == "value"}
+    held = {text for key, (whole, under, _) in children.items() for text in (whole if key in named else under)}
+    names_one = bool(named) or any(names for _, _, names in children.values())
     # Keys that name a secret but hold no text ({"refresh_token": null}) name none, so the object stays a secret whole.
-    if found := {text for item in _under_secret_keys(value) for text in named_texts(item)}:
-        return found
-    return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
+    texts = held or {text for key, (whole, _, _) in children.items() if not describes_a_secret(key) for text in whole}
+    return texts, held, names_one
 
 
 def _form_view(body: Any, content_type: str) -> Any:

@@ -30,6 +30,12 @@ TYPED_TOKEN = "the-typed-renewal-12"
 TYPED_SCHEME = "the-scheme-token-13"
 # Its secret-named keys hold no text, so the object is a secret whole, as one that names none.
 CLEARED_TOKEN = "the-cleared-renewal-14"
+# Beside a key that names another secret, so each of the two is one.
+PAIRED_TOKEN = "the-paired-renewal-15"
+PAIRED_PASSWORD = "orchid lantern river"
+# Beside a passphrase, under a key that does not name a secret.
+RECOVERY_CODE = "the-recovery-code-16"
+RECOVERY_PASSPHRASE = "velvet harbour candle"
 # Sent in a body the API file writes as JSON text.
 TEXT_BODY_TOKEN = "the-text-body-refresh-7"
 # As the text writes it, with the escaped slash JSON allows.
@@ -39,6 +45,10 @@ BEACON_PASSWORD = "the-beacon-password-9"
 # Sent in a form body, so it is only learned from the decoded field.
 FORM_PASSWORD = "the-form-pass+word-5"
 ENCODED_FORM_PASSWORD = quote_plus(FORM_PASSWORD)
+# Only words: a credential all the same under a key that names only one, or a list of them.
+WORDS_PASSWORD = "secret_sauce"
+LISTED_WORDS_PASSWORD = "Sunshine-Meadow"
+PASSPHRASE = "correct horse battery staple"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
@@ -63,7 +73,8 @@ SECRETS = (
     PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
     TYPED_TOKEN, TYPED_SCHEME, CLEARED_TOKEN, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
     CLIENT_SECRET, BRACED_PASSWORD, SHORT_BRACED_PASSWORD, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE,
-    REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE,
+    REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE, WORDS_PASSWORD, LISTED_WORDS_PASSWORD, PASSPHRASE,
+    PAIRED_TOKEN, PAIRED_PASSWORD, RECOVERY_CODE, RECOVERY_PASSPHRASE,
 )
 
 
@@ -120,6 +131,8 @@ class _Backend(BaseHTTPRequestHandler):
             "bundle": {"renewals": [{"value": LISTED_FALLBACK}, {"token": LISTED_TOKEN, "expires_in": 1800}]},
             "typed": {"value": TYPED_TOKEN, "token_type": "Bearer"}, "refresh_token_expires_at": "2026-12-03T10:00:00Z",
             "auth_type": f"Bearer {TYPED_SCHEME}", "cleared": {"refresh_token": None, "password_expired": False, "value": CLEARED_TOKEN},
+            "paired": {"value": PAIRED_TOKEN, "password": PAIRED_PASSWORD, "expires_in": 5400},
+            "recovery": {"recovery_code": RECOVERY_CODE, "passphrase": RECOVERY_PASSPHRASE},
             "refresh_token_template": body.get("refresh_token_template"),
             "session_token_template": parse_qs(urlparse(self.path).query).get("template", [None])[0],
         }
@@ -153,11 +166,12 @@ def _project(tmp_path, port: int) -> None:
                 "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}", "Cookie": 'template="$${refresh_token}"'},
                 "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
                          "refresh_token_template": "$${refresh_token}", "new_password": BRACED_PASSWORD.replace("${", "$${"),
-                         "old_password": SHORT_BRACED_PASSWORD.replace("${", "$${")},
+                         "old_password": SHORT_BRACED_PASSWORD.replace("${", "$${"), "password": WORDS_PASSWORD,
+                         "used_passwords": [LISTED_WORDS_PASSWORD], "passphrase": PASSPHRASE},
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed", "cleared_token": "$.cleared"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed", "cleared_token": "$.cleared", "paired_token": "$.paired", "recovery_secret": "$.recovery"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
@@ -215,7 +229,8 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
         "/login?template=$%7Bsession_token%7D", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
                                                 "refresh_token_template": "${refresh_token}", "new_password": BRACED_PASSWORD,
-                                                "old_password": SHORT_BRACED_PASSWORD})
+                                                "old_password": SHORT_BRACED_PASSWORD, "password": WORDS_PASSWORD,
+                                                "used_passwords": [LISTED_WORDS_PASSWORD], "passphrase": PASSPHRASE})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     assert (replay_path, json.loads(replay_body["previous"])["body"]["renewal"]) == ("/replay", {"value": NESTED})
     assert (template_headers["X-Session-Token"], template_body) == ("Bearer ${session_token}", {"note_token": "${refresh/path}"})
@@ -246,6 +261,7 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert '"expires_in": 86400' in logs
     assert '"expires_in": 7200' in logs
     assert '"expires_in": 1800' in logs
+    assert '"expires_in": 5400' in logs
     assert '"typed": {"value": "****", "token_type": "Bearer"}' in logs
     # A key that only describes a secret is not one to guess from.
     assert '"refresh_token_expires_at": "2026-12-03T10:00:00Z"' in logs
