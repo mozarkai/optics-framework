@@ -1163,10 +1163,10 @@ class AgentSession:
         return secret
 
     async def _look(self, locators: list[str], deadline: float) -> list[Check]:
-        """One presence look per locator, each within what is left of ``deadline``."""
+        """Each locator's presence within what is left of ``deadline``; once it has passed, a timeout of 0 still looks once."""
         checks = []
         for item in locators:
-            remaining = str(max(1, math.ceil(deadline - time.monotonic())))
+            remaining = str(max(0, math.ceil(deadline - time.monotonic())))
             look = {"elements": item, "timeout": remaining, "rule": "any", "fail": "False"}
             found, _, _ = await self._run("assert_presence", look, (item,))
             checks.append(Check(item, "present", bool(found)))

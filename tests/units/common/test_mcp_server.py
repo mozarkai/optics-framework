@@ -226,10 +226,10 @@ async def _answered(http, path: str, status: int) -> httpx.Response:
     pytest.fail(f"{path} never answered {status}")
 
 
-async def _appium_session(client) -> str:
+async def _appium_session(client, source="appium_find_element") -> str:
     started = await client.call_tool("start_session", {
         "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
-        "elements_sources": ["appium_find_element"],
+        "elements_sources": [source],
     })
     return re.search(r"session (\S+)", started.content[0].text)[1]
 
@@ -733,3 +733,37 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+@pytest.mark.parametrize(("timeout_s", "arrives_s", "met", "waited_s"), [
+    (0, 0, True, 0),
+    (0, None, False, 0),
+    (3, 2, True, 2),
+    (3, None, False, 3),
+], ids=["no wait, on screen", "no wait, missing", "arrives in time", "never arrives"])
+def test_check_shares_its_wait_between_locators_and_still_looks_for_each(monkeypatch, fake_time, timeout_s, arrives_s, met, waited_s):
+    _named_caller(monkeypatch)
+    server = AppiumServer(page=PAGE if arrives_s == 0 else PAGE.replace('Welcome', 'Loading').replace('TextView', 'ProgressBar').replace('200,50', '90,90'))
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    locators = ["//*[@text='Welcome']", "//android.widget.TextView", "//*[@bounds='[0,0][200,50]']"]
+
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            sid = await _appium_session(client, "appium_page_source")
+            fake_time.slept.clear()
+            wait = fake_time.sleep
+
+            def sleep(seconds):
+                wait(seconds)
+                if arrives_s and sum(fake_time.slept) >= arrives_s:
+                    server.page = PAGE
+            monkeypatch.setattr(fake_time, "sleep", sleep)
+            try:
+                return await client.call_tool("check", {"present": locators, "timeout_s": timeout_s, "session_id": sid})
+            finally:
+                await client.call_tool("terminate_session", {"session_id": sid})
+
+    reply = _shown(_run(go()))
+
+    assert [f'present "{locator}": {"met" if met else "not met"}' in reply for locator in locators] == [True] * 3
+    assert sum(fake_time.slept) == pytest.approx(waited_s, abs=0.6)
