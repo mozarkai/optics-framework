@@ -222,6 +222,8 @@ def _summarize_command_output(output: str, max_lines: int = _MAX_ERROR_OUTPUT_LI
     return "\n".join([*lines[:half], f"… ({omitted} lines omitted)", *lines[-half:]])
 
 
+_IDEVICEINSTALLER_USAGE_ERROR = 2
+
 _SETTINGS_CAPS = ("settings", "appium:settings")
 
 
@@ -1208,6 +1210,33 @@ class Appium(DriverInterface):
             )
         )
 
+    def _ios_app_listing(self, bundle_id: str) -> str:
+        device_udid = self._get_ios_device_udid()
+        tool = ["ideviceinstaller", *(["-u", device_udid] if device_udid else [])]
+        # ideviceinstaller 1.2.0 replaced -l with the list command; each refuses the other's form as a usage error.
+        commands = ([*tool, "list", "--all", "-b", bundle_id], [*tool, "-l"])
+        failures: List[str] = []
+        for cmd in commands:
+            try:
+                internal_logger.info(f"Executing ideviceinstaller command: {' '.join(cmd)}")
+                return subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True)  # nosec - argument list, no shell; udid sourced from session caps
+            except FileNotFoundError as e:
+                raise OpticsError(
+                    Code.E0401,
+                    message="ideviceinstaller not found on PATH. Please install it via 'brew install ideviceinstaller'.",
+                    details=str(e),
+                    cause=e,
+                ) from e
+            except subprocess.CalledProcessError as e:
+                failures.append(f"{e}\nOutput:\n{_summarize_command_output(e.output)}")
+                if e.returncode != _IDEVICEINSTALLER_USAGE_ERROR:
+                    break
+            except Exception as e:
+                raise OpticsError(
+                    Code.E0401, message=f"ideviceinstaller command failed: {e}", details=str(e), cause=e
+                ) from e
+        raise OpticsError(Code.E0401, message="ideviceinstaller command failed: " + "\n".join(failures))
+
     def _get_ios_app_version(self, bundle_id_override: Optional[str] = None) -> str:
         bundle_id = (
             self.capabilities.get(self.CAP_BUNDLE_ID)
@@ -1220,39 +1249,13 @@ class Appium(DriverInterface):
                 message=f"Missing required capability: bundleId or {self.CAP_APPIUM_BUNDLE_ID}. Can't find iOS version.",
             )
 
-        device_udid = self._get_ios_device_udid()
-        cmd = ["ideviceinstaller"]
-        if device_udid:
-            cmd.extend(["-u", device_udid])
-        cmd.append("-l")
-
-        output = ""
-        try:
-            internal_logger.info(f"Executing ideviceinstaller command: {' '.join(cmd)}")
-            output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True)  # nosec - static trusted args; udid sourced from session caps
-        except FileNotFoundError as e:
-            raise OpticsError(
-                Code.E0401,
-                message="ideviceinstaller not found on PATH. Please install it via 'brew install ideviceinstaller'.",
-                details=str(e),
-                cause=e,
-            ) from e
-        except Exception as e:
-            raise OpticsError(
-                Code.E0401,
-                message=(
-                    f"ideviceinstaller command failed: {e}. "
-                    f"Output:\n{_summarize_command_output(output)}"
-                ),
-                details=str(e),
-                cause=e,
-            ) from e
+        output = self._ios_app_listing(bundle_id.strip())
 
         for line in output.splitlines():
             stripped = line.strip()
             if not stripped or ', ' not in stripped:
                 continue
-            # Format: bundleId, "CFBundleVersion", "CFBundleDisplayName"
+            # Format: bundleId, "version", "CFBundleDisplayName"
             parts = [p.strip() for p in stripped.split(', ', 2)]
             if len(parts) >= 2 and parts[0].strip() == bundle_id.strip():
                 version = parts[1].strip('"')
