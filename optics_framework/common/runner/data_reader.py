@@ -694,18 +694,20 @@ def _test_case_step(step: Any, where: str) -> str:
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
-# An API file's header maps, with and without its top-level ``api`` key.
-_API_HEADER_PATHS = frozenset(
-    prefix + path
-    for prefix in ((), ("api",))
-    for path in (("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
-)
+def _api_paths(*paths: tuple[str, ...]) -> frozenset[tuple[str, ...]]:
+    """``paths`` in an API file, with and without its top-level ``api`` key."""
+    return frozenset(prefix + path for prefix in ((), ("api",)) for path in paths)
+
+
+_API_HEADER_PATHS = _api_paths(("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
+_API_BODY_PATHS = _api_paths(("collections", ANY_KEY, "apis", ANY_KEY, "request", "body"))
 
 
 def load_api_yaml(path: str) -> Any:
     """An API file's content. A header is text, so its headers keep the text written where YAML would read a number,
-    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1."""
-    return load_project_yaml(path, _API_HEADER_PATHS)
+    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1. A body goes as JSON, so its plain scalars are read
+    by JSON's grammar, not YAML 1.1's: ``zip: 0123`` goes as "0123", not 83, and ``qty: 2`` as 2."""
+    return load_project_yaml(path, _API_HEADER_PATHS, _API_BODY_PATHS)
 
 
 class YAMLDataReader(DataReader):

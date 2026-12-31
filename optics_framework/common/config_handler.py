@@ -1,7 +1,8 @@
 import json
+import math
 import os
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Annotated, Any, Dict, List, Literal, NamedTuple, Optional
 from urllib.parse import urlsplit
 
@@ -111,18 +112,23 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
+def load_project_yaml(path: str, keep_text: Collection[tuple[str, ...]] = (), as_json: Collection[tuple[str, ...]] = ()) -> Any:
     """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path, keep_text)
+        return parse_yaml(stream, path, keep_text, as_json)
 
 
-def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``, refusing a repeated key; ``name`` labels errors, and what sits at a key path of ``keep_text`` keeps the text written (``_text_kept``)."""
+def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = (), as_json: Collection[tuple[str, ...]] = ()) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``, refusing a repeated key; ``name``
+    labels errors. What sits at a key path of ``keep_text`` keeps the text written (``_text_tag``), and what sits at
+    one of ``as_json`` is read by JSON's grammar (``_ProjectLoader.json_tag``)."""
     loader = _ProjectLoader(source, name)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(_text_kept(loader, node, set(keep_text), {}))
+        if node is None:
+            return None
+        node = _retagged(loader, node, set(keep_text), _text_tag, {})
+        return loader.construct_document(_retagged(loader, node, set(as_json), loader.json_tag, {}))
     finally:
         loader.dispose()
 
@@ -845,6 +851,28 @@ class _ProjectLoader(yaml.SafeLoader):
         super().__init__(source)
         self.project_name = name
         self._key_marks: dict[int, list[yaml.Mark]] = {}
+        self._tagged: set[int] = set()
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        # A node does not say whether its tag was written, which json_tag must know.
+        tagged = self.peek_event().tag is not None
+        node = super().compose_scalar_node(anchor)
+        if tagged:
+            self._tagged.add(id(node))
+        return node
+
+    def json_tag(self, node: yaml.ScalarNode) -> str:
+        """The tag of a scalar read by JSON's grammar: a JSON number is an int or a float (text when a float cannot
+        hold it, as 1e400), true and false (also as True, TRUE, ...) a boolean, a null a null, and anything else
+        text. A quoted, block or tagged scalar keeps the tag YAML gives it."""
+        if node.style is not None or id(node) in self._tagged or node.tag not in _JSON_GUESS_TAGS:
+            return node.tag
+        if node.tag == _NULL_TAG or (node.tag == _BOOL_TAG and node.value.lower() in ("true", "false")):
+            return node.tag
+        number = _JSON_NUMBER.fullmatch(node.value)
+        if number is None or (number["real"] and not math.isfinite(float(node.value))):
+            return yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG
+        return _FLOAT_TAG if number["real"] else _INT_TAG
 
     def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
         # Where each key is written: an alias key composes to the node it names, whose mark is the anchor's.
@@ -891,39 +919,50 @@ def _written_twice(first: yaml.Mark, first_text: str, again: yaml.Mark, text: st
 
 
 ANY_KEY = "*"
-_TYPE_GUESS_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
+_BOOL_TAG, _NULL_TAG, _INT_TAG, _FLOAT_TAG = (f"tag:yaml.org,2002:{kind}" for kind in ("bool", "null", "int", "float"))
+_TYPE_GUESS_TAGS = frozenset((_BOOL_TAG, _FLOAT_TAG, _INT_TAG, "tag:yaml.org,2002:timestamp"))
+_JSON_GUESS_TAGS = _TYPE_GUESS_TAGS | {_NULL_TAG, yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG}
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?P<real>(?:\.\d+)?(?:[eE][+-]?\d+)?)")
+# A copy per node and rule, since a node that is a key and a value is copied by both rules.
+_Copies = dict[tuple[int, Callable[[yaml.ScalarNode], str]], yaml.Node]
 
 
-def _text_kept(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], copies: dict[int, yaml.Node]) -> yaml.Node:
-    """``node`` with what sits at a key path of ``paths`` (``ANY_KEY`` for any key) keeping the text written where YAML
-    would guess a number, a boolean or a date, an explicit tag such as ``!!int`` included, since a node does not say
-    whether its tag was written; null, ``~`` and an empty value are still no value.
+def _text_tag(node: yaml.ScalarNode) -> str:
+    """Text where YAML would guess a number, a boolean or a date, an explicit tag such as ``!!int`` included, since a
+    header is text however it is tagged; null, ``~`` and an empty value are still no value."""
+    return yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
 
-    Merge keys on the way are expanded in place first, as construction would, so what they bring in is reached too.
-    The rest is rebuilt from copies, since an alias elsewhere, such as in a request body, may share a node; ``copies``
-    keeps a node that several paths share one copy."""
+
+def _retagged(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], retag: Callable[[yaml.ScalarNode], str], copies: _Copies) -> yaml.Node:
+    """``node`` with each scalar value at a key path of ``paths`` (``ANY_KEY`` for any key) retagged by ``retag``, and
+    each key there kept as text (``_text_tag``), as a JSON key and a header name are.
+
+    Merge keys on the way and below are expanded in place first, as construction would, so what they bring in is
+    reached too. The rest is rebuilt from copies, since an alias elsewhere, such as in a request header, may share a
+    node; ``copies`` keeps a node that several paths share one copy."""
     if () in paths:
-        return _copy_as_text(node, copies)
+        return _copy_retagged(loader, node, retag, copies)
     if not paths or not isinstance(node, yaml.MappingNode):
         return node
     loader.flatten_mapping(node)
     pairs = []
     for key, value in node.value:
         below = {path[1:] for path in paths if path[0] in (ANY_KEY, key.value)} if isinstance(key, yaml.ScalarNode) else set()
-        pairs.append((key, _text_kept(loader, value, below, copies)))
+        pairs.append((key, _retagged(loader, value, below, retag, copies)))
     return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
 
 
-def _copy_as_text(node: yaml.Node, copies: dict[int, yaml.Node]) -> yaml.Node:
-    """A copy of ``node`` whose scalars YAML would guess a type for are text; ``copies`` keeps a shared node shared."""
-    if id(node) not in copies:
+def _copy_retagged(loader: yaml.SafeLoader, node: yaml.Node, retag: Callable[[yaml.ScalarNode], str], copies: _Copies) -> yaml.Node:
+    """A copy of ``node`` with its scalars retagged by ``retag``; ``copies`` keeps a shared node shared."""
+    copy = (id(node), retag)
+    if copy not in copies:
         if isinstance(node, yaml.ScalarNode):
-            tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
-            copies[id(node)] = yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
+            copies[copy] = yaml.ScalarNode(retag(node), node.value, node.start_mark, node.end_mark, node.style)
         elif isinstance(node, yaml.SequenceNode):
-            items = [_copy_as_text(item, copies) for item in node.value]
-            copies[id(node)] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
+            items = [_copy_retagged(loader, item, retag, copies) for item in node.value]
+            copies[copy] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
         else:
-            pairs = [(_copy_as_text(key, copies), _copy_as_text(value, copies)) for key, value in node.value]
-            copies[id(node)] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
-    return copies[id(node)]
+            loader.flatten_mapping(node)
+            pairs = [(_copy_retagged(loader, key, _text_tag, copies), _copy_retagged(loader, value, retag, copies)) for key, value in node.value]
+            copies[copy] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+    return copies[copy]
