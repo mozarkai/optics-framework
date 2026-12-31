@@ -14,7 +14,7 @@ from typing import Optional
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 - builds nothing from outside data
 
-from optics_framework.common.utils import capture_file_label
+from optics_framework.common.utils import capture_file_label, capture_label_heads
 
 _PROBLEMS = ("FAIL", "ERROR")
 
@@ -100,8 +100,10 @@ def _captures(output_dir: Path, device: str, outcome: Outcome, failed: list[Outc
 
 
 def _capture_patterns(device: str, outcome: Outcome, solo: bool) -> list[str]:
-    label = glob.escape(capture_file_label("_".join(filter(None, (f"failure_{outcome.name}", device)))))
-    return [f"*-{label}.*", *([f"*-{label}_*.*"] if solo else [])]
+    name = f"failure_{outcome.name}"
+    label = glob.escape(capture_file_label(name, device))
+    # A repeat run's device is not in its report, so look for the case's label with any device after it.
+    return [f"*-{label}.*", *([f"*-{glob.escape(head)}_*.*" for head in capture_label_heads(name)] if solo else [])]
 
 
 _STAMP = len("2000-01-01T00-00-00-000000")
