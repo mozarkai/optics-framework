@@ -357,8 +357,10 @@ def checked_in_dry_run(
     return decorator
 
 
-def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``check(instance, args)`` with each written param as a run reads it, or ``None`` where only the run knows it.
+def checked_args_in_dry_run(check: Callable[..., None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``check(instance, **arguments)`` with each written param as a run reads it, or ``None`` where only the run knows it.
+
+    ``arguments`` holds only the params the step gives, by name; a ``*args`` param holds a tuple of its values, ``()`` for none.
 
     What it raises fails the step, since every run of it fails; what fails only the runs that reach it goes to ``dry_run_warning``.
     Not ``checked_in_dry_run`` on ``args``: that check gets one value for the param, ``None`` when only the run knows any of
@@ -621,27 +623,66 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
-def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None] | None:
-    """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
+def _values_by_slot(method: Callable[..., Any], params: list[str]) -> dict[int, str]:
+    """Each param's value by its slot: a ``key=value`` param's value when ``key`` names a param, any other param as written."""
+    positional, keywords, pos_slots, named_slots = _split_params_with_slots(method, params)
+    return {**dict(zip(pos_slots, positional)), **{slot: keywords[key] for key, slot in named_slots.items()}}
+
+
+def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> dict[str, Any] | None:
+    """Each param of a ``checked_args_in_dry_run`` step as a run reads it, by name, read before the step defines its own names.
 
     A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
-    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check.
+    That value may be a ``key=value`` the run binds by name, so when the keyword takes named params, each positional param
+    after it and each param the step leaves out are ``None`` too. Other text is as written, since the keyword reads it itself.
+    ``None`` when the step has no such check or its params do not bind.
     """
-    if getattr(method, "_dry_run_args_check", None) is None:
+    signature = readable_signature(method) if getattr(method, "_dry_run_args_check", None) is not None else None
+    if signature is None:
         return None
     written, _ = utils.split_store_as(params)
     others = project_names - Counter(names_a_step_may_define(method, params))
     first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
-    passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
-    return [
-        None if utils.whole_var_name(raw) is not None
-        and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
-        for raw, candidate, value in zip(written, first, passed)
-    ]
+    try:
+        passed, named = step_arguments(method, first, elements)  # type: ignore[arg-type]
+        # The slot each value came from: a whole ${name} may expand to a key=value that binds by name.
+        expanded = utils.substitute_inline(method, first, elements)
+        _, _, pos_slots, named_slots = _split_params_with_slots(method, expanded)
+    except OpticsError:
+        # The step's own check raises what binding these params raises.
+        return None
+    raw = _values_by_slot(method, written)
+    by_slot = {**dict(zip(pos_slots, passed)), **{named_slots[name]: value for name, value in named.items()}}
+    nameable = [param.name for param in signature.parameters.values() if param.kind in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)]
+
+    def only_run_knows(slot: int) -> bool:
+        # A later param that names the same param drops this slot from the binding, not from what the run may bind.
+        value = by_slot.get(slot, expanded[slot])
+        unknown = _referenced_names(raw[slot], first[slot]) & others.keys() or holds_dry_run_placeholder(value, elements)
+        return utils.whole_var_name(raw[slot]) is not None and bool(unknown)
+
+    def binds_at_run(slot: int) -> bool:
+        return bool(nameable) and utils.whole_var_name(written[slot]) is not None and only_run_knows(slot)
+
+    def as_run_reads(slot: int) -> Any:
+        return None if only_run_knows(slot) else by_slot[slot]
+
+    loose = min((slot for slot in range(len(written)) if binds_at_run(slot)), default=None)
+    try:
+        arguments = (signature.bind if loose is None else signature.bind_partial)(
+            *(as_run_reads(slot) for slot in pos_slots if loose is None or slot < loose),
+            **{name: as_run_reads(slot) for name, slot in named_slots.items() if not binds_at_run(slot)},
+        ).arguments
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check.
+        return None
+    variadic = [param.name for param in signature.parameters.values() if param.kind is param.VAR_POSITIONAL]
+    unbound = dict.fromkeys(nameable) if loose is not None else {}
+    return {**dict.fromkeys(variadic, ()), **unbound, **arguments}
 
 
-def check_dry_run_args(method: Callable[..., Any] | None, args: list[str | None] | None) -> None:
+def check_dry_run_args(method: Callable[..., Any] | None, arguments: dict[str, Any] | None) -> None:
     """Run a ``checked_args_in_dry_run`` step's check on what ``dry_run_args`` read; what it raises fails the step."""
     check = getattr(method, "_dry_run_args_check", None)
-    if check is not None and args is not None:
-        check(method.__self__, args)  # type: ignore[union-attr]
+    if check is not None and arguments is not None:
+        check(method.__self__, **arguments)  # type: ignore[union-attr]

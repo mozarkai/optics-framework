@@ -1,4 +1,5 @@
 import collections
+import inspect
 import itertools
 import shlex
 import time
@@ -30,6 +31,7 @@ from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
+from optics_framework.common.runner.step_params import checked_args_in_dry_run
 from optics_framework.common.screen_snapshot import read_screen
 from .verifier import Verifier
 
@@ -240,6 +242,49 @@ def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
 
 def _seconds(value: Any, name: str) -> float:
     return _bounded(value, name, 0, MAX_HOLD_S, float)
+
+
+# What a dry run passes Wait For Response's checks for a param only the run knows.
+_RUN_KNOWS = object()
+
+
+def _known(value: Any) -> bool:
+    """Whether the step gives ``value`` and a dry run knows it."""
+    return value is not None and value is not _RUN_KNOWS
+
+
+def _method_of(method: Any) -> Any:
+    """``method`` stripped, ``None`` when blank; a value only the run knows stays one."""
+    return method if method is _RUN_KNOWS else (method or "").strip() or None
+
+
+def _wait_params(url: Any, method: Any, status: Any, path: Any, condition: Any, timeout: Any) -> Tuple[Any, Optional[int], Any, Any]:
+    """Wait For Response's method, status code, timeout in seconds and parsed ``path``, or the E0403 every run raises before it waits.
+
+    A check that reads a value given as ``_RUN_KNOWS`` is left to the run.
+    """
+    if url is not _RUN_KNOWS and not (url and url.strip()):
+        raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+    if condition is not None and not path:
+        raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
+    parsed = None
+    if _known(path):
+        parsed = prepare_response_assertion(path, condition if _known(condition) else None)
+    code = _bounded(status, "status", 100, 599) if _known(status) and str(status).strip() else None
+    method = _method_of(method)
+    if code is not None and isinstance(method, str) and method.upper() == EVENT:
+        raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
+    seconds = None if timeout is _RUN_KNOWS else _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float)
+    return method, code, seconds, parsed
+
+
+def _dry_run_wait_for_response(_keyword: Any, **written: Any) -> None:
+    """Raise what every run of Wait For Response with the ``written`` params raises; ``None`` is a value only the run knows."""
+    defaults = {
+        param.name: param.default for param in inspect.signature(ActionKeyword.wait_for_response).parameters.values()
+        if param.default is not param.empty
+    }
+    _wait_params(**(defaults | {name: _RUN_KNOWS if value is None else value for name, value in written.items()}))
 
 
 HEAL_GUIDE = HealGuide(
@@ -994,6 +1039,7 @@ class ActionKeyword:
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
 
+    @checked_args_in_dry_run(_dry_run_wait_for_response)
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
@@ -1023,18 +1069,8 @@ class ActionKeyword:
         :param timeout: Seconds to wait.
         :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
         """
-        if not url or not url.strip():
-            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
-        if condition is not None and not path:
-            raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
-        parsed = prepare_response_assertion(path, condition) if path is not None else None
-        code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
-        method = (method or "").strip() or None
-        if code is not None and method is not None and method.upper() == EVENT:
-            raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
-        response = self.driver.wait_for_response(
-            url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
-        )
+        method, code, seconds, parsed = _wait_params(url, method, status, path, condition, timeout)
+        response = self.driver.wait_for_response(url, method, code, seconds)
         if parsed is not None:
             check_response_body(response, path, condition, parsed)
         return response
