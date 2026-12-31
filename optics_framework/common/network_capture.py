@@ -65,7 +65,7 @@ class _CapturedResponse:
 
     def fits(self, url: str, method: str | None, status: int | None) -> bool:
         return (
-            (method is None or self.result.get("method") == method)
+            (method is None or self.result["method"].upper() == method)
             and (status is None or self.result.get("status") == status)
             and url_matches(url, self.result["url"])
         )
