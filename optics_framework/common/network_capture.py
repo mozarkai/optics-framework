@@ -183,7 +183,8 @@ def _body_skip_reason(response: RawResponse) -> str | None:
 
 def _decode(raw: bytes, content_type: str) -> Any:
     try:
-        text = raw.decode("utf-8")
+        # A page's fetch() drops a leading byte order mark, and json.loads refuses one.
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         named = _CHARSET.search(content_type)
         try:

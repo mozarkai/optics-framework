@@ -22,6 +22,7 @@ decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
     ("/api/chunked-json", {"n": 1}),
     ("/api/no-length", "small"),
+    ("/api/bom-json", {"id": 7}),
 ])
 
 
