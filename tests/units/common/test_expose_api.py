@@ -593,3 +593,79 @@ def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypat
     results = asyncio.run(gather_both())
     assert max_active == 1
     assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
+
+
+def test_a_named_param_the_keyword_does_not_have_is_refused_before_it_runs(monkeypatch):
+    server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+
+    async def launch():
+        started = await expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[]))
+        try:
+            request = expose_api.ExecuteRequest(
+                mode=expose_api.MODE_KEYWORD, keyword="launch_app", params={"event_name": "opened", "app_activty": ".Main"})
+            with pytest.raises(HTTPException) as refused:
+                await expose_api.execute_keyword(started.session_id, request)
+            return refused.value
+        finally:
+            expose_api.session_manager.terminate_session(started.session_id)
+    refused = asyncio.run(launch())
+    assert (refused.status_code, "app_activty" in str(refused.detail), server.commands("activate_app")) == (400, True, [])
+
+
+def test_store_as_is_not_taken_for_an_unknown_param_but_a_typo_is():
+    # store_as is the runner's own, stripped before the keyword is bound.
+    def keyword(element, repeat="1"):
+        return "ok"
+
+    expose_api._refuse_unknown_named_params("press_element", keyword, {"element": "a"})
+    with pytest.raises(OpticsError) as refused:
+        expose_api._refuse_unknown_named_params("press_element", keyword, {"element": "a", "repat": "3"})
+    assert refused.value.code is Code.E0403
+
+
+def _run_named(keyword, params):
+    expose_api._refuse_unknown_named_params("kw", keyword, params)
+    return "ok"
+
+
+def test_named_args_after_a_required_param_are_accepted():
+    def run_loop(target, *args):
+        return "ok"
+
+    assert _run_named(run_loop, {"target": "m", "args": "x"}) == "ok"
+
+
+def test_named_args_reach_the_real_condition_keyword(monkeypatch):
+    server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+
+    async def run():
+        started = await expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[]))
+        try:
+            request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword="condition", params={"args": "1==1"})
+            with pytest.raises(HTTPException) as ran:
+                await expose_api.execute_keyword(started.session_id, request)
+            return ran.value
+        finally:
+            expose_api.session_manager.terminate_session(started.session_id)
+    # One arg is Condition's else target, so reaching its body shows as the missing module, not E0403.
+    ran = asyncio.run(run())
+    assert (ran.detail["code"], "'1==1'" in ran.detail["message"]) == ("E0601", True)
+
+
+def test_a_misspelt_required_param_is_refused_with_e0403():
+    def keyword(element):
+        return "ok"
+
+    with pytest.raises(OpticsError) as refused:
+        _run_named(keyword, {"elemnt": "a"})
+    assert refused.value.code is Code.E0403
+    assert "elemnt" in refused.value.message
+    assert "element" in refused.value.message
