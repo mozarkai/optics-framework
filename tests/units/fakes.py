@@ -243,6 +243,10 @@ class PhoneDriver(DriverInterface):
     def swipe(self, x_coor, y_coor, direction, swipe_length, event_name=None):
         self.phone.swipes.append((x_coor, y_coor, direction, swipe_length))
 
+    def swipe_element(self, element, direction, swipe_length, event_name=None):
+        self._name(event_name)
+        self.phone.swipes.append((element.at, direction, swipe_length))
+
     def swipe_percentage(self, x_percentage, y_percentage, direction, swipe_percentage, event_name=None):
         self.phone.swipes.append((x_percentage, y_percentage, direction, swipe_percentage))
 
