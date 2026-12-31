@@ -5,6 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, keyword_outcome, poll_wait, utils
+from optics_framework.common import accessibility
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -60,6 +61,9 @@ class Verifier:
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
         self.session = builder.session
+        self._report_dir = builder.session_config.execution_output_path
+        self._project_path = builder.session_config.project_path
+        self._accessibility_checks: list[dict[str, Any]] = []
         self._popup_step: Callable[..., Any] = lambda keyword, element, look, begin=True: look()
 
     def validate_element(
@@ -593,3 +597,31 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+    def check_accessibility(self, label: str = "", fail_on: str = "", baseline: str = "") -> dict[str, Any]:
+        """
+        Check the current TV screen for accessibility problems without moving focus, and write
+        ``accessibility.json`` and ``accessibility.html`` to the execution output folder.
+
+        :param label: Optional name for this screen check in the report.
+        :param fail_on: Fail the step on a new violation at or above this severity: minor, moderate,
+            serious or critical. Empty or ``none`` never fails the step.
+        :param baseline: Optional JSON file of known issue fingerprints to exclude from ``fail_on``.
+        :return: This check's results and summary.
+        """
+        accessibility.threshold_rank(fail_on)
+        known = accessibility.load_baseline(baseline, self._project_path, self._report_dir) if baseline else set()
+        check = self.driver.audit_accessibility(label=label)
+        if known:
+            accessibility.mark_known(check, known)
+        self._accessibility_checks.append(check)
+        accessibility.write_report(self._report_dir, self._accessibility_checks)
+        failure = accessibility.gate_failure(check, fail_on)
+        if failure:
+            raise OpticsError(
+                Code.E0401,
+                message=failure,
+                hint="Fix the reported items, raise fail_on, or add accepted issues to the baseline file. "
+                     "The full report is in accessibility.json and accessibility.html in the execution output.",
+            )
+        return check

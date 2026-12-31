@@ -1471,6 +1471,11 @@ class Optics:
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
 
+    @keyword("Check Accessibility")
+    @_forwards("verifier")
+    def check_accessibility(self, label: str = "", fail_on: str = "", baseline: str = "") -> dict:
+        """Check the current TV screen for accessibility problems without moving focus and write the report."""
+
     @keyword("Invoke API")
     @renamed_params(api="api_identifier")
     @fallback_params
