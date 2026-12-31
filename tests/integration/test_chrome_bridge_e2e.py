@@ -890,6 +890,26 @@ def test_drag_element_moves_card_to_drop_zone(bridge, below_the_fold):
     assert state["buttonDown"] is False
 
 
+@pytest.mark.parametrize("during_the_hold", [
+    "setTimeout(() => { const end = performance.now() + 900; while (performance.now() < end); }, 300)",
+    "window.setTimeout = () => 0",
+], ids=["the page freezes until after the release is due", "the page runs no more timers"])
+def test_a_long_press_counts_and_ends_on_a_busy_page(bridge, during_the_hold):
+    url, token = bridge.url("gestures.html")
+    with _optics() as optics:
+        optics.launch_app(url)
+        bridge.value(token, f"""(() => {{
+          let timer;
+          document.addEventListener("pointerdown", () => {{
+            timer = setTimeout(() => {{ window.counted = true; }}, 600);
+            {during_the_hold};
+          }});
+          document.addEventListener("pointerup", () => clearTimeout(timer));
+        }})()""")
+        optics.long_press_element("css=#hold")
+        assert bridge.value(token, "[window.counted, window.hold.down]") == [True, False]
+
+
 def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
     driver, token = chrome("form.html")
     driver.handle_dialogs(True)
