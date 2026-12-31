@@ -1,14 +1,32 @@
 package org.optics.checkout;
 
 import android.app.Activity;
+import android.media.MediaPlayer;
+import android.net.Uri;
 import android.os.Bundle;
+import java.io.File;
 import android.webkit.WebView;
 import android.widget.Button;
 
 public final class CheckoutActivity extends Activity {
+    private MediaPlayer player;
+
+    @Override
+    protected void onDestroy() {
+        if (player != null) player.release();
+        super.onDestroy();
+    }
+
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getIntent().getBooleanExtra("playReceipt", false)) {
+            File receipt = new File(getExternalFilesDir(null), "receipt.wav");
+            player = MediaPlayer.create(this, Uri.fromFile(receipt));
+            if (player == null) throw new IllegalStateException("Cannot play receipt.wav");
+            player.start();
+            return;
+        }
         Button checkout = new Button(this);
         checkout.setText("Open checkout");
         checkout.setOnClickListener(button -> {

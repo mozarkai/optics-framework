@@ -860,6 +860,9 @@ def _bad_caps(section: str, entries: dict[str, dict]) -> list[Check]:
 
 def _audio_source_rows(stack: dict, sources: dict[str, dict]) -> list[Check]:
     rows: list[Check] = []
+    if "android_playback" in sources and "appium" not in _drivers(stack):
+        rows.append(Check(_CONFIG_AUDIO, "fail", "android_playback needs a local Android emulator and no appium driver is enabled",
+                          "Enable appium under driver_sources and set udid to the emulator serial."))
     if "airhand" in sources and "ble" not in _drivers(stack):
         rows.append(Check(_CONFIG_AUDIO, "fail", "the airhand audio source records through the board of the ble driver, and no ble driver is enabled",
                           "Enable ble under driver_sources, or use host_sound."))

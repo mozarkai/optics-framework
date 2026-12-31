@@ -359,6 +359,7 @@ def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
 
 _LOCAL_ONLY_DRIVER_ERRORS: dict[str, str] = {
     "usb_screenshot": "usb_screenshot: a remote session cannot read a device attached to the server",
+    "android_playback": "android_playback: a remote session cannot record a local emulator",
     "host_sound": "host_sound: a remote session cannot record through the sound inputs of the server",
     "chrome": "chrome: a remote session cannot drive the browser signed in on the server",
 }

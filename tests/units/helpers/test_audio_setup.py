@@ -70,11 +70,12 @@ PLAYWRIGHT = "driver_sources:\n  - playwright: {enabled: true}\nelements_sources
 
 @pytest.mark.parametrize(("audio", "detail"), [
     ("audio_sources:\n  - airhand: {enabled: true}\n", "no ble driver is enabled"),
-    ("audio_sources:\n  - speaker: {enabled: true}\n", "audio_sources has no entry named 'speaker'; the names are: airhand, host_sound"),
+    ("audio_sources:\n  - android_playback: {enabled: true}\n", "no appium driver is enabled"),
+    ("audio_sources:\n  - speaker: {enabled: true}\n", "audio_sources has no entry named 'speaker'; the names are: airhand, android_playback, host_sound"),
     ("audio_sources:\n  - host_sound: {enabled: true}\n", "host_sound has no capabilities.input and no capabilities.output"),
     ("audio_sources:\n  - host_sound: {enabled: true, capabilities: {output: Desk}}\ntext_to_speech:\n  - say: {enabled: true}\n",
      "text_to_speech has no entry named 'say'"),
-], ids=["airhand with no board", "unknown source", "host_sound with no device", "unknown engine"])
+], ids=["airhand with no board", "android playback without appium", "unknown source", "host_sound with no device", "unknown engine"])
 def test_doctor_fails_an_audio_config_that_cannot_run(tmp_path, audio, detail):
     rows = [row for row in doctor.validate_project(_project(tmp_path, PLAYWRIGHT + audio)) if row.name == "config: audio"]
     assert [(row.status, detail in row.detail) for row in rows] == [("fail", True)]
