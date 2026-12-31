@@ -147,6 +147,18 @@ def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, 
     assert not any(pin in _logs(tmp_path) for _, pin in entered)
 
 
+def test_evaluate_and_condition_keep_escaped_names_literal_alongside_real_values(run, device):
+    modules = {
+        "Hit": [("Press Element", "#hit")],
+        "M": [("Evaluate", "${label}", "'$${missing}:' + '${qty}'"),
+              ("Condition", "${label} == '$${missing}:3' and '$${qty}' == '$' + '{qty}'", "Hit")],
+    }
+    for dry in (True, False):
+        results = run(modules, {"TC": ["M"]}, elements={"qty": "3"}, dry=dry)
+        assert results["TC"].status == "PASS"
+    assert ("press_element", "#hit") in device.calls
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),
@@ -292,8 +304,7 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     ([("Condition", "Is Ready", "In Stock")], PASSES_BOTH, None),
     ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
     ([("Read Data", "${greeting}", "${greeting_source}", "name == ${nope}")], PASSES_BOTH, None),
-    # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
-    ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
+    ([("Evaluate", "${e}", "'$${lit}'")], PASSES_BOTH, None),
 ], ids=["evaluate", "named expression", "its own name", "read data query", "named source", "source by its old name", "first condition", "correct names", "whole param",
         "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
         "only a condition branch defines it", "a later condition a run skips", "negated condition",
@@ -307,7 +318,7 @@ def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, tmp_
     real = run(modules, {"TC": ["M"]}, elements=SHOP)
 
     assert dry["TC"].status == statuses[0]
-    assert statuses[1] is None or real["TC"].status == statuses[1]
+    assert real["TC"].status == statuses[1]
     if undefined is not None:
         # The dry run fails with the run's own code and message.
         assert f"Variable '{undefined}' not found" in _reasons(dry, "TC")[0]

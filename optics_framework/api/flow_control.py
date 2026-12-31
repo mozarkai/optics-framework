@@ -167,7 +167,7 @@ def _aliased_condition(cond: str) -> tuple[str, dict[str, utils.VarRef]]:
         variables[alias] = ref
         return alias
 
-    return utils.substitute_vars(cond, replacer), variables
+    return utils.substitute_vars(cond, replacer, unescape=True), variables
 
 
 def _names_in(source: str) -> set[str]:
@@ -1163,7 +1163,7 @@ class FlowControl:
                 raise _unknown_in_expression(ref, param2)
             return str(value)
 
-        return self._safe_eval(utils.substitute_vars(param2, replace_var))
+        return self._safe_eval(utils.substitute_vars(param2, replace_var, unescape=True))
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
