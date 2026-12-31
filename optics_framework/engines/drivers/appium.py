@@ -1260,14 +1260,16 @@ class Appium(DriverInterface):
             # Format: bundleId, "CFBundleShortVersionString"; from -l: bundleId, "CFBundleVersion", "CFBundleDisplayName"
             parts = [p.strip() for p in stripped.split(', ', 2)]
             if len(parts) >= 2 and parts[0].strip() == bundle_id.strip():
-                version = parts[1].strip('"')
+                version = parts[1].strip('"').strip()
+                if not version:
+                    break
                 internal_logger.info(f"iOS app version for {bundle_id}: {version}")
                 return version
 
         raise OpticsError(
             Code.E0401,
             message=(
-                f"Could not find bundle '{bundle_id}' in ideviceinstaller output.\n"
+                f"Could not find a version for '{bundle_id}' in ideviceinstaller output.\n"
                 f"Output:\n{_summarize_command_output(output)}"
             ),
         )

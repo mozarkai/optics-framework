@@ -28,10 +28,11 @@ def test_an_iphone_app_version_is_read_with_the_installed_tools_own_command(
     assert ran() == commands
 
 
-def test_an_iphone_app_without_a_version_is_an_error_not_an_empty_version(monkeypatch, tools):
-    tools(f"CFBundleIdentifier, CFBundleShortVersionString\n{APP}, \n", refuses="-l")
+@pytest.mark.parametrize("version", ["", '""'], ids=["absent", "blank"])
+def test_an_iphone_app_without_a_version_is_an_error_not_an_empty_version(monkeypatch, tools, version):
+    tools(f"CFBundleIdentifier, CFBundleShortVersionString\n{APP}, {version}\n", refuses="-l")
     driver = started_driver(monkeypatch, AppiumServer(), IPHONE)
-    with pytest.raises(OpticsError, match="Could not find") as caught:
+    with pytest.raises(OpticsError, match=f"Could not find a version for '{APP}'") as caught:
         driver.get_app_version(APP)
     assert caught.value.code == Code.E0401
 
