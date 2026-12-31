@@ -426,13 +426,16 @@ def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]
 
 def names_only_the_run_knows(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
 ) -> list[str]:
     """Each whole-param ``${name}`` of a step that ``elements`` lacks while another step of the project may define it.
 
     A dry run skips the steps a ``Condition`` runs, so it holds no value for such a name where a run may.
+    ``written``/``may_define`` are the sharing caller's already-derived split and defined names.
     """
-    others = project_names - Counter(names_a_step_may_define(method, params))
-    written, _ = utils.split_store_as(params)
+    others = project_names - Counter(may_define if may_define is not None else names_a_step_may_define(method, params))
+    if written is None:
+        written, _ = utils.split_store_as(params)
     raw = utils.raw_param_indices(method)
     names = (utils.whole_var_name(param) for i, param in enumerate(written) if i not in raw)
     return [name for name in names if name is not None and name in others and not elements.get_element(name)]
@@ -468,20 +471,24 @@ def _referenced_names(*values: Any) -> set[str]:
 
 def dry_run_value(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
 ) -> str | tuple[str, ...] | None:
     """The value of the param a keyword checks in a dry run, read before the step defines its own names.
 
     ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
     another step of the project may define (``project_names`` counts what every step may define), or it
-    holds a dry run's placeholder.
+    holds a dry run's placeholder. ``written``/``may_define`` are the sharing caller's derived split/names.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
     if param is not None and getattr(method, "_dry_run_reads_written", False):
-        return _passed_value(method, param, params, elements)
-    return _known_value(method, param, params, elements, project_names)
+        return _passed_value(method, param, params, elements, written=written)
+    return _known_value(method, param, params, elements, project_names, written=written, may_define=may_define)
 
 
-def _passed_value(method: Callable[..., Any] | None, param: str, params: list[str], elements: ElementData) -> Any:
+def _passed_value(
+    method: Callable[..., Any] | None, param: str, params: list[str], elements: ElementData,
+    *, written: list[str] | None = None,
+) -> Any:
     """``param`` as a run passes it: a raw param as written, any other with its ``${name}`` read as the run's first try reads it.
 
     ``None`` when the params do not bind.
@@ -489,29 +496,36 @@ def _passed_value(method: Callable[..., Any] | None, param: str, params: list[st
     signature = readable_signature(method)
     if signature is None:
         return None
-    written, _ = utils.split_store_as(params)
+    if written is None:
+        written, _ = utils.split_store_as(params)
     passed = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
     return _bound_param(signature, param, *split_params_by_signature(method, passed))
 
 
-def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
+def dry_run_module(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
+) -> str | None:
     """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads its value; ``None`` when it runs none or only the run knows which."""
-    return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
+    return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names,
+                        written=written, may_define=may_define)
 
 
 def _known_value(
     method: Callable[..., Any] | None, param: str | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
 ) -> Any:
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None
-    written, _ = utils.split_store_as(params)
+    if written is None:
+        written, _ = utils.split_store_as(params)
     raw = _bound_param(signature, param, *split_params_by_signature(method, written))
     if raw is None:
         return None
     expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
     candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
-    others = project_names - Counter(names_a_step_may_define(method, params))
+    others = project_names - Counter(may_define if may_define is not None else names_a_step_may_define(method, params))
     if _referenced_names(raw, candidate) & others.keys():
         return None
     value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
@@ -519,7 +533,10 @@ def _known_value(
     return value if known else None
 
 
-def dry_run_candidates(method: Callable[..., Any], params: list[str], elements: ElementData, project_names: Counter[str]) -> List[List[Any]]:
+def dry_run_candidates(
+    method: Callable[..., Any], params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
+) -> List[List[Any]]:
     """The values a run's fallback ladder tries for each param, as ``step_candidates`` expands them, for a dry run to bind.
 
     A run substitutes each ``${name}`` inside an expanded value before it binds it. Inside such a value, a name that is not
@@ -527,9 +544,10 @@ def dry_run_candidates(method: Callable[..., Any], params: list[str], elements: 
     placeholder, since only the run knows whether that step runs first. When another step may define the param's own
     ``${name}``, that step may replace the whole value first, so every such name inside it reads as a placeholder.
     """
-    written, _ = utils.split_store_as(params)
+    if written is None:
+        written, _ = utils.split_store_as(params)
     candidates = step_candidates(method, written, elements)
-    others = project_names - Counter(names_a_step_may_define(method, params))
+    others = project_names - Counter(may_define if may_define is not None else names_a_step_may_define(method, params))
 
     def deferred(value: Any, replaceable: bool) -> Any:
         if not isinstance(value, str):
@@ -587,12 +605,15 @@ def resolves_names(
     return decorator
 
 
-def _written_arguments(method: Callable[..., Any], params: list[str]) -> dict[str, Any] | None:
+def _written_arguments(
+    method: Callable[..., Any], params: list[str], *, written: list[str] | None = None,
+) -> dict[str, Any] | None:
     """Each param the step's written values bind to, under its new name; ``None`` when they do not bind."""
     signature = readable_signature(method)
     if signature is None:
         return None
-    written, _ = utils.split_store_as(params)
+    if written is None:
+        written, _ = utils.split_store_as(params)
     positional, keywords = split_params_by_signature(method, written)
     try:
         return new_names(method, dict(signature.bind(*positional, **keywords).arguments))
@@ -603,15 +624,16 @@ def _written_arguments(method: Callable[..., Any], params: list[str]) -> dict[st
 
 def undefined_names(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
 ) -> list[OpticsError]:
     """What every run raises for the first ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that
     no other step of the project may define, or nothing; read before the step defines its own names. An escaped one is a literal.
     """
     texts, undefined = getattr(method, "_resolves_names", (None, None))
-    arguments = _written_arguments(method, params) if texts is not None else None  # type: ignore[arg-type]
+    arguments = _written_arguments(method, params, written=written) if texts is not None else None  # type: ignore[arg-type]
     if arguments is None:
         return []
-    others = project_names - Counter(names_a_step_may_define(method, params))
+    others = project_names - Counter(may_define if may_define is not None else names_a_step_may_define(method, params))
     texts_run_resolves = (text for text in texts(method.__self__, arguments) if isinstance(text, str))  # type: ignore[union-attr]
     refs = ((ref, text) for text in texts_run_resolves for ref in utils.var_refs(text))
     first = next(
@@ -621,7 +643,10 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
-def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None] | None:
+def dry_run_args(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+    *, written: list[str] | None = None, may_define: list[str] | None = None,
+) -> list[str | None] | None:
     """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
 
     A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
@@ -629,8 +654,9 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     """
     if getattr(method, "_dry_run_args_check", None) is None:
         return None
-    written, _ = utils.split_store_as(params)
-    others = project_names - Counter(names_a_step_may_define(method, params))
+    if written is None:
+        written, _ = utils.split_store_as(params)
+    others = project_names - Counter(may_define if may_define is not None else names_a_step_may_define(method, params))
     first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
     passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
     return [

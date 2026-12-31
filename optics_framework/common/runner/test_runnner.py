@@ -1098,15 +1098,23 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        # One split and one may-define derivation serve every check below; each used to re-derive both.
+        may_define = names_a_step_may_define(method, keyword_node.params)
+        project_names = self._names_the_project_may_define()
         # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
-        self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
+        self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, project_names,
+                                                         written=written, may_define=may_define))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        value = dry_run_value(method, keyword_node.params, self.elements, project_names,
+                              written=written, may_define=may_define)
+        module = dry_run_module(method, keyword_node.params, self.elements, project_names,
+                                written=written, may_define=may_define)
+        undefined = undefined_names(method, keyword_node.params, self.elements, project_names,
+                                    written=written, may_define=may_define)
+        args = dry_run_args(method, keyword_node.params, self.elements, project_names,
+                            written=written, may_define=may_define)
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
@@ -1118,13 +1126,14 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(
-            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, project_names,
+                                                         written=written, may_define=may_define)
         )
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
         check_dry_run_args(method, args)
-        others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
+        others = project_names - Counter(may_define)
         self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
             self._dry_run_steps(module, path)
