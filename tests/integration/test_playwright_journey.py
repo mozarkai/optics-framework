@@ -2567,3 +2567,20 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_native_dropdown_reports_a_missing_option_in_junit(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Assert Text,css=#size,Small,2",
+        "Select Dropdown Option,css=#size,Large,1",
+        "Assert Text,css=#size,Large,2",
+        "Select Dropdown Option,css=#size,Size guide,1",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    steps = report.findall(".//kw[@name='Select Dropdown Option']")
+    assert [step.get("status") for step in steps] == ["PASS", "FAIL"]
+    assert steps[1].get("code") == "E0201"
