@@ -140,6 +140,14 @@ def describe_detected_error(error: Dict) -> str:
     return " | ".join(filter(None, parts))
 
 
+def screen_error_reason(errors: List[Dict]) -> str:
+    """The errors as a test case's failure reason: ``code: description``, or the matched text without a description."""
+    return "; ".join(
+        ": ".join(filter(None, (error.get("device"), error["error_code"], error.get("description") or error.get("match_string"))))
+        for error in errors
+    )
+
+
 def _whole_numbers(text: str) -> str:
     """``text`` with each number in one piece, so ``500`` is not a word of ``1,500`` or ``500.00``."""
     return re.sub(r"(?<=\d)[.,:](?=\d)", "_", text)

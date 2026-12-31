@@ -1,13 +1,18 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import json
+
 import pytest
 
+from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.models import ErrorDefinitions, State
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
-from tests.units.fakes import FakeSession, RecordingEvents, elements
+from tests.units.fakes import FakeSession, Node, Phone, PhoneBuilder, PhoneSource, RecordingEvents, elements
 
 RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR,
                                        EventStatus.NOT_RUN)
@@ -131,3 +136,75 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+ISSUER_DOWN = {"match_string": "Issuer unavailable", "description": "The issuer is down", "severity": "high"}
+
+
+class TestFailOnScreenError:
+    """With ``fail_on_screen_error``, a user-defined error on a test's final screen is why that test failed."""
+
+    @pytest.fixture
+    def run(self, tmp_path):
+        async def run(screen, fail_on_screen_error=True, errors=(None,), dry=False, names=("T", "U")):
+            remaining = list(errors)
+            tests = names[:len(errors)]
+
+            def sleep(duration):
+                error = remaining.pop(0)
+                if error:
+                    raise OpticsError(Code.E0201, message=error)
+
+            runner, events = setup({name: ["M"] for name in tests}, {"M": [("Sleep", ["1"])]}, {"sleep": sleep})
+            phone = Phone([Node(screen, (10, 20))])
+            session = runner.session
+            session.config = Config(save_captures=False, halt_duration=0, execution_output_path=str(tmp_path),
+                                    fail_on_screen_error=fail_on_screen_error)
+            session.optics = PhoneBuilder(phone, session.config)
+            session.driver = session.optics.get_driver()
+            session.idle = IdleDevices()
+            session.error_definitions = ErrorDefinitions(errors={"ERR_91": [ISSUER_DOWN], "ERR_5": [{"match_string": "Busy"}]})
+            await (runner.dry_run_all() if dry else runner.run_all())
+            self.runner, self.phone = runner, phone
+            written = [json.loads(path.read_text())["detected"] for path in tmp_path.glob("detected_errors_*.json")]
+            return [event for event in events.records() if event["entity_type"] == "test_case" and event["status"] != RUNNING], written
+        return run
+
+    async def test_a_test_that_passed_its_steps_fails(self, run):
+        ended, [detected] = await run("Issuer unavailable. Busy")
+        assert ended == [record("test_case", "T", FAIL, "ERR_91: The issuer is down; ERR_5: Busy", code="ERR_91", extra=TEST)]
+        assert [(error["error_code"], error["test_case"]) for error in detected] == [("ERR_91", "T"), ("ERR_5", "T")]
+        assert self.runner.session.test_cases.state == State.COMPLETED_FAILED
+        assert self.runner.result_printer.test_state["T"].status == "FAIL"
+
+    async def test_a_dry_run_does_not_look_at_the_screen(self, run):
+        [passed], written = await run("Busy", dry=True)
+        assert (passed["status"], written) == (PASS, [])
+
+    async def test_a_suite_setup_is_not_checked(self, run):
+        ended, _ = await run("Busy", errors=(None, None), names=("Suite Setup", "T"))
+        assert [(event["name"], event["status"]) for event in ended] == [("Suite Setup", PASS), ("T", FAIL)]
+
+    async def test_a_screen_that_cannot_be_read_changes_nothing(self, run, monkeypatch):
+        monkeypatch.setattr(PhoneSource, "get_page_source", lambda source: 1 / 0)
+        [passed], written = await run("Busy")
+        assert (passed["status"], written) == (PASS, [])
+
+    async def test_it_replaces_the_failed_steps_reason(self, run):
+        [ended], _ = await run("issuer UNAVAILABLE", errors=["No receipt"])
+        assert (ended["status"], ended["message"], ended["code"]) == (FAIL, "ERR_91: The issuer is down", "ERR_91")
+
+    async def test_the_file_keeps_the_errors_of_every_test(self, run):
+        ended, [detected] = await run("Busy", errors=["No receipt", None])
+        assert [(event["name"], event["message"], event["code"]) for event in ended] == [
+            ("T", "ERR_5: Busy", "ERR_5"), ("U", "ERR_5: Busy", "ERR_5")]
+        assert [error["test_case"] for error in detected] == ["T", "U"]
+
+    async def test_a_clean_screen_changes_nothing(self, run):
+        [passed], written = await run("Paid")
+        [failure], _ = await run("Paid", errors=["No receipt"])
+        assert (passed["status"], failure["message"], written) == (PASS, "No receipt", [])
+
+    async def test_off_reports_it_as_a_case_of_its_own(self, run):
+        ended, _ = await run("Busy", fail_on_screen_error=False)
+        assert [(event["name"], event["status"]) for event in ended] == [("T", PASS), ("on-screen-error-detection", FAIL)]

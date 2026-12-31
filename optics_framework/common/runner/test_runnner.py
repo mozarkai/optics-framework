@@ -68,6 +68,7 @@ from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE,
     describe_detected_error,
+    screen_error_reason,
     detect_errors_in_text,
 )
 
@@ -141,12 +142,12 @@ class Runner:
         self._last_failure_hint: Optional[str] = None
         self._last_failure_device: Optional[str] = None
 
-    def _note_failure(self, reason: str, code: str, status: EventStatus = EventStatus.FAIL, hint: Optional[str] = None) -> None:
+    def _note_failure(self, reason: str, code: Optional[str], status: EventStatus = EventStatus.FAIL, hint: Optional[str] = None) -> None:
         """Record the latest failure reason, and log it where logs are kept."""
         self._last_failure_reason = reason
         self._last_failure_code = code
         self._last_failure_status = status
-        spec = ERROR_REGISTRY.get(code)
+        spec = ERROR_REGISTRY.get(code) if code else None
         self._last_failure_hint = hint or (spec.hint if spec else None)
         self._last_failure_device = self._device
         # With no handler, Python writes the bare reason to stderr, a second copy of what the output shows.
@@ -373,6 +374,7 @@ class TestRunner(Runner):
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
+        self._screen_errors: List[Dict] = []
         self.result_printer = result_printer
         self.config = session.config
         self.event_manager = event_manager
@@ -775,10 +777,13 @@ class TestRunner(Runner):
         except OSError as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
+    def _error_rules(self) -> dict:
+        error_defs = getattr(self.session, "error_definitions", None)
+        return error_defs.get_all() if error_defs else {}
+
     async def _capture_end_of_run_artifacts(self) -> None:
         """Save what each device shows at the end of the run, and report the on-screen errors of all of them once."""
-        error_defs = getattr(self.session, "error_definitions", None)
-        rules = error_defs.get_all() if error_defs else {}
+        rules = {} if self.session.config.fail_on_screen_error else self._error_rules()
         detected: list[dict] = []
         stamp = None
         for identifier, screen in self._screens():
@@ -891,24 +896,60 @@ class TestRunner(Runner):
             "extra": {**extra, **({"hint": explanation.hint} if explanation.hint else {})},
         }), self.event_manager)
 
+    def _record_detected_errors(self, new: list[dict], timestamp: Optional[str], output_dir: str) -> None:
+        """Log the ``new`` errors and write every one of the run to its detected-errors file."""
+        for m in new:
+            execution_logger.warning(
+                "ON-SCREEN ERROR DETECTED%s — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
+                f" on {m['device']}" if m.get("device") else "",
+                m["error_code"], m["matched_on"], m.get("match_string", ""),
+                m.get("severity", ""), m.get("description", ""),
+            )
+        self._screen_errors.extend(new)
+        out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
+        try:
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump({"timestamp": timestamp, "detected": self._screen_errors}, f, indent=2)
+            internal_logger.debug("Detected errors written to %s", out_path)
+        except OSError as e:
+            internal_logger.warning("Detected errors JSON not saved: %s", e)
+
+    def _screen_errors_after(self, test_case: TestCaseNode) -> list[dict]:
+        """The user-defined errors on the screens a test case ended on; none unless ``fail_on_screen_error`` is set."""
+        rules = self._error_rules()
+        if not (self.session.config.fail_on_screen_error and rules and test_case.kind is CaseKind.TEST):
+            return []
+        errors: list[dict] = []
+        stamp = None
+        for identifier, screen in self._screens():
+            try:
+                if not self._screen_readable(screen):
+                    continue
+                with self.session.idle.busy(identifier):
+                    shown = self._strategy_manager(screen).read_screen_text()
+            except Exception as e:
+                internal_logger.warning("Error detection after '%s' failed: %s", test_case.name, e)
+                continue
+            stamp = stamp or shown.timestamp
+            device = {"device": identifier} if identifier else {}
+            found = detect_errors_in_text(shown.text, rules, context_label="end_of_test", test_case=test_case.name)
+            errors.extend({**error, **device} for error in found)
+        if errors:
+            self._record_detected_errors(errors, stamp, self.session.config.execution_output_path)
+        return errors
+
+    def _fail_on_screen_errors(self, test_case: TestCaseNode) -> bool:
+        """Make the errors on the final screen the reason ``test_case`` failed; whether there were any."""
+        errors = self._screen_errors_after(test_case)
+        if errors:
+            self._note_failure(screen_error_reason(errors), errors[0]["error_code"])
+        return bool(errors)
+
     async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
         try:
             if not matched:
                 return
-            for m in matched:
-                execution_logger.warning(
-                    "ON-SCREEN ERROR DETECTED%s — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
-                    f" on {m['device']}" if m.get("device") else "",
-                    m["error_code"], m["matched_on"], m.get("match_string", ""),
-                    m.get("severity", ""), m.get("description", ""),
-                )
-            out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            try:
-                with open(out_path, "w", encoding="utf-8") as f:
-                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-                internal_logger.debug("Detected errors written to %s", out_path)
-            except OSError as e:
-                internal_logger.warning("Detected errors JSON not saved: %s", e)
+            self._record_detected_errors(matched, timestamp, output_dir)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
@@ -1052,7 +1093,7 @@ class TestRunner(Runner):
         )
 
         case_ready = self._start_case_scope(current, dry_run)
-        if not (case_ready and await self._run_case_modules(current, test_case_result, dry_run)):
+        if not (case_ready and await self._run_case_and_check_screen(current, test_case_result, dry_run)):
             current.state = State.COMPLETED_FAILED
             await self._send_event(
                 EntityType.TEST_CASE,
@@ -1083,6 +1124,13 @@ class TestRunner(Runner):
             test_case_result, "PASS", time.time() - start_time, test_case_result.name
         )
         return test_case_result
+
+    async def _run_case_and_check_screen(self, case: TestCaseNode, result: TestCaseResult, dry_run: bool) -> bool:
+        passed = await self._run_case_modules(case, result, dry_run)
+        # A device whose session died has no screen to read.
+        if dry_run or (not passed and self._last_failure_status is EventStatus.ERROR):
+            return passed
+        return not self._fail_on_screen_errors(case) and passed
 
     async def _run_case_modules(
         self, case: TestCaseNode, result: TestCaseResult, dry_run: bool,
