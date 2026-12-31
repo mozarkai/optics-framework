@@ -119,3 +119,27 @@ async def test_junit_writes_fallback_rescues_and_sanitizes_control_bytes(tmp_pat
     assert missed is not None
     assert "TopSecret42" not in (missed.get("locator") or "")
     assert (missed.get("position"), missed.get("code"), missed.get("time")) == ("1", "E0201", "1.250")
+
+
+async def test_a_secret_formed_by_masking_another_is_still_masked(tmp_path):
+    # Masking is not idempotent: masking "alpha" in "alphabeta" forms the registered
+    # secret "****beta", so every masking stage must run even when cleanup changed nothing.
+    ElementData().add_element("a", "@:alpha")
+    ElementData().add_element("b", "@:****beta")
+    registry = JUnitHandlerRegistry()
+    sid = "formed"
+    registry.setup_junit_for_session(sid, _config(tmp_path))
+    handler = registry.get_handler(sid)
+    await handler.on_event(_tc_event(sid, "tc-1", "TC Formed", EventStatus.RUNNING))
+    await handler.on_event(Event(
+        entity_type="module", entity_id="mod-1", name="Mod", status=EventStatus.RUNNING,
+        parent_id="tc-1", extra={"session_id": sid}))
+    await handler.on_event(Event(
+        entity_type="keyword", entity_id="kw-1", name="Press Element", status=EventStatus.FAIL,
+        message="alphabeta", parent_id="mod-1", extra={"session_id": sid}))
+    await handler.on_event(_tc_event(sid, "tc-1", "TC Formed", EventStatus.PASS))
+    registry.cleanup_session(sid)
+
+    root = ET.parse(tmp_path / "junit_output.xml").getroot()  # nosec B314
+    kw = next(e for e in root.iter("kw") if e.get("name") == "Press Element")
+    assert kw.get("message") == "****"
