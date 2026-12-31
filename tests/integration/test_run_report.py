@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from rich.console import Console
 
+from optics_framework.api.flow_control import FlowControl
 from optics_framework.common.runner import printers
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import run_project
@@ -270,6 +271,29 @@ def test_a_live_tree_shows_the_running_step_while_it_waits_for_http(tmp_path, sl
     finally:
         slow_api.release.set()
         watcher.join(timeout=30)
+
+
+@pytest.mark.parametrize("stopped_by", [KeyboardInterrupt, SystemExit])
+def test_a_tree_run_stopped_inside_a_keyword_lets_go_of_the_terminal(tmp_path, monkeypatch, stopped_by):
+    def stop(*_args):
+        raise stopped_by
+
+    monkeypatch.setattr(FlowControl, "evaluate", stop)
+    _project(tmp_path, "TC One,Stop\n", modules="module_name,module_step,param_1,param_2\nStop,Evaluate,total,1\n")
+    terminal = io.StringIO()
+    console = Console(file=terminal, width=120, height=20, force_terminal=True, force_interactive=True,
+                      legacy_windows=False)
+    monkeypatch.setattr(printers, "get_console", lambda: console)
+    project = str(tmp_path)
+    try:
+        with pytest.raises(stopped_by):
+            run_project(project, output=OutputMode.TREE)
+        before = len(terminal.getvalue())
+        console.print("after the run")
+        assert terminal.getvalue()[before:] == "after the run\n"
+    finally:
+        # A tree left live would keep redrawing over the output of every later test.
+        printers.TreeResultPrinter.get_instance().stop_live()
 
 
 def _unreachable_appium(tmp_path) -> None:
