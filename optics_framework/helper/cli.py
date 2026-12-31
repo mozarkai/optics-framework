@@ -384,6 +384,10 @@ def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+# The runners a suite can run with; "keyword_runner" is how single keywords run in live mode, not a suite runner.
+RUNNERS = ("test_runner", "pytest")
+
+
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
     output_group = parser.add_mutually_exclusive_group()
     output_group.add_argument(
@@ -431,7 +435,7 @@ class DryRunCommand(Command):
         )
         parser.add_argument(
             "--runner",
-            type=str,
+            choices=RUNNERS,
             default="test_runner",
             help="Test runner to use (default: test_runner)"
         )
@@ -474,7 +478,7 @@ class ExecuteCommand(Command):
         )
         parser.add_argument(
             "--runner",
-            type=str,
+            choices=RUNNERS,
             default="test_runner",
             help="Test runner to use (default: test_runner)"
         )
