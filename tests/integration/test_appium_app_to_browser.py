@@ -223,3 +223,24 @@ def test_web_locators_act_on_a_chrome_page_android_does_not_list(tmp_path, emula
     # A Chrome that ignores the switch lists the page, and then the journey says nothing about this path.
     assert "compositor_view_holder" in screen
     assert "android.webkit.WebView" not in screen
+
+
+def test_a_journey_moves_between_chrome_tabs(tmp_path, emulator, site, browser_session_flags):
+    project = _write(
+        tmp_path,
+        CONFIG.format(url=APPIUM_URL, udid=emulator, browser="        browserName: Chrome\n"),
+        "test_case,test_step\nTabs,Journey\n",
+        [
+            "module_name,module_step,param_1,param_2",
+            f"Journey,Launch App,{site}/tabs.html",
+            "Journey,Press Element,css=#help",
+            "Journey,Switch Window,help",
+            "Journey,Assert Presence,css=#question,15",
+            "Journey,Switch Window,Tools",
+            "Journey,Assert Presence,css=#help,15",
+            "Journey,Close Window,Help center",
+            "Journey,Assert Presence,css=#help,15",
+        ],
+    )
+
+    assert run_project(project, use_printer=False) is True
