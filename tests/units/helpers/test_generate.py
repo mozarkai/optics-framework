@@ -12,6 +12,7 @@ from optics_framework.helper.generate import (
     _mask_url_secrets,
     generate_test_file,
 )
+from tests.units.fake_appium import AppiumServer, appium_webdriver
 
 
 CSV_TEST_CASES = """\
@@ -567,3 +568,33 @@ elements_sources:
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+@pytest.mark.parametrize(("setting", "found"), [
+    ("strict_element_match: true\n", False), ("strict_element_match: false\n", True),
+    ("strict_xpath_match: true\n", False), ("strict_xpath_match: false\n", True),
+    ("", True),
+], ids=["element-on", "element-off", "xpath-on", "xpath-off", "unset"])
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_a_generated_suite_matches_as_strictly_as_the_project(tmp_path, monkeypatch, framework, setting, found):
+    runner = pytest.importorskip(framework)
+    label = '<android.widget.Button class="android.widget.Button" text="Sign in." content-desc="" resource-id="" bounds="[0,0][400,50]"/>'
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=f'<hierarchy rotation="0">{label}</hierarchy>').remote)
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path, "config.yaml", (
+        "driver_sources:\n  - appium: {enabled: true, url: 'http://appium.test:4723', capabilities: "
+        "{platformName: Android, automationName: UiAutomator2, appPackage: in.app}}\n"
+        "elements_sources:\n  - appium_page_source: {enabled: true}\n" + setting))
+    _write(tmp_path, "test_cases.csv", "test_case,test_step\nSign in,Look\n")
+    _write(tmp_path, "modules.csv", "module_name,module_step,param_1,param_2\nLook,Launch App,,\nLook,Assert Presence,${button},1\n")
+    # Loose matching finds "Sign in." for this XPath; exact matching does not.
+    _write(tmp_path, "elements.csv", "Element_Name,Element_ID\nbutton,//android.widget.Button[@text='Sign In']\n")
+    generate_test_file(str(tmp_path), framework=framework)
+    suite = next((tmp_path / "generated" / "Tests").glob("test_*.*"))
+
+    if framework == "pytest":
+        failed = runner.main(["-q", "-o", "addopts=", "-p", "no:cacheprovider", str(suite)])
+    else:
+        failed = runner.run(str(suite), outputdir=str(tmp_path / "robot"))
+
+    assert failed == (0 if found else 1)
