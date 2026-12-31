@@ -1,6 +1,7 @@
 import ast
 import functools
 import inspect
+import re
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -22,6 +23,16 @@ class AlertButton:
 
     label: str
 
+
+
+def check_dial_number(number: str) -> None:
+    if not re.fullmatch(r"[0-9*#+]+", number):
+        raise OpticsError(Code.E0403, message=f"A number to dial has digits, +, * and #, and it is '{number}'")
+
+
+def check_tones(digits: str) -> None:
+    if not re.fullmatch(r"[0-9*#]+", digits):
+        raise OpticsError(Code.E0403, message=f"Tones are the keys 0 to 9, * and #, and they are '{digits}'")
 
 
 @contextmanager

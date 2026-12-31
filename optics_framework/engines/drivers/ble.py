@@ -9,7 +9,7 @@ from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, ValidationError, model_validator
 
 from optics_framework.common import utils
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, check_dial_number, check_tones
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -319,8 +319,7 @@ class BLEDriver(DriverInterface):
         self._await_headset("hfp", ("audio",), "The phone did not start its assistant")
 
     def dial(self, number: str) -> None:
-        if not re.fullmatch(r"[0-9*#+]+", number):
-            raise OpticsError(Code.E0403, message=f"A number to dial has digits, +, * and #, and it is '{number}'")
+        check_dial_number(number)
         self.await_sound_links("hfp")
         with _headset():
             self._dongle.dial(number)
@@ -339,8 +338,7 @@ class BLEDriver(DriverInterface):
         self._await_headset("call", ("idle",), "The phone did not end the call")
 
     def send_tones(self, digits: str) -> None:
-        if not re.fullmatch(r"[0-9*#]+", digits):
-            raise OpticsError(Code.E0403, message=f"Tones are the keys 0 to 9, * and #, and they are '{digits}'")
+        check_tones(digits)
         self.await_sound_links("hfp")
         with _headset():
             self._dongle.tones(digits)

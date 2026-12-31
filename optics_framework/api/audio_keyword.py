@@ -12,11 +12,14 @@ import numpy as np
 
 from optics_framework.common import sound_match, speech_match, test_context, utils
 from optics_framework.common.audio_recorder import LAG_S, SPEECH_RATE, Clip, SessionAudio, at_rate
+from optics_framework.common.driver_interface import check_dial_number, check_tones
 from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.factories import SpeechToTextFactory, TextToSpeechFactory
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.runner.step_params import checked_args_in_dry_run
+from optics_framework.common.session_manager import Session
 from optics_framework.common.speech_interface import SpeechToTextInterface, TextToSpeechInterface
 from optics_framework.common.strategies import checked_rule
 
@@ -61,6 +64,33 @@ def _number(value: str | float, name: str, least: float = 0.0, most: float = LON
     return number
 
 
+def _phrases(phrases: str) -> list[str]:
+    wanted = [phrase.strip() for phrase in phrases.split("|") if phrase.strip()]
+    if not wanted or any(phrase.lower().endswith(".wav") for phrase in wanted):
+        raise OpticsError(Code.E0403, message="Assert Speech takes the words to hear", hint="Use Assert Sound for a sound file.")
+    return wanted
+
+
+def _statement(statement: str) -> None:
+    if not statement.strip():
+        raise OpticsError(Code.E0403, message="Assert Speech Means needs the statement to judge")
+
+
+def _threshold(threshold: str) -> float:
+    return _number(threshold, "threshold", 0.01, 1.0)
+
+
+def _timeout(timeout: str) -> float:
+    return _number(timeout, "timeout")
+
+
+def _refuse(*checks: tuple[Callable[[str], object], Optional[str]]) -> None:
+    """Read each value of a dry run's step as the run reads it, in the run's order; ``None`` is a value only the run knows."""
+    for read, value in checks:
+        if value is not None:
+            read(value)
+
+
 def _span(clip: Clip) -> str:
     """How long the clip is, and how much of that time no sound link carried."""
     lost = clip.unheard_s
@@ -94,6 +124,13 @@ class AudioKeyword:
         if self._audio is not None:
             self._audio.start()
         self._attach_voices()
+
+    @classmethod
+    def _without_device(cls, session: Session) -> "AudioKeyword":
+        """What a dry run's checks need: the session's project and config, with no device opened for them."""
+        keyword = cls.__new__(cls)
+        keyword.session = session
+        return keyword
 
     def _attach_voices(self) -> None:
         if self.driver is None:
@@ -159,15 +196,19 @@ class AudioKeyword:
             )
         return self._audio
 
+    def _last_seconds(self, last: str) -> float | None:
+        """The seconds that ``last`` asks for, or None when the step listens from the last action."""
+        if not last:
+            return None
+        seconds, kept = _number(last, "last"), self.session.config.audio_buffer_s
+        if seconds > kept:
+            raise OpticsError(Code.E0403, message=f"last={seconds:g} is more than the {kept:g} seconds that audio_buffer_s keeps")
+        return seconds
+
     def _window_start(self, audio: SessionAudio, last: str) -> float:
         recorder = audio.recorder
-        if last:
-            seconds = _number(last, "last")
-            if seconds > recorder.buffer_s:
-                raise OpticsError(
-                    Code.E0403,
-                    message=f"last={seconds:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps",
-                )
+        seconds = self._last_seconds(last)
+        if seconds is not None:
             start = recorder.clock() - seconds
         else:
             acted = self.session.group.timeline.since(self.session)
@@ -213,6 +254,10 @@ class AudioKeyword:
             return
         execution_logger.info(f"Saved the sound that the step judged: {name}")
 
+    def _dry_run_assert_sound(self, sound: Optional[str], threshold: Optional[str], timeout: Optional[str], last: Optional[str], **_: object) -> None:
+        _refuse((_threshold, threshold), (_timeout, timeout), (self._reference, sound), (self._last_seconds, last))
+
+    @checked_args_in_dry_run(_dry_run_assert_sound)
     def assert_sound(self, sound: str, threshold: str = "0.6", timeout: str = "15", last: str = "", source: str = "") -> float:
         """
         Passes when the known sound is in what the device played since the last action.
@@ -225,7 +270,7 @@ class AudioKeyword:
         :return: The score of the match.
         """
         audio = self._recording(source)
-        need, wait = _number(threshold, "threshold", 0.01, 1.0), _number(timeout, "timeout")
+        need, wait = _threshold(threshold), _timeout(timeout)
         reference, rate = self._reference(sound)
         start = self._window_start(audio, last)
         recorder = audio.recorder
@@ -250,6 +295,24 @@ class AudioKeyword:
             message=f"'{sound}' was not heard in {_span(clip)}: the best score is {best:.2f}, and it needs {need:g}",
         )
 
+    def _quiet_seconds(self, duration: str) -> float:
+        quiet, kept = _number(duration, "duration", 0.2), self.session.config.audio_buffer_s
+        if quiet > kept:
+            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is more than the {kept:g} seconds that audio_buffer_s keeps")
+        return quiet
+
+    def _silence_times(self, duration: str, timeout: str) -> tuple[float, float]:
+        quiet, wait = self._quiet_seconds(duration), _timeout(timeout)
+        if quiet > wait:
+            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is longer than timeout={wait:g}")
+        return quiet, wait
+
+    def _dry_run_assert_silence(self, duration: Optional[str], timeout: Optional[str], **_: object) -> None:
+        _refuse((self._quiet_seconds, duration), (_timeout, timeout))
+        if duration is not None and timeout is not None:
+            self._silence_times(duration, timeout)
+
+    @checked_args_in_dry_run(_dry_run_assert_silence)
     def assert_silence(self, duration: str = "2", timeout: str = "15", source: str = "") -> None:
         """
         Passes when the device becomes silent, and stays silent, after this step starts.
@@ -259,12 +322,8 @@ class AudioKeyword:
         :param source: The audio source to use, when the device has several.
         """
         audio = self._recording(source)
-        quiet, wait = _number(duration, "duration", 0.2), _number(timeout, "timeout")
-        if quiet > wait:
-            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is longer than timeout={wait:g}")
+        quiet, wait = self._silence_times(duration, timeout)
         recorder = audio.recorder
-        if quiet > recorder.buffer_s:
-            raise OpticsError(Code.E0403, message=f"duration={quiet:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps")
         start = recorder.clock()
         need = round(quiet / sound_match.LEVEL_BLOCK_S)
         while True:
@@ -288,6 +347,21 @@ class AudioKeyword:
             message=f"The device was not silent for {quiet:g} s in {wait:g} s; the last sound was {still * sound_match.LEVEL_BLOCK_S:.1f} s before the end",
         )
 
+    def _recorded_speech(self, speech: str) -> tuple[np.ndarray, int] | None:
+        """The recording that ``speech`` names, or None when it is text to say."""
+        if not speech.strip():
+            raise OpticsError(Code.E0403, message="Speak needs the text to say, or a WAV file")
+        if not speech.strip().lower().endswith(".wav"):
+            return None
+        samples, rate = self._sound_file(speech.strip())
+        if not len(samples):
+            raise OpticsError(Code.E0403, message=f"'{speech.strip()}' holds no sound to play")
+        return samples, rate
+
+    def _dry_run_speak(self, speech: Optional[str], **_: object) -> None:
+        _refuse((self._recorded_speech, speech))
+
+    @checked_args_in_dry_run(_dry_run_speak)
     def speak(self, speech: str, source: str = "") -> None:
         """
         Says words to the device, or plays a recording into it, and returns when the speech ends.
@@ -295,16 +369,11 @@ class AudioKeyword:
         :param speech: The text to say, or a WAV file of the project.
         :param source: The audio source to play through, when the device has several.
         """
-        if not speech.strip():
-            raise OpticsError(Code.E0403, message="Speak needs the text to say, or a WAV file")
+        recorded = self._recorded_speech(speech)
         if self._audio is None:
             raise OpticsError(Code.E0501, message="This device has no audio source; add one to audio_sources in config.yaml")
-        if speech.strip().lower().endswith(".wav"):
-            samples, rate = self._sound_file(speech.strip())
-            if not len(samples):
-                raise OpticsError(Code.E0403, message=f"'{speech.strip()}' holds no sound to play")
-        else:
-            samples, rate = self._synthesize(speech)
+        samples, rate = recorded or self._synthesize(speech)
+        if recorded is None:
             execution_logger.info(f"The test says: {speech.strip()}")
         self._say(samples, rate, source)
 
@@ -338,6 +407,12 @@ class AudioKeyword:
             raise OpticsError(Code.E0109, message="Speech cannot be judged: no sound link was up while the step listened")
         return heard, clip
 
+    def _dry_run_assert_speech(
+        self, phrases: Optional[str], rule: Optional[str], timeout: Optional[str], last: Optional[str], **_: object,
+    ) -> None:
+        _refuse((_phrases, phrases), (checked_rule, rule), (_timeout, timeout), (self._last_seconds, last))
+
+    @checked_args_in_dry_run(_dry_run_assert_speech)
     def assert_speech(
         self, phrases: str, rule: str = "all", timeout: str = "15", last: str = "", source: str = "", or_means: str = "false",
     ) -> str:
@@ -353,10 +428,8 @@ class AudioKeyword:
         :return: What the device said.
         """
         audio = self._recording(source)
-        wanted = [phrase.strip() for phrase in phrases.split("|") if phrase.strip()]
-        if not wanted or any(phrase.lower().endswith(".wav") for phrase in wanted):
-            raise OpticsError(Code.E0403, message="Assert Speech takes the words to hear", hint="Use Assert Sound for a sound file.")
-        every, wait = checked_rule(rule) == "all", _number(timeout, "timeout")
+        wanted = _phrases(phrases)
+        every, wait = checked_rule(rule) == "all", _timeout(timeout)
         exact = self.session.config.speech_match == "exact"
 
         def missing(heard: str) -> list[str]:
@@ -404,6 +477,10 @@ class AudioKeyword:
             return None, "its answer has no verdict", hears
         return answer.get("verdict"), answer.get("reason", ""), hears
 
+    def _dry_run_assert_speech_means(self, statement: Optional[str], timeout: Optional[str], last: Optional[str], **_: object) -> None:
+        _refuse((_statement, statement), (self._last_seconds, last), (_timeout, timeout))
+
+    @checked_args_in_dry_run(_dry_run_assert_speech_means)
     def assert_speech_means(self, statement: str, timeout: str = "30", last: str = "", source: str = "") -> None:
         """
         Passes when an LLM judges that the statement is true of what the device said since the last action.
@@ -414,10 +491,9 @@ class AudioKeyword:
         :param source: The audio source to use, when the device has several.
         """
         audio = self._recording(source)
-        if not statement.strip():
-            raise OpticsError(Code.E0403, message="Assert Speech Means needs the statement to judge")
+        _statement(statement)
         judge = self._judge("Assert Speech Means")
-        heard, clip = self._hear(audio, self._window_start(audio, last), _number(timeout, "timeout"), REPLY_END_S, bool, "assert_speech_means")
+        heard, clip = self._hear(audio, self._window_start(audio, last), _timeout(timeout), REPLY_END_S, bool, "assert_speech_means")
         if not heard:
             raise OpticsError(Code.E0207, message=f"The device said nothing in {_span(clip)}")
         verdict, reason, hears = self._verdict(judge, statement, heard, clip)
@@ -432,6 +508,10 @@ class AudioKeyword:
             hint=None if hears else "Use an LLM engine that can hear (gemini) and set speech_audio_to_llm: true.",
         )
 
+    def _dry_run_get_speech(self, timeout: Optional[str], last: Optional[str], **_: object) -> None:
+        _refuse((self._last_seconds, last), (_timeout, timeout))
+
+    @checked_args_in_dry_run(_dry_run_get_speech)
     def get_speech(self, timeout: str = "30", last: str = "", source: str = "") -> str:
         """
         Gives the words that the device said since the last action, when it stops speaking.
@@ -442,7 +522,7 @@ class AudioKeyword:
         :return: What the device said.
         """
         audio = self._recording(source)
-        heard, clip = self._hear(audio, self._window_start(audio, last), _number(timeout, "timeout"), REPLY_END_S, bool, "get_speech")
+        heard, clip = self._hear(audio, self._window_start(audio, last), _timeout(timeout), REPLY_END_S, bool, "get_speech")
         if not heard:
             raise OpticsError(Code.E0207, message=f"The device said nothing in {_span(clip)}")
         execution_logger.info(f"The device said: {heard}")
@@ -452,6 +532,10 @@ class AudioKeyword:
         """Starts the device's voice assistant with the headset command, and returns when it listens."""
         self.driver.start_assistant()
 
+    def _dry_run_dial(self, number: Optional[str]) -> None:
+        _refuse((check_dial_number, number))
+
+    @checked_args_in_dry_run(_dry_run_dial)
     def dial(self, number: str) -> None:
         """
         Starts a call from the device with the headset command.
@@ -468,6 +552,10 @@ class AudioKeyword:
         """Ends the device's call, or refuses the one that rings."""
         self.driver.end_call()
 
+    def _dry_run_send_tones(self, digits: Optional[str]) -> None:
+        _refuse((check_tones, digits))
+
+    @checked_args_in_dry_run(_dry_run_send_tones)
     def send_tones(self, digits: str) -> None:
         """
         Presses keypad keys in the device's call, for a menu that takes tones.

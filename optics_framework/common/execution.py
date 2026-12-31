@@ -256,7 +256,7 @@ class RunnerFactory:
         def keywords_of(part: Session) -> dict[str, Callable[..., Any]]:
             if dry_run:
                 # no device opens; FlowControl needs none, and a keyword's dry-run check reads this part's project data and values
-                return keyword_shapes() | build_keywords(part, device=False).keyword_map
+                return keyword_shapes(part) | build_keywords(part, device=False).keyword_map
             return build_keywords(part, part.driver is not None, popup_run, heals).keyword_map
 
         keyword_map = keywords_of(session)
