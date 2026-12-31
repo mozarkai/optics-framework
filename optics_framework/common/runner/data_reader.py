@@ -575,7 +575,7 @@ def _params_of_cells(step: str, cells: List[str]) -> List[str]:
         return filled
     store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
     positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
-    names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
+    names = [p.name for p in readable_signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
     params = _place_cells(positional, names, named)
     if params is None:
         return filled

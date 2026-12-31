@@ -254,15 +254,13 @@ class JUnitEventHandler(EventSubscriber):
             self.start_errors[session_id] = (start_error, start_code)
 
     async def on_event(self, event: Event) -> None:
-        internal_logger.debug(
-            f"JUnitEventHandler received event: {event.model_dump()}")
-        self.json_events.append(event.model_dump())
+        dumped = event.model_dump()
+        internal_logger.debug(f"JUnitEventHandler received event: {dumped}")
+        self.json_events.append(dumped)
         session_id = event.extra.get("session_id") if event.extra else None
         if not session_id and event.entity_type == EntityType.TEST_CASE:
-            internal_logger.warning(
-                f"Test case event missing session_id: {event.model_dump()}")
-            execution_logger.warning(
-                f"Test case event missing session_id: {event.model_dump()}")
+            internal_logger.warning(f"Test case event missing session_id: {dumped}")
+            execution_logger.warning(f"Test case event missing session_id: {dumped}")
             return
 
         if event.entity_type == EntityType.TEST_CASE:
