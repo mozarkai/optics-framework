@@ -52,7 +52,8 @@ class RawResponse:
     method: str
     status: int
     headers: dict[str, str]
-    read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
+    # None when the page left before it had read the body.
+    read_body: Callable[[], Awaitable[bytes | None] | bytes | None] | None
     redirected: bool = False
     body_size: int | None = None
 
@@ -178,7 +179,12 @@ def _body_skip_reason(response: RawResponse) -> str | None:
     content_type = _media_type(response.headers.get("content-type", ""))
     if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
         return "binary"
-    return None
+    return "unavailable" if response.read_body is None else None
+
+
+def _left_stream(response: RawResponse) -> bool:
+    """Whether the page left on a stream, which had no end to wait for."""
+    return response.read_body is None and _media_type(response.headers.get("content-type", "")) == "text/event-stream"
 
 
 def _decode(raw: bytes, content_type: str) -> Any:
@@ -283,7 +289,7 @@ class NetworkCapture:
     def _finish_capture(
         self, start: RequestStart, raw: RawResponse, payload: bytes | None, skip: str | None,
     ) -> None:
-        if start.scope not in self._scopes:
+        if start.scope not in self._scopes or _left_stream(raw):
             return
         body, reason, size = (None, skip, 0) if skip else _finalize_body(payload, raw.headers.get("content-type", "").lower())
         self._store_result(start, raw, body, reason, size)

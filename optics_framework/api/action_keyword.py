@@ -1012,7 +1012,8 @@ class ActionKeyword:
         including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
-        ``body=None`` and a ``reason``.
+        ``body=None`` and a ``reason``. So does a response that a page on Chromium leaves before reading it, such
+        as a login that opens the next page at once.
 
         :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
             With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.

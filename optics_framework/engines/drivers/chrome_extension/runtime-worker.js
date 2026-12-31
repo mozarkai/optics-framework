@@ -26,9 +26,10 @@ const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
 const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
-// The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
+// The fetch, XHR and document events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
-const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
+// A document's own events say when a page has left, and with it the responses it had not finished reading.
+const NETWORK_TYPES = new Set(['Fetch', 'XHR', 'Document']);
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
   'Network.responseReceived',
@@ -1957,7 +1958,8 @@ function networkParams(method, params) {
   const { requestId } = params;
   if (method === 'Network.requestWillBeSent') {
     const request = { method: params.request?.method, url: params.request?.url };
-    return { requestId, timestamp: params.timestamp, type: params.type, request, redirectResponse: responseBrief(params.redirectResponse) };
+    const { timestamp, type, frameId, loaderId } = params;
+    return { requestId, timestamp, type, frameId, loaderId, request, redirectResponse: responseBrief(params.redirectResponse) };
   }
   if (method === 'Network.responseReceived') return { requestId, response: responseBrief(params.response) };
   if (method === 'Network.dataReceived') return { requestId, dataLength: params.dataLength };

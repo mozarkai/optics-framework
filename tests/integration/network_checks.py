@@ -18,6 +18,18 @@ invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
     ("/api/fail", "$", "$.upper()", Code.E0406),
 ])
 
+# A page that cancels its own request and then leaves.
+CANCELLED_EARLY = (
+    "fetch('/api/slow', {signal: stop.signal}).catch(() => 0); setTimeout(() => { stop.abort(); leave(); }, 50);", "/api/slow",
+)
+# A page that leaves while a stream is still coming.
+OPEN_STREAM = "fetch('/api/stream').then(leave);", "/api/stream"
+unclaimed_requests = pytest.mark.parametrize("script,url", [
+    CANCELLED_EARLY,
+    ("fetch('/api/stream', {signal: stop.signal}).then(() => { stop.abort(); leave(); });", "/api/stream"),
+    OPEN_STREAM,
+], ids=["cancelled before its answer", "cancelled after its answer", "a stream"])
+
 decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
     ("/api/chunked-json", {"n": 1}),
@@ -90,6 +102,29 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_response_is_claimed_when_the_page_leaves_on_it(sdk):
+    sdk.execute_script("fetch('/api/fail').then(() => { location.href = '/network.html?welcome'; }); null")
+    response = sdk.wait_for_response("/api/fail", status="500", timeout="5")
+    # Chromium drops a body that the page had not read when it left; Firefox and WebKit still hand it over.
+    assert response.get("reason", response["body"]) in ("unavailable", {"error": "boom"})
+    assert sdk.wait_for_response("/api/orders", timeout="5")["body"]["items"] == ["tea", "milk", "rice"]
+
+
+def check_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(sdk, script, url):
+    sdk.execute_script(
+        f"const stop = new AbortController(), leave = () => {{ location.href = '/network.html?welcome'; }}; {script} null"
+    )
+    # The next page's own request says that the page has left.
+    sdk.wait_for_response("/api/orders", timeout="5")
+    with pytest.raises(OpticsError, match=f"No response to '{url}'"):
+        sdk.wait_for_response(url, timeout="0.5")
+
+
+def check_a_new_url_on_the_same_page_keeps_the_body(sdk):
+    sdk.execute_script("fetch('/api/orders?routed').then(() => { history.pushState({}, '', '/orders'); }); null")
+    assert sdk.wait_for_response("/api/orders?routed", timeout="5")["body"]["items"] == ["tea", "milk", "rice"]
 
 
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):

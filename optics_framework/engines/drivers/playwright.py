@@ -9,11 +9,11 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 from playwright.async_api import (
     async_playwright,
     ConsoleMessage,
@@ -22,6 +22,7 @@ from playwright.async_api import (
     Frame,
     Page,
     Request,
+    Response,
     WebError,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
@@ -270,6 +271,9 @@ class Playwright(DriverInterface):
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
+        # Those of them whose answer has begun, and each request for a next document whose answer has.
+        self._answered: WeakSet[Request] = WeakSet()
+        self._documents: WeakSet[Request] = WeakSet()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs, self._main_logs = SessionLog(), SessionLog()
@@ -599,7 +603,9 @@ class Playwright(DriverInterface):
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
+        page.on("response", self._on_response)
+        page.on("framenavigated", self._on_frame_navigated)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -608,11 +614,48 @@ class Playwright(DriverInterface):
         if request.resource_type in self._CAPTURED_RESOURCES:
             self._started[request] = self._network.request_started(page)
 
-    async def _on_request_finished(self, request: Request):
-        start = self._started.pop(request, None)
-        if start is None:
-            return
+    def _request_ended(self, request: Request) -> RequestStart | None:
+        self._answered.discard(request)
+        self._documents.discard(request)
+        return self._started.pop(request, None)
 
+    def _on_response(self, response: Response):
+        request = response.request
+        if request in self._started:
+            self._answered.add(request)
+        elif request.is_navigation_request():
+            self._documents.add(request)
+
+    # These three pick their requests as the event comes and leave only the report, the coroutine they return, for later:
+    # by then the next document's own requests can have been answered.
+    def _on_frame_navigated(self, frame: Frame) -> Awaitable[None] | None:
+        """Report the responses that ``frame``'s last document had begun to get when it left: Chromium may say no more of them.
+
+        The event also comes when a page only changes its URL, so it counts once the next document's answer has begun.
+        """
+        arrived = [request for request in self._documents if request.frame is frame]
+        if not arrived:
+            return None
+        self._documents.difference_update(arrived)
+        left = [request for request in self._answered if request.frame is frame]
+        return self._report_unread([(request, self._request_ended(request)) for request in left])
+
+    async def _report_unread(self, left: list[tuple[Request, RequestStart | None]]) -> None:
+        for request, start in left:
+            if start is not None:
+                await self._report_response(start, request, unread=True)
+
+    def _on_request_failed(self, request: Request) -> Awaitable[None] | None:
+        """Report a response that ends while the next document arrives: Chromium may drop it just before the page changes."""
+        left = request in self._answered and any(document.frame is request.frame for document in self._documents)
+        start = self._request_ended(request)
+        return self._report_response(start, request, unread=True) if left and start is not None else None
+
+    def _on_request_finished(self, request: Request) -> Awaitable[None] | None:
+        start = self._request_ended(request)
+        return None if start is None else self._report_response(start, request)
+
+    async def _report_response(self, start: RequestStart, request: Request, *, unread: bool = False) -> None:
         async def describe() -> RawResponse | None:
             response = await request.response()
             if response is None:
@@ -626,7 +669,8 @@ class Playwright(DriverInterface):
 
             return RawResponse(
                 response.url, request.method, response.status,
-                await response.all_headers(), read, request.redirected_to is not None,
+                dict(response.headers) if unread else await response.all_headers(), None if unread else read,
+                request.redirected_to is not None,
             )
 
         try:
@@ -692,7 +736,7 @@ class Playwright(DriverInterface):
         self._network.close_scope(page)
         for request, start in list(self._started.items()):
             if start.scope is page:
-                self._started.pop(request, None)
+                self._request_ended(request)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -2005,6 +2049,8 @@ class Playwright(DriverInterface):
         self._downloads.clear()
         self._network.clear()
         self._started.clear()
+        self._answered.clear()
+        self._documents.clear()
         self._clipboard_origins.clear()
         self._clipboard_used = False
         if self._repeat_requests is not None:

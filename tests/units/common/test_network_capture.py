@@ -1,5 +1,8 @@
 import asyncio
 
+import pytest
+
+from optics_framework.common.error import OpticsError
 from optics_framework.common.network_capture import EVENT, NetworkCapture, RawResponse
 
 
@@ -29,3 +32,20 @@ async def test_an_event_does_not_wait_behind_a_slow_body_read():
         await finishing
 
     assert (claimed["event"], claimed["data"]) == ("message", {"n": 1})
+
+
+@pytest.mark.parametrize(("content_type", "claimed"), [
+    ("application/json", True), ("text/event-stream", False), ("Text/Event-Stream; charset=utf-8", False),
+])
+def test_an_answer_the_page_left_on_is_claimed_unless_it_is_a_stream(content_type, claimed):
+    capture = NetworkCapture()
+    capture.open_scope("page")
+    capture.record_response(
+        capture.request_started("page"), RawResponse("https://x/api/login", "GET", 200, {"content-type": content_type}, None),
+    )
+
+    if claimed:
+        assert capture.wait_sync("page", "/api/login", None, None, 0)["reason"] == "unavailable"
+    else:
+        with pytest.raises(OpticsError, match="other responses: none"):
+            capture.wait_sync("page", "/api/login", None, None, 0)

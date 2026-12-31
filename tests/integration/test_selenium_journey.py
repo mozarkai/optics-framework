@@ -688,6 +688,20 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_a_response_is_claimed_when_the_page_leaves_on_it(orders_sdk):
+    network_checks.check_a_response_is_claimed_when_the_page_leaves_on_it(orders_sdk)
+
+
+# A request that is cancelled once its answer has begun is left out: Chrome reports it over BiDi as completed.
+@pytest.mark.parametrize("script,url", [network_checks.CANCELLED_EARLY, network_checks.OPEN_STREAM], ids=["cancelled", "a stream"])
+def test_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(orders_sdk, script, url):
+    network_checks.check_a_cancelled_request_or_a_stream_is_not_claimed_when_the_page_leaves(orders_sdk, script, url)
+
+
+def test_a_new_url_on_the_same_page_keeps_the_body(orders_sdk):
+    network_checks.check_a_new_url_on_the_same_page_keeps_the_body(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
