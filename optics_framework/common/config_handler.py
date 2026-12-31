@@ -542,6 +542,7 @@ class Config(BaseModel):
     include: Optional[List[str]] = None
     exclude: Optional[List[str]] = None
     event_attributes_json: Optional[str] = None
+    fail_on_screen_error: bool = False
     ai_self_heal: bool = False
     strict_element_match: bool = False
     strict_xpath_match: bool = False  # XPath as written, not once normalized; text and OCR keep their loose matching

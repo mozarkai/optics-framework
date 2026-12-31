@@ -423,6 +423,12 @@ decision_models:
       engine: gemini
 ```
 
+### fail_on_screen_error
+- What it does: Fails a test whose final screen shows a user-defined error (`error_code,match_string` CSV), with that error as its reason. Setup and teardown cases are not checked. When off, the match is reported as an `on-screen-error-detection` case at the end of the run.
+```bash
+fail_on_screen_error: true
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash

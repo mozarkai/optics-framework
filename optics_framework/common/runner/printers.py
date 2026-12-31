@@ -20,6 +20,7 @@ class TestCaseResult(BaseModel):
     name: str
     elapsed: str
     status: str
+    reason: str = ""
     modules: list = Field(default_factory=list)
 
 
@@ -209,17 +210,20 @@ class TreeResultPrinter(IResultPrinter):
         )
 
     def _failures(self) -> List[tuple[str, str, str]]:
-        """``(where, reason, hint)`` per failed step (and any step carrying a recorded reason), masked."""
-        failures: List[tuple[str, str, str]] = []
-        for tc_result in self._display_cases.values():
-            for module in tc_result.modules:
-                if module.status == "FAIL" and module.reason:
-                    failures.append((f"{tc_result.name} › {module.label}", module.reason, module.hint))
-                for keyword in module.keywords:
-                    if keyword.status == "FAIL" or keyword.reason:
-                        where = f"{tc_result.name} › {module.label} › {keyword.resolved_name}"
-                        failures.append((where, keyword.reason, keyword.hint))
+        """``(where, reason, hint)`` per failed step (and any row carrying a recorded reason), masked."""
+        failures = [failure for case in self._display_cases.values() for failure in self._case_failures(case)]
         return [tuple(mask_secrets(part, self._display_secrets) for part in failure) for failure in failures]
+
+    @staticmethod
+    def _case_failures(case: TestCaseResult) -> List[tuple[str, str, str]]:
+        failures: List[tuple[str, str, str]] = [(case.name, case.reason, "")] if case.reason else []
+        for module in case.modules:
+            if module.status == "FAIL" and module.reason:
+                failures.append((f"{case.name} › {module.label}", module.reason, module.hint))
+            for keyword in module.keywords:
+                if keyword.status == "FAIL" or keyword.reason:
+                    failures.append((f"{case.name} › {module.label} › {keyword.resolved_name}", keyword.reason, keyword.hint))
+        return failures
 
     def _failure_panel(self) -> Optional[Panel]:
         failures = self._failures()

@@ -110,6 +110,7 @@ def test_tree_masks_with_the_published_scope_and_again_on_stop(manual_tree, chec
         step.status = module.status = case.status = "FAIL"
         step.reason = f"Target not found: {marker} / {late_marker}"
         step.hint = "Open the confirmation screen first."
+        case.reason = "ERR_91: The issuer is down"
         printer.print_tree_log(case, step)
         printer.print_tree_log(case, module)
         printer.print_tree_log(case, case)
@@ -131,6 +132,7 @@ def test_tree_masks_with_the_published_scope_and_again_on_stop(manual_tree, chec
     assert "Total Test Cases: 2 | Passed: 0 | Failed: 1 | Skipped: 1" in output
     assert "Target not found: **** / ****" in output
     assert "Open the confirmation screen first." in output
+    assert "ERR_91: The issuer is down" in output
     assert marker not in output
     assert late_marker not in output
 
