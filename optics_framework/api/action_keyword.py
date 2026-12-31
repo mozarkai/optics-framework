@@ -50,6 +50,7 @@ _DROPDOWN_SWIPE_OVERLAP_FACTOR = 0.5
 # Per-check timeout for assert_visibility while polling for the option, matching the budget
 # scroll_until_element_appears/swipe_until_element_appears use for the same purpose.
 _DROPDOWN_OPTION_CHECK_TIMEOUT = "3"
+_SEEKBAR_SWIPE_LENGTH = "50"
 # A camera frame is a moment of a screen that may still be drawing, where a source that reads the app waits for it.
 LOCATE_WAIT_S = 5.0
 LOCATE_POLL_S = 0.5
@@ -1341,9 +1342,7 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
-        internal_logger.info(f'Swiping seekbar element: {element} to the right')
-        self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        self.swipe_from_element(element, "right", _SEEKBAR_SWIPE_LENGTH, event_name=event_name)
 
     def swipe_until_element_appears(self, element: str, direction: str, timeout: str, event_name: Optional[str] = None) -> None:
         """

@@ -105,6 +105,13 @@ class TestDirections:
         assert phone.swipes == moved
 
 
+class TestSwipeSeekbarToRightAndroid:
+    def test_the_seekbar_is_found_by_name_and_swiped_from(self, keywords):
+        phone, action = keywords(Node("Volume", (20, 80)))
+        action.swipe_seekbar_to_right_android("Volume", event_name="louder")
+        assert (phone.swipes, phone.named) == ([((20, 80), "right", 50)], ["louder"])
+
+
 class TestDragElement:
     def test_the_element_is_dropped_on_the_target(self, keywords):
         phone, action = keywords(Node("Groceries", GROCERIES, ocr=True), Node("Done", DONE), ocr=True)
