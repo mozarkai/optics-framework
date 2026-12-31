@@ -13,7 +13,7 @@ from typing import AsyncIterator, Callable, Iterator, NamedTuple, Optional
 from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import Event, EventSubscriber, get_event_manager
-from optics_framework.common.logging_config import silence_console_logs
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, is_secret_value, register_marked_secret, silence_console_logs
 from optics_framework.common.models import CaseKind, State, TestCaseNode
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.repeat_trace import TraceTarget
@@ -228,17 +228,17 @@ class _MeetingChannel:
         self.link = link
         self._ready = threading.Condition()
         self._waiting: set[int] = set()
-        self._answers: dict[int, Optional[dict[str, Optional[str]]]] = {}
+        self._answers: dict[int, tuple[Optional[dict[str, Optional[str]]], tuple[str, ...]]] = {}
         self._closed = False
         threading.Thread(target=self._drain, name="optics meeting reader", daemon=True).start()
 
     def _drain(self) -> None:
         try:
             while True:
-                answered, values = self.link.recv()
+                answered, values, hidden = self.link.recv()
                 with self._ready:
                     if answered in self._waiting:
-                        self._answers[answered] = values
+                        self._answers[answered] = values, hidden
                         self._ready.notify_all()
         except (EOFError, OSError):
             with self._ready:
@@ -258,17 +258,20 @@ class _MeetingChannel:
                         break
                     self._ready.wait(timeout=left)
                 if number in self._answers:
-                    return self._unwrap(self._answers.pop(number))
+                    return self._unwrap(*self._answers.pop(number))
             finally:
                 self._waiting.discard(number)
                 self._answers.pop(number, None)
         raise OpticsError(Code.E0401, message=f"The other devices did not reach '{point}' within {timeout_s:g} s.")
 
     @staticmethod
-    def _unwrap(values: Optional[dict[str, Optional[str]]]) -> dict[str, Optional[str]]:
+    def _unwrap(values: Optional[dict[str, Optional[str]]], hidden: tuple[str, ...]) -> dict[str, Optional[str]]:
         if values is None:
             raise OpticsError(Code.E0401, message="A cross-device meeting needs all selected leases admitted. "
                               "Select fewer devices or free provider capacity before the run.")
+        # This process knows only its own secrets: another device's comes in here, before anything can write it.
+        for secret in hidden:
+            register_marked_secret(SENSITIVE_PREFIX + secret)
         return values
 
 
@@ -279,7 +282,8 @@ def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[st
 
     def meet(point: str, value: Optional[str], timeout_s: float) -> dict[str, Optional[str]]:
         number = next(numbers)
-        return channel.exchange(number, (number, cases.case, point, value), point, timeout_s)
+        secret = value is not None and is_secret_value(value)
+        return channel.exchange(number, (number, cases.case, point, value, secret), point, timeout_s)
     return meet
 
 
