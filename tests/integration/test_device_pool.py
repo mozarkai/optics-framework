@@ -178,26 +178,46 @@ def _written(file):
         return ""
 
 
+def _devtools_port(process, profile, log):
+    """The port Chrome took, once both lines of DevToolsActivePort are written; the test fails with the end of Chrome's
+    own output when Chrome exits first or opens no port in time."""
+    port_file = pathlib.Path(profile) / "DevToolsActivePort"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(f"Chrome exited with code {process.returncode} before it opened a DevTools port: {_tail(log)}")
+        if len(lines := _written(port_file).split()) >= 2:
+            return lines[0]
+        time.sleep(0.1)
+    pytest.fail(f"Chrome opened no DevTools port within 30 s: {_tail(log)}")
+
+
+def _tail(log):
+    return log.read_text(encoding="utf-8", errors="replace")[-2000:].strip() or "(Chrome wrote nothing)"
+
+
 @pytest.fixture
 def farm(chrome):
     """A real Chrome for PH1 and one for PH2, each reachable over CDP; the test can kill either one."""
-    started = {}
-    for device in ("PH1", "PH2"):
-        profile = tempfile.mkdtemp(prefix="optics_farm_")
-        process = subprocess.Popen(  # nosec B603
-            [_chrome_binary(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
-             "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        port_file = pathlib.Path(profile) / "DevToolsActivePort"
-        deadline = time.monotonic() + 30
-        while not (port := _written(port_file)) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        started[device] = (process, profile, port.split()[0])
-    yield started
-    for process, profile, _ in started.values():
-        process.kill()
-        process.wait()
-        shutil.rmtree(profile, ignore_errors=True)
+    launched, started = [], {}
+    try:
+        for device in ("PH1", "PH2"):
+            profile = tempfile.mkdtemp(prefix="optics_farm_")
+            log = pathlib.Path(profile) / "chrome.log"
+            with log.open("wb") as output:
+                process = subprocess.Popen(  # nosec B603
+                    [_chrome_binary(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
+                     "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+                     "about:blank"],
+                    stdout=subprocess.DEVNULL, stderr=output)
+            launched.append((process, profile))
+            started[device] = (process, profile, _devtools_port(process, profile, log))
+        yield started
+    finally:
+        for process, profile in launched:
+            process.kill()
+            process.wait()
+            shutil.rmtree(profile, ignore_errors=True)
 
 
 def _farm_config(farm):
