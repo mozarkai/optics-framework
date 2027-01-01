@@ -14,7 +14,7 @@ from functools import partial
 from math import isfinite
 from typing import Any
 
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import BUFFER_COUNT, NetworkCapture, RawResponse, RequestStart
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
@@ -84,8 +84,8 @@ class CdpResponses:
     def __init__(self, capture: NetworkCapture) -> None:
         self._capture = capture
         self._pending: dict[str, _Pending] = {}
-        # Listed responses whose bodies no read has yet had time for, oldest first.
-        self._unread: deque[tuple[RequestStart, str, RawResponse]] = deque()
+        # Listed responses whose bodies no read has yet had time for, oldest first: no more than the capture keeps.
+        self._unread: deque[tuple[RequestStart, str, RawResponse]] = deque(maxlen=BUFFER_COUNT)
         self.cutoff = 0.0
 
     def clear(self) -> None:

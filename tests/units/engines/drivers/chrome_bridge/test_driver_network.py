@@ -147,6 +147,22 @@ def test_slow_bodies_neither_shorten_nor_delay_the_list_of_calls_and_a_wait_stil
     assert body == {"n": 2}
 
 
+def test_a_wait_reads_only_the_newest_200_responses_that_a_polling_page_left(broker):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler) as host:
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        for n in range(201):
+            network.send(7, f"r{n}", f"https://shop.test/api/poll/{n}")
+        listed = driver.network_calls()
+        driver.wait_for_response("/api/poll/200", None, None, 0)
+        driver.terminate()
+
+    read = [msg["params"]["requestId"] for msg in host.received if msg["method"] == "network.body"]
+    assert (len(listed), read) == (200, [f"r{n}" for n in range(1, 201)])
+
+
 def test_a_list_of_calls_that_chrome_does_not_hand_over_in_time_is_an_error_not_a_shorter_list(broker):
     network = FakeNetwork()
 
