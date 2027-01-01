@@ -150,6 +150,8 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     browser_token = USER_AGENT_TOKENS[engine]
     project = _project(tmp_path, [
         f"Assert Presence,css=html[data-user-agent*='{browser_token}'],3",
+        "Execute Script,return document.title,store_as=title",
+        "Assert Equality,${title},Optics Store",
         "Enter Text,${email_field},ava@example.com",
         "Enter Text,${password_field},@:secret",
         "Press Element,${sign_in}",
@@ -282,6 +284,13 @@ def popup_driver(engine):
         yield driver
     finally:
         driver.terminate()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_script_that_fails_while_it_runs_is_not_run_again(engine, popup_driver):
+    with pytest.raises(OpticsError, match="JSON"):
+        popup_driver.execute_script("(window.orders = (window.orders || 0) + 1, JSON.parse('<p>Return saved</p>'))")
+    assert popup_driver.execute_script("window.orders") == 1
 
 
 def _read_popup_screen(driver):
