@@ -1,8 +1,11 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+from types import SimpleNamespace
+
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
@@ -47,6 +50,38 @@ class TestGetInteractiveElements:
         assert phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements() == [
             {"text": "Submit", "bounds": {"x1": 45, "y1": 45, "x2": 55, "y2": 55}, "act": ["tap"],
              "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}]
+
+    def test_a_strict_screen_lists_labels_that_ocr_read_word_by_word_whole(self):
+        phone = Phone([Node("Not", (50, 50)), Node("Paid", (62, 50))])
+        source = TreeLess(phone, PhoneDriver(phone))
+        source.driver.event_sdk = SimpleNamespace(config_handler=ConfigHandler(Config(strict_element_match=True)))
+        screen = phone_screen(phone, ocr=True, sources=[source])
+        assert [(row["text"], row["ocr_index"]) for row in screen.get_interactive_elements()] == [("Not Paid", 0)]
+
+
+def _entry(text, x1, y1, x2, y2, kind="android.widget.TextView"):
+    return {"text": text, "bounds": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "extra": {"class": kind}}
+
+
+class TestPictureTextRows:
+    """OCR reads "Pay now" at (45, 45)-(55, 55)."""
+
+    @pytest.mark.parametrize(("entry", "listed"), [
+        pytest.param(_entry("Pay now", 44, 44, 56, 56), False, id="the page has it there"),
+        pytest.param(_entry("PAY  NOW", 20, 40, 80, 60), False, id="a wider button has it, in capitals"),
+        pytest.param(_entry("Pay naw", 44, 44, 56, 56), False, id="one letter read differently"),
+        pytest.param(_entry("android.widget.ImageView", 20, 40, 80, 60), True, id="only the picture's class there"),
+        pytest.param(_entry("Pay now", 45, 5, 55, 15), True, id="the page has it elsewhere"),
+        pytest.param(_entry("Pay now or later", 0, 0, 100, 100, "android.webkit.WebView"), True, id="only the web view's title has it"),
+    ])
+    def test_only_text_the_page_does_not_give_there_is_listed(self, entry, listed):
+        rows = phone_screen(Phone([Node("Pay now", (50, 50), ocr=True)]), ocr=True).picture_text_rows([entry])
+        assert [row["text"] for row in rows] == (["Pay now"] if listed else [])
+
+    @pytest.mark.parametrize(("on_page", "listed"), [("Pay ₹500", []), ("Pay ₹ 500.", []), ("Pay ₹1500", ["Pay ₹500"]), ("Pay ₹501", ["Pay ₹500"])])
+    def test_another_amount_on_the_page_does_not_hide_the_one_in_the_picture(self, on_page, listed):
+        screen = phone_screen(Phone([Node("Pay ₹500", (50, 50), ocr=True)]), ocr=True)
+        assert [row["text"] for row in screen.picture_text_rows([_entry(on_page, 44, 44, 56, 56)])] == listed
 
 
 class _StaleAfterFind:

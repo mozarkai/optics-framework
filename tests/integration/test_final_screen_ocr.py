@@ -19,8 +19,8 @@ RULES = "error_code,match_string,description,severity\nERR_SESSION,Session expir
 def screen_server():
     requests = Counter()
     _, image = cv2.imencode(".jpg", np.full((64, 96, 3), 240, dtype=np.uint8))
-    word = {"text": "Session", "bbox": [[0, 0], [30, 0], [30, 12], [0, 12]]}
-    expired = {"text": "expired", "bbox": [[35, 0], [62, 0], [62, 12], [35, 12]]}
+    word = {"text": "Session", "confidence": 1, "bbox": [[0, 0], [30, 0], [30, 12], [0, 12]]}
+    expired = {"text": "expired", "confidence": 1, "bbox": [[35, 0], [62, 0], [62, 12], [35, 12]]}
 
     class Handler(BaseHTTPRequestHandler):
         def send_payload(self, payload, content_type):
@@ -193,3 +193,37 @@ def test_save_screenshot_oserror_does_not_abort_final_screen_ocr(tmp_path, chrom
     diagnostics = [(row.tag, row.get("code")) for row in report.findall(".//testcase/*") if row.tag in ("error", "failure")]
     assert diagnostics == [("failure", "ERR_SESSION")]
     assert (requests["/screen.jpg"], requests["/read/detect-text"]) == (1, 1)
+
+
+def test_serve_lists_text_in_a_picture_only_when_asked(chromium, screen_server, monkeypatch):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    origin, requests = screen_server
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "127.0.0.1")
+    config = {
+        "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+        "elements_sources": ["playwright_page_source", "playwright_screenshot"],
+        "text_detection": [{"remote_ocr": {"url": f"{origin}/read"}}],
+        "strict_element_match": True,
+    }
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json=config)
+        assert started.status_code == 200, started.text
+        session = f"/v1/sessions/{started.json()['session_id']}"
+        try:
+            opened = client.post(f"{session}/action", json={"mode": "keyword", "keyword": "Launch App", "params": [f"{origin}/"]})
+            assert opened.status_code == 200, opened.text
+            page = client.get(f"{session}/screen_elements").json()["data"]
+            reads_for_page = requests["/read/detect-text"]
+            screen = client.get(f"{session}/screen_elements", params={"include_ocr": "true"}).json()["data"]
+        finally:
+            client.delete(f"{session}/stop")
+
+    assert (reads_for_page, "ocr_error" in page) == (0, False)
+    assert (requests["/read/detect-text"], screen["ocr_error"]) == (1, None)
+    on_page = [element for element in screen["elements"] if not element.get("ocr")]
+    in_picture = [element["text"] for element in screen["elements"] if element.get("ocr")]
+    assert on_page == page["elements"]
+    assert in_picture == ["Session expired"]

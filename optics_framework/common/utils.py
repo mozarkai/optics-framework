@@ -1462,6 +1462,10 @@ def scale_bboxes_for_screenshot(
     return [_apply_scale_to_bbox(b, scale_x, scale_y, offset_x, offset_y) for b in bboxes]
 
 
+def _is_unit_scale(scale_x: float, scale_y: float) -> bool:
+    return max(abs(scale_x - 1), abs(scale_y - 1)) <= LETTERBOX_RATIO_TOLERANCE
+
+
 def scale_interactive_element_bounds(
     elements: List[Any],
     element_source: Any,
@@ -1491,6 +1495,7 @@ def scale_interactive_element_bounds(
     if transform is None:
         return
     scale_x, scale_y, offset_x, offset_y = transform
+    ocr_in_pixels = _is_unit_scale(scale_x, scale_y)
     for el in elements:
         if not isinstance(el, dict):
             continue
@@ -1499,6 +1504,8 @@ def scale_interactive_element_bounds(
             continue
         try:
             el.setdefault("window_bounds", dict(bounds))
+            if ocr_in_pixels and el.get("ocr"):
+                continue
             el["bounds"] = {
                 "x1": int(bounds["x1"] * scale_x + offset_x),
                 "y1": int(bounds["y1"] * scale_y + offset_y),
@@ -1522,7 +1529,7 @@ def screenshot_point_to_window(
     if transform is None:
         return point
     scale_x, scale_y, offset_x, offset_y = transform
-    if max(abs(scale_x - 1), abs(scale_y - 1)) <= LETTERBOX_RATIO_TOLERANCE:
+    if _is_unit_scale(scale_x, scale_y):
         return point
     x, y = point
     return round((x - offset_x) / scale_x), round((y - offset_y) / scale_y)

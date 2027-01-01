@@ -10,7 +10,7 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.execution import run_keyword_method
 from optics_framework.common.models import ApiData, ElementData, ModuleData
-from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, PhoneOCR, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
 
 SUBMIT = (10, 20)
@@ -358,3 +358,38 @@ class TestALocatorTheSourceRefuses:
         for locator in ("region=1,2,3", "Login"):
             keywords.flow_control.session.elements.add_element("login", locator)
         assert done(keywords.flow_control.execute_module("check"), phone)
+
+
+def _ocr_does_not_answer(_engine, _picture):
+    raise OpticsError(Code.E0501, message="The OCR service did not answer")
+
+
+class TestGetScreenElements:
+    OFFER, SECOND_OFFER = (60, 50), (60, 80)
+
+    def test_text_in_a_picture_is_listed_once_and_its_index_presses_the_one_picked(self, tmp_path):
+        phone = Phone([Node("Login", SUBMIT), Node("50% off", self.OFFER, ocr=True), Node("50% off", self.SECOND_OFFER, ocr=True)])
+        keywords = phone_keywords(phone, tmp_path, ocr=True)
+
+        assert [element["text"] for element in keywords.verifier.get_screen_elements()["elements"]] == ["Login"]
+        captures_before = phone.captures
+        screen = keywords.verifier.get_screen_elements(include_ocr="true")
+
+        assert phone.captures == captures_before + 1
+        assert screen["ocr_error"] is None
+        assert [(element["text"], element.get("ocr_index")) for element in screen["elements"]] == [
+            ("Login", None), ("50% off", 0), ("50% off", 1)]
+        picked = screen["elements"][-1]
+        keywords.action_keyword.press_element(picked["text"], index=str(picked["ocr_index"]))
+        assert phone.taps == [self.SECOND_OFFER]
+
+    @pytest.mark.parametrize(("ocr", "reason"), [
+        pytest.param(False, "No text detection (OCR) engine is configured.", id="no OCR engine"),
+        pytest.param(True, "The OCR service did not answer", id="OCR fails"),
+    ])
+    def test_the_page_is_still_listed_when_the_picture_cannot_be_read(self, tmp_path, monkeypatch, ocr, reason):
+        monkeypatch.setattr(PhoneOCR, "detect_text", _ocr_does_not_answer)
+        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path, ocr=ocr)
+        screen = keywords.verifier.get_screen_elements(include_ocr=True)
+        assert [element["text"] for element in screen["elements"]] == ["Login"]
+        assert reason in screen["ocr_error"]
