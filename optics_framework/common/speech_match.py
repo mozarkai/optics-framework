@@ -2,6 +2,8 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from itertools import groupby
+from operator import eq
 
 from optics_framework.common.text_match import token_spans
 
@@ -10,6 +12,7 @@ _TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split()
 _SCALES = {"hundred": 100, "thousand": 1000}
 _CURRENCY = {"$": "dollar", "€": "euro", "£": "pound", "₹": "rupee", "rs": "rupee"}
 _ONE_OF = {"dollars": "dollar", "euros": "euro", "pounds": "pound", "rupees": "rupee", "cents": "cent"}
+_MONEY = frozenset(_ONE_OF.values())
 
 
 def _place(word: str) -> str:
@@ -124,10 +127,41 @@ def _near(heard: str, wanted: str) -> bool:
     return any(short == long[:i] + long[i + 1:] for i in range(len(long)))
 
 
+def _joined(words: list[str]) -> list[str]:
+    """A code or phone number read out in parts as one number: "7", "3", "0", "2" is "7302", and "98765", "43210" is one.
+
+    Parts before a currency stay apart, because one $100,000 bond is not $1,100,000, and so do parts longer than one
+    digit that make fewer than seven, because one 500 point bonus is not 1500 points.
+    """
+    out: list[str] = []
+    at = 0
+    for numeric, run in groupby(words, str.isdigit):
+        parts = list(run)
+        at += len(parts)
+        number = "".join(parts)
+        read_out = (len(number) == len(parts) > 2 or len(number) >= 7) and not _MONEY.intersection(words[at:at + 1])
+        out.extend([number] if numeric and read_out else parts)
+    return out
+
+
+def _cuts_number(words: list[str], at: int) -> bool:
+    """Whether ``at`` is between two parts of one run of digits."""
+    return 0 < at < len(words) and words[at - 1].isdigit() and words[at].isdigit()
+
+
+def _in_sequence(heard: list[str], wanted: list[str], exact: bool, whole_numbers: bool = False) -> bool:
+    same = eq if exact else _near
+    return any(
+        all(same(h, w) for h, w in zip(heard[at:], wanted))
+        and not (whole_numbers and (_cuts_number(heard, at) or _cuts_number(heard, at + len(wanted))))
+        for at in range(len(heard) - len(wanted) + 1)
+    )
+
+
 def holds(transcript: str, phrase: str, exact: bool = False) -> bool:
     """True when the words of ``phrase`` are in ``transcript``, in sequence."""
     heard, wanted = words(transcript), words(phrase)
-    same = (lambda a, b: a == b) if exact else _near
-    return bool(wanted) and any(
-        all(same(h, w) for h, w in zip(heard[at:], wanted)) for at in range(len(heard) - len(wanted) + 1)
+    # As heard first, so that "three" is still found in "three, two, one".
+    return bool(wanted) and (
+        _in_sequence(heard, wanted, exact) or _in_sequence(_joined(heard), _joined(wanted), exact, whole_numbers=True)
     )
