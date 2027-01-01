@@ -105,6 +105,83 @@ def test_a_wait_claims_the_response_to_the_request_a_press_sent_and_masks_its_co
     assert {key: arm[key] for key in NETWORK_BUFFERS} == NETWORK_BUFFERS
 
 
+def test_the_calls_a_press_made_are_listed_before_a_wait_reads_them(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1", f"{ORDERS}?ticket=private-word"))
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        before = driver.network_calls()
+        driver.press_element(BUTTON)
+        listed = driver.network_calls()
+        response = driver.wait_for_response("/api/orders", None, None, 2)
+        driver.terminate()
+
+    assert (before, listed) == ([], [{"method": "GET", "status": 200, "url": ORDERS, "type": "application/json"}])
+    assert response["body"] == {"n": 2}
+
+
+def test_slow_bodies_neither_shorten_nor_delay_the_list_of_calls_and_a_wait_still_reads_them(broker, monkeypatch):
+    from optics_framework.engines.drivers import chrome_network
+
+    now = [1000.0]
+    monkeypatch.setattr(chrome_network, "monotonic", lambda: now[0])
+    network = FakeNetwork()
+    network.on_press.append(lambda: [network.send(7, f"r{n}", f"https://shop.test/api/item/{n}") for n in range(3)])
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.body":
+            now[0] += 3  # two of these take longer than one read of the tab may
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        listed, listed_at = [call["url"] for call in driver.network_calls()], now[0]
+        body = driver.wait_for_response("/api/item/0", None, None, 0)["body"]
+        driver.terminate()
+
+    assert listed == [f"https://shop.test/api/item/{n}" for n in range(3)]
+    assert listed_at == 1000.0, "the list waited for a body"
+    assert body == {"n": 2}
+
+
+def test_a_wait_reads_only_the_newest_200_responses_that_a_polling_page_left(broker):
+    network = FakeNetwork()
+    with FakeExtensionHost(label="Work", handler=network.handler) as host:
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        for n in range(201):
+            network.send(7, f"r{n}", f"https://shop.test/api/poll/{n}")
+        listed = driver.network_calls()
+        driver.wait_for_response("/api/poll/200", None, None, 0)
+        driver.terminate()
+
+    read = [msg["params"]["requestId"] for msg in host.received if msg["method"] == "network.body"]
+    assert (len(listed), read) == (200, [f"r{n}" for n in range(1, 201)])
+
+
+def test_a_list_of_calls_that_chrome_does_not_hand_over_in_time_is_an_error_not_a_shorter_list(broker):
+    network = FakeNetwork()
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            raise FakeError("timeout", "network.take did not finish within limit")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        with pytest.raises(OpticsError, match="did not hand over this tab's requests in time") as late:
+            driver.network_calls()
+        driver.terminate()
+
+    assert late.value.code == Code.E0401
+
+
 def test_a_request_that_began_before_the_press_is_not_claimed_though_its_events_come_after(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: network.send(7, "early", began=network.cutoff[7] - 0.5))
@@ -151,9 +228,12 @@ def test_without_capture_responses_the_driver_neither_offers_the_wait_nor_arms_a
         driver.press_element(BUTTON)
         with pytest.raises(OpticsError) as refused:
             driver.wait_for_response("/api/orders", None, None, 1)
+        with pytest.raises(OpticsError, match="capture_responses: true") as unlisted:
+            driver.network_calls()
         driver.terminate()
 
     assert (refused.value.code, driver.supports("wait_for_response")) == (Code.E0105, False)
+    assert (unlisted.value.code, driver.supports("network_calls")) == (Code.E0105, False)
     assert "capture_responses: true" in refused.value.message
     assert sent(host, "network.") == []
     assert Chrome({"capabilities": CAPTURE}).supports("wait_for_response") is True
@@ -168,6 +248,8 @@ def test_a_tab_chrome_lets_no_extension_debug_still_takes_the_press_and_the_wait
         driver.press_element(BUTTON)
         with pytest.raises(OpticsError) as refused:
             driver.wait_for_response("/api/orders", None, None, 1)
+        with pytest.raises(OpticsError, match="Cannot access a chrome:// URL"):
+            driver.network_calls()
         driver.terminate()
 
     assert "page.click" in [method for method, _ in sent(host)]

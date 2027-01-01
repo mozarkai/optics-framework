@@ -537,7 +537,7 @@ class Appium(DriverInterface):
         return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
 
     def supports(self, capability: str) -> bool:
-        if capability == "wait_for_response":
+        if capability in ("wait_for_response", "network_calls"):
             return self._android_network_enabled()
         method = getattr(type(self), capability)
         platform, allowed = self._active_platform(), getattr(method, "_supported_platforms", None)
@@ -2226,13 +2226,23 @@ class Appium(DriverInterface):
     def wait_for_response(
         self, url: str, method: str | None, status: int | None, timeout_s: float,
     ) -> dict[str, Any]:
-        network = self._require_android_network()
-        self._require_driver()
         # Even a zero-second wait needs one command exchange to read the browser's buffer.
         deadline = time.monotonic() + (timeout_s or _CAPTURE_RESTORE_S)
+        return self._read_responses(
+            deadline, lambda network, driver: network.wait(driver, url, method, status, timeout_s, deadline),
+        )
+
+    def network_calls(self) -> list[dict[str, Any]]:
+        deadline = time.monotonic() + _CAPTURE_RESTORE_S
+        return self._read_responses(deadline, lambda network, driver: network.calls(driver))
+
+    def _read_responses(self, deadline: float, read: Callable[[AppiumNetwork, WebDriver], Any]) -> Any:
+        """What ``read`` returns in the foreground app's front web page."""
+        network = self._require_android_network()
+        self._require_driver()
         try:
             with self.web_context(deadline=deadline) as driver:
-                return network.wait(driver, url, method, status, timeout_s, deadline)
+                return read(network, driver)
         except OpticsError as error:
             if error.code != Code.E0201:
                 raise

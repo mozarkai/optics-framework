@@ -760,6 +760,11 @@ class Optics:
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
 
+    @keyword("Get Network Calls")
+    @_forwards("app_management")
+    def get_network_calls(self) -> list[dict[str, Any]]:
+        """Get the fetch and XHR calls the active page made since the last action, as {method, status, url, type}."""
+
     @keyword("Switch Window")
     @fallback_params
     @_forwards("app_management")

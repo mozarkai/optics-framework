@@ -212,6 +212,11 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
         *_fetch_events("fresh-409", "http://127.0.0.1/api/orders?run=2", status=409, stamp=100.8),
     )
 
+    assert optics.get_network_calls() == [
+        {"method": "POST", "status": status, "url": "http://127.0.0.1/api/orders", "type": "application/json"} for status in (200, 409)
+    ]
+    assert fake.current_context == "NATIVE_APP"
+
     accepted = optics.wait_for_response("/api/orders", method="POST", status="200", timeout="1")
     assert accepted["body"] == {"accepted": True, "decision": "order accepted"}
     assert accepted["headers"]["set-cookie"] == "***"
@@ -239,6 +244,7 @@ def test_android_checkout_journey_claims_fresh_responses_and_redacts_secrets(mon
     with pytest.raises(OpticsError) as after_second:
         optics.wait_for_response("/api/orders", timeout="0")
     assert after_second.value.code == Code.E0401
+    assert optics.get_network_calls() == []
     optics.close_and_terminate_app()
 
 
@@ -331,6 +337,21 @@ def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch
     fake.bodies["slow-body"] = {"body": '{"recovered": true}', "base64Encoded": False}
     recovered = optics.wait_for_response("/api/orders", timeout="0")
     assert recovered["body"] == {"recovered": True}
+
+
+def test_the_list_of_calls_reads_no_body_and_leaves_them_to_a_wait(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    optics.press_by_coordinates("50", "50")
+    fake.bodies["first"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.bodies["second"] = {"body": '{"n": 2}', "base64Encoded": False}
+    fake.push_events(
+        *_fetch_events("first", "http://127.0.0.1/api/first"), *_fetch_events("second", "http://127.0.0.1/api/second"),
+    )
+
+    assert [call["url"] for call in optics.get_network_calls()] == ["http://127.0.0.1/api/first", "http://127.0.0.1/api/second"]
+    fake.bodies["first"] = {"body": '{"n": 1}', "base64Encoded": False}
+    assert [optics.wait_for_response(f"/api/{name}", timeout="0")["body"] for name in ("first", "second")] == [{"n": 1}, {"n": 2}]
 
 
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):

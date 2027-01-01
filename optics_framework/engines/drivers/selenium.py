@@ -401,7 +401,7 @@ class SeleniumDriver(DriverInterface):
             return False
         if capability == "set_network" and self._browser_name() != "chrome":
             return False
-        if capability == "wait_for_response":
+        if capability in ("wait_for_response", "network_calls"):
             # Before a session starts, only an old Selenium is known to rule it out.
             return self.capture_responses and has_bidi_network() and (
                 self.driver is None or self._network_source.unavailable is None)
@@ -833,11 +833,19 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        return self._network_source.wait(self._captured_window(), url, method, status, timeout_s)
+
+    def network_calls(self) -> list[dict[str, Any]]:
+        return self._network_source.calls(self._captured_window())
+
+    def _captured_window(self) -> str:
         if not self.capture_responses:
-            raise OpticsError(Code.E0105, message="Wait For Response on Selenium needs capture_responses: true in its capabilities.")
+            raise OpticsError(
+                Code.E0105, message="Wait For Response and Get Network Calls on Selenium need capture_responses: true in its capabilities.",
+            )
         if self.driver is None:
             raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
-        return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)
+        return self.driver.current_window_handle
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()

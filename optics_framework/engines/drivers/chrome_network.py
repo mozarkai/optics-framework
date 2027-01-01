@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable
 from math import isfinite
 from time import monotonic
@@ -11,21 +10,17 @@ from typing import Any
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
+from optics_framework.engines.drivers.cdp_responses import CdpResponses, OutOfTime, decode_body, is_number
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.connect import wire_code
 
-NEEDS_CAPTURE = "Wait For Response on the chrome driver needs capture_responses: true in its capabilities."
+NEEDS_CAPTURE = "Wait For Response and Get Network Calls on the chrome driver need capture_responses: true in its capabilities."
 # The Network domain's buffers, so Chrome keeps the body of every response a wait can read.
 NETWORK_BUFFERS = {"maxResourceBufferSize": BODY_LIMIT, "maxTotalBufferSize": 20 * BODY_LIMIT}
 # The longest one read of the tab's events, or of one body, may take.
 _READ_TIMEOUT_MS = 5_000
 
 Rpc = Callable[..., Any]
-
-
-class _OutOfTime(Exception):
-    """The wait's time ran out before a body was read: its event waits for the next read."""
 
 
 class ChromeNetwork:
@@ -41,8 +36,6 @@ class ChromeNetwork:
         self._responses = CdpResponses(self._capture)
         self.tab: int | None = None
         self._next_seq = 0
-        # Events taken from the extension that no read has yet had time for, oldest first.
-        self._backlog: deque[dict[str, Any]] = deque()
         self._refusal: str | None = None
 
     def arm(self, tab_id: int) -> None:
@@ -79,7 +72,6 @@ class ChromeNetwork:
         """Stop reading ``tab_id``, or the armed tab when None: the run let go of it, and the extension let go of its capture."""
         if tab_id is None or tab_id == self.tab:
             self._responses.clear()
-            self._backlog.clear()
             self._capture.clear()
             self.tab = None
             self._refusal = None
@@ -90,7 +82,6 @@ class ChromeNetwork:
 
     def _start(self, tab_id: int) -> None:
         self._responses.clear()
-        self._backlog.clear()
         self._capture.clear()
         self._capture.action_started()
         self.tab = tab_id
@@ -98,8 +89,7 @@ class ChromeNetwork:
 
     def wait(self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
         """Claim the first matching response on ``tab_id`` whose request began after the tab was last armed."""
-        if tab_id == self.tab and self._refusal is not None:
-            raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusal}")
+        self._require_readable(tab_id)
         if tab_id != self.tab:
             # No action armed the tab, so no request on it counts: the wait times out at once.
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
@@ -108,11 +98,25 @@ class ChromeNetwork:
 
         def poll() -> None:
             self._read_events(tab_id, deadline)
+            self._responses.read_bodies(lambda request_id: self._read_body(tab_id, request_id, deadline))
 
         if not timeout_s:
             poll()
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
         return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
+
+    def calls(self, tab_id: int) -> list[dict[str, Any]]:
+        """What ``tab_id`` requested since it was last armed, in the order the responses came."""
+        self._require_readable(tab_id)
+        if tab_id == self.tab and not self._read_events(tab_id, monotonic() + _READ_TIMEOUT_MS / 1000):
+            raise OpticsError(
+                Code.E0401, message="Chrome did not hand over this tab's requests in time, so the list would miss some of them.",
+            )
+        return self._capture.calls(tab_id)
+
+    def _require_readable(self, tab_id: int) -> None:
+        if tab_id == self.tab and self._refusal is not None:
+            raise OpticsError(Code.E0105, message=f"Optics cannot read this tab's requests: {self._refusal}")
 
     def _take_events(self, tab_id: int, deadline: float) -> Any:
         left_ms = int((deadline - monotonic()) * 1000)
@@ -126,38 +130,29 @@ class ChromeNetwork:
                 return None
             raise
 
-    def _enqueue_events(self, taken: Any) -> None:
+    def _read_events(self, tab_id: int, deadline: float) -> bool:
+        """Take the tab's new events in order; False when the extension did not hand them over by ``deadline``."""
+        taken = self._take_events(tab_id, deadline)
         if not isinstance(taken, dict):
-            return
+            return False
         for event in taken.get("events") or ():
             if isinstance(event, dict) and isinstance(event.get("method"), str) and isinstance(event.get("params"), dict):
-                self._backlog.append(event)
+                self._responses.event(tab_id, event["method"], event["params"])
         next_seq = taken.get("nextSeq")
         if isinstance(next_seq, int) and not isinstance(next_seq, bool):
             self._next_seq = next_seq
-
-    def _read_events(self, tab_id: int, deadline: float) -> None:
-        """Take the tab's new events and record them in order, until a read finds the wait's time is up: that
-        event and the ones after it wait for the next read."""
-        self._enqueue_events(self._take_events(tab_id, deadline))
-        while self._backlog:
-            event = self._backlog[0]
-            try:
-                self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id, deadline))
-            except _OutOfTime:
-                return
-            self._backlog.popleft()
+        return True
 
     def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
         left_ms = int((deadline - monotonic()) * 1000)
         if left_ms <= 0:
-            raise _OutOfTime
+            raise OutOfTime
         try:
             body = self._rpc("network.body", {"tabId": tab_id, "requestId": request_id}, timeout_ms=min(_READ_TIMEOUT_MS, left_ms))
         except OpticsError as error:
             raise_if_session_dead(error)
             if monotonic() >= deadline:
-                raise _OutOfTime from error
+                raise OutOfTime from error
             # Chrome evicts old bodies and does not keep every response.
             return None
         return decode_body(body)

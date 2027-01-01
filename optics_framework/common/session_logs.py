@@ -27,6 +27,7 @@ _SHOWN_CHARS = {"crashlog": 20_000}
 # including one registered after the line arrived.
 _KEPT_FACTOR = 4
 GET_LOGS = "get_logs"
+GET_NETWORK_CALLS = "get_network_calls"
 
 
 def log_record(source: str, level: str, message: str, at: Optional[float] = None) -> LogRecord:
@@ -100,21 +101,19 @@ def select_logs(
 
 
 def format_log_rows(keyword: str, value: Any, max_chars: int) -> Optional[list[str]]:
-    """Get Logs' records as a heading and a row per line, the newest whole rows that fit, with the heading and the line
-    breaks, in ``max_chars``; ``None`` for any other keyword's value, which each surface shows its own way.
+    """The records of Get Logs or Get Network Calls as a heading and a row each, the newest whole rows that fit, with the
+    heading and the line breaks, in ``max_chars``; ``None`` for any other keyword's value, which each surface shows its own way.
 
     They come oldest first and the newest matter most, such as a crash that just happened; a row is the message after
     its level and source, not the record's dict, which takes twice the room. Their order gives the time. A row too long
     for the room is cut and ends with "…", so even the newest line alone fits.
     """
-    if keyword != GET_LOGS or not isinstance(value, list):
+    if keyword not in _ROWS or not isinstance(value, list):
         return None
-    rows = [
-        f"  {record.get('level')} {record.get('source')}: {' '.join(str(record.get('message', '')).split())}"
-        for record in value if isinstance(record, dict)
-    ]
+    as_row, named, narrow = _ROWS[keyword]
+    rows = [as_row(record) for record in value if isinstance(record, dict)]
     # Room left by the longest heading these rows can get: its "0" stands for up to len(rows) shown.
-    room = max_chars - len(_log_heading(len(rows), 0)) - (len(str(len(rows))) - 1) - 1
+    room = max_chars - len(_heading(named, narrow, len(rows), 0)) - (len(str(len(rows))) - 1) - 1
     width = min(MESSAGE_CHARS, room)
     shown: list[str] = []
     used = 0
@@ -125,14 +124,29 @@ def format_log_rows(keyword: str, value: Any, max_chars: int) -> Optional[list[s
             break
         shown.append(row)
         used += len(row) + 1
-    return [_log_heading(len(rows), len(shown)), *reversed(shown)]
+    return [_heading(named, narrow, len(rows), len(shown)), *reversed(shown)]
 
 
-def _log_heading(total: int, shown: int) -> str:
-    head = f"{total} log lines, oldest first"
+def _heading(named: str, narrow: str, total: int, shown: int) -> str:
+    head = f"{total} {named}, oldest first"
     if shown < total:
-        head += f"; the newest {shown} shown. Narrow with level, contains or since_last_call to see the rest"
+        head += f"; the newest {shown} shown{narrow}"
     return head
+
+
+def _log_row(record: dict[str, Any]) -> str:
+    return f"  {record.get('level')} {record.get('source')}: {' '.join(str(record.get('message', '')).split())}"
+
+
+def _call_row(call: dict[str, Any]) -> str:
+    return " ".join(["", "", *(str(call[key]) for key in ("method", "status", "url", "type") if call.get(key))])
+
+
+# How a record of each keyword reads, what its heading calls the records, and how to see fewer of them.
+_ROWS = {
+    GET_LOGS: (_log_row, "log lines", ". Narrow with level, contains or since_last_call to see the rest"),
+    GET_NETWORK_CALLS: (_call_row, "calls since the last action", ""),
+}
 
 
 def check_log_options(level: str, max_lines: str | int) -> tuple[int, int]:

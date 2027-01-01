@@ -1084,6 +1084,14 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
         return self.run(self._network.wait(self.page, url, method, status, timeout_s), timeout_s=self._call_budget_s(timeout_s))
 
+    def network_calls(self) -> list[dict[str, Any]]:
+        if self.page is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        return self.run(self._network_calls_async())
+
+    async def _network_calls_async(self) -> list[dict[str, Any]]:  # NOSONAR the capture is read on the loop that fills it
+        return self._network.calls(self.page)
+
     @network_action
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:

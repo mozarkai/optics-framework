@@ -5,6 +5,7 @@ from contextlib import suppress
 import json
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from functools import wraps
@@ -23,7 +24,7 @@ BODY_LIMIT = 1_000_000
 EVENT = "EVENT"
 _TOO_LARGE = "too large"
 _BUFFER_BYTES = 20_000_000
-_BUFFER_COUNT = 200
+BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
@@ -218,12 +219,15 @@ class NetworkCapture:
 
     def __init__(self) -> None:
         self._scopes: set[Hashable] = set()
-        self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        self._responses = _Buffer(BUFFER_COUNT, _BUFFER_BYTES)
         # Events have a buffer of their own, so a busy stream never pushes a response out.
-        self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        self._events = _Buffer(BUFFER_COUNT, _BUFFER_BYTES)
+        # What each page's responses were, which stays when a wait claims the response.
+        self._calls: dict[Hashable, deque[tuple[int, dict[str, Any]]]] = {}
         self._records_events = False
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
+        self._describing_lock = asyncio.Lock()
         self._completion_lock = asyncio.Lock()
 
     def open_scope(self, scope: Hashable) -> None:
@@ -233,11 +237,13 @@ class NetworkCapture:
         self._scopes.discard(scope)
         self._responses.drop_scope(scope)
         self._events.drop_scope(scope)
+        self._calls.pop(scope, None)
 
     def clear(self) -> None:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._calls.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -264,10 +270,25 @@ class NetworkCapture:
     ) -> None:
         # Serialise transfers so a later completion cannot overtake an earlier one
         # during browser I/O or allocate another body while it is being decoded.
-        async with self._completion_lock:
+        # A lock for each half, so that a call is listed while an earlier body is still read.
+        async with self._describing_lock:
             if start.scope not in self._scopes or (raw := await describe()) is None:
                 return
+            self.list_call(start, raw)
+        async with self._completion_lock:
             await self._capture(start, raw)
+
+    def list_call(self, start: RequestStart, raw: RawResponse) -> None:
+        """Add a completed response to its page's calls, which needs no body."""
+        with self._sequence_lock:
+            stale = start.sequence <= self._boundary
+        # A late answer to an older action would push out the calls of this one.
+        if stale or start.scope not in self._scopes:
+            return
+        self._calls.setdefault(start.scope, deque(maxlen=BUFFER_COUNT)).append((start.sequence, {
+            "method": raw.method, "status": raw.status, "url": mask_secrets(_safe_url(raw.url)),
+            "type": _media_type(raw.headers.get("content-type", "")),
+        }))
 
     def record_response(self, start: RequestStart, raw: RawResponse) -> None:
         """Store a completed response from a synchronous source using the shared policy."""
@@ -305,6 +326,12 @@ class NetworkCapture:
         if reason is not None:
             result["reason"] = reason
         self._responses.keep(_CapturedResponse(start, result, size))
+
+    def calls(self, scope: Hashable) -> list[dict[str, Any]]:
+        """What ``scope`` requested since the last action, in the order the responses came. Reading it claims nothing."""
+        with self._sequence_lock:
+            boundary = self._boundary
+        return [dict(call) for sequence, call in self._calls.get(scope, ()) if sequence > boundary]
 
     def event_received(
         self, scope: Hashable, url: str, event: str, data: str, event_id: str

@@ -690,7 +690,7 @@ class Chrome(DriverInterface):
             self._network.arm(self._tab_id)
 
     def supports(self, capability: str) -> bool:
-        if capability == "wait_for_response":
+        if capability in ("wait_for_response", "network_calls"):
             return self._network is not None
         return super().supports(capability)
 
@@ -698,6 +698,11 @@ class Chrome(DriverInterface):
         if self._network is None:
             raise OpticsError(Code.E0105, message=NEEDS_CAPTURE)
         return self._network.wait(self._bound_tab(), url, method, status, timeout_s)
+
+    def network_calls(self) -> list[dict[str, Any]]:
+        if self._network is None:
+            raise OpticsError(Code.E0105, message=NEEDS_CAPTURE)
+        return self._network.calls(self._bound_tab())
 
     def get_app_version(self) -> str:
         self.connect()

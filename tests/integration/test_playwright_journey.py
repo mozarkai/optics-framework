@@ -1892,6 +1892,30 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     assert all(r["level"] in ("warning", "error") for r in resource)
 
 
+async def test_mcp_lists_the_calls_a_tap_made(shop):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool("start_session", {
+            "driver": "playwright", "app": f"{shop}/network.html", "capabilities": {"headless": True},
+        })
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool("tap", {"target": "Load my orders", "expect_present": ["Loaded my orders"]})
+            resource = json.loads((await client.read_resource(f"optics://session/{session_id}/network"))[0].text)
+            shown = await client.call_tool("run_keyword", {"keyword": "get_network_calls"})
+            body = await client.call_tool("run_keyword", {"keyword": "wait_for_response", "params": {"url": "/api/orders"}})
+            steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert resource == [{"method": "GET", "status": 200, "url": f"{shop}/api/orders", "type": "application/json"}]
+    assert "result: 1 calls since the last action, oldest first" in shown.content[0].text
+    assert f"  GET 200 {shop}/api/orders application/json" in shown.content[0].text.splitlines()
+    assert "'tea'" in body.content[0].text
+    assert "Get Network Calls" not in steps["modules_csv"]
+
+
 def _scroll_page(tmp_path, container):
     content = '<div id="target" style="width:2000px;height:2000px">Content</div>'
     if container in {"visible", "clip"}:
@@ -2442,6 +2466,14 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+def test_sdk_network_calls_lists_what_the_page_did_since_the_last_action(orders_sdk):
+    network_checks.check_network_calls_lists_what_the_page_did_since_the_last_action(orders_sdk)
+
+
+def test_sdk_network_calls_leaves_out_the_calls_of_another_tab(orders_sdk):
+    network_checks.check_network_calls_leaves_out_the_calls_of_another_tab(orders_sdk)
 
 
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):

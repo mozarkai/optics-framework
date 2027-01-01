@@ -1,5 +1,5 @@
 import time
-from typing import Optional
+from typing import Any, Optional
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -208,3 +208,14 @@ class AppManagement:
         check_log_options(level, max_lines)
         own_only = refuse_unscoped_logs(self._config, self.driver)
         return select_logs(self.driver.read_logs(since, own_only=own_only), level, contains, max_lines, since)
+
+    def get_network_calls(self) -> list[dict[str, Any]]:
+        """
+        Gets the fetch and XHR calls the active page made since the last action, to see which one a
+        Wait For Response step should name. Only answered calls are listed, at most the newest 200, also one that a
+        wait has claimed; reading them claims none. A URL's query is left out, since it can hold a token. Works where
+        Wait For Response does.
+
+        :return: The calls in the order their responses came, as {method, status, url, type}, type being the response's media type.
+        """
+        return self.driver.network_calls()

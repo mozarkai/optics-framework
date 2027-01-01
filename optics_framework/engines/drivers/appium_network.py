@@ -1,6 +1,5 @@
 """ChromeDriver performance-log capture through an Android Appium session."""
 
-from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -16,11 +15,11 @@ from urllib3.exceptions import MaxRetryError, TimeoutError as HTTPTimeout
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
+from optics_framework.engines.drivers.cdp_responses import CdpResponses, OutOfTime, decode_body, is_number
 
 _CDP_EXECUTE = "opticsExecuteCdp"
 _RECREATE = ("appium:recreateChromeDriverSessions", "recreateChromeDriverSessions")
-UNSUPPORTED_CAPTURE = "Wait For Response needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
+UNSUPPORTED_CAPTURE = "Reading a page's responses needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
 _COMMAND_DEADLINE: ContextVar[float | None] = ContextVar("appium_command_deadline", default=None)
 TRANSPORT_TIMEOUTS = (HTTPTimeout, MaxRetryError)
 
@@ -132,12 +131,10 @@ class AppiumNetwork:
         self._responses = CdpResponses(self._capture)
         self._configured: tuple[str, str, str] | None = None
         self._active: tuple[str, str, str] | None = None
-        self._backlog: deque[dict[str, Any]] = deque()
 
     def action_started(self) -> None:
         self._active = None
         self._responses.clear()
-        self._backlog.clear()
         self._capture.clear()
         self._capture.action_started()
 
@@ -169,19 +166,38 @@ class AppiumNetwork:
             self._verify(driver, scope)
 
         def poll() -> None:
-            self._drain(driver, scope, deadline)
+            self._read(driver, scope, deadline)
 
         if not timeout_s and scope == self._active:
             poll()
             return self._capture.wait_sync(scope, url, method, status, timeout_s)
         return self._capture.wait_sync(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
 
-    def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
+    def calls(self, driver: WebDriver) -> list[dict[str, Any]]:
+        """What the page requested since the last action, in the order the responses came."""
+        scope = _target(driver)
+        if scope == self._active:
+            self._take_events(driver, scope)
+        else:
+            self._verify(driver, scope)
+        return self._capture.calls(scope)
+
+    def _take_events(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
+        for record in _performance_log(driver):
+            parsed = _parse_event(scope, record)
+            if parsed is not None:
+                method, params, _ = parsed
+                self._responses.event(scope, method, params)
+
+    def _read(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
+        def read_body(request_id: str) -> bytes | None:
+            if monotonic() >= deadline:
+                raise OutOfTime
+            return _read_body(driver, request_id)
+
         try:
-            self._backlog.extend(_performance_log(driver))
-            while self._backlog and monotonic() < deadline:
-                self._event(driver, scope, self._backlog[0])
-                self._backlog.popleft()
+            self._take_events(driver, scope)
+            self._responses.read_bodies(read_body)
         except TRANSPORT_TIMEOUTS as error:
             raise_if_session_dead(error)
             if monotonic() < deadline:
@@ -191,9 +207,3 @@ class AppiumNetwork:
         self._configure(driver, scope)
         _performance_log(driver)
         _timestamp(driver)
-
-    def _event(self, driver: WebDriver, scope: tuple[str, str, str], record: dict[str, Any]) -> None:
-        parsed = _parse_event(scope, record)
-        if parsed is not None:
-            method, params, _ = parsed
-            self._responses.event(scope, method, params, lambda request_id: _read_body(driver, request_id))

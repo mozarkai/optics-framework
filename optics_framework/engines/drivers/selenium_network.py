@@ -127,7 +127,7 @@ class BidiNetworkSource:
         ``refuse_endpoint`` raises for a BiDi URL the session may not connect to; the server chose that URL."""
         if not has_bidi_network():
             self.unavailable = (
-                f"Wait For Response on Selenium needs selenium {'.'.join(map(str, BIDI_NETWORK_SELENIUM))} "
+                f"Reading responses on Selenium needs selenium {'.'.join(map(str, BIDI_NETWORK_SELENIUM))} "
                 f"or later for WebDriver BiDi; {selenium.__version__} is installed"
             )
             return
@@ -155,7 +155,7 @@ class BidiNetworkSource:
         except Exception as e:  # capture is optional, so it never stops a session from starting
             internal_logger.debug("[Selenium] Network responses are not captured: %s", e)
             self.detach()
-            self.unavailable = f"The WebDriver server did not open a WebDriver BiDi connection, which Wait For Response needs: {e}"
+            self.unavailable = f"The WebDriver server did not open a WebDriver BiDi connection, which reading responses needs: {e}"
             return
         self.unavailable = None
 
@@ -182,22 +182,38 @@ class BidiNetworkSource:
         """
         if self._clock_offset_ms is not None:
             self._action_ms = _wall_ms() + self._clock_offset_ms
+        self._handle_sent_events()
+        self.capture.action_started()
+
+    def _handle_sent_events(self) -> None:
+        """Handle every event the browser has sent so far."""
         contexts, loop = self._contexts, self._loop
         if contexts is not None and loop is not None:
             try:
                 contexts.get_tree(max_depth=0)
                 asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(5)
-            except Exception as e:  # the session is ending; the cut-off still moves
-                internal_logger.debug("[Selenium] Network events before the action were not awaited: %s", e)
-        self.capture.action_started()
+            except Exception as e:  # the session is ending
+                internal_logger.debug("[Selenium] The network events the browser had sent were not awaited: %s", e)
 
     def wait(self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         """Claim the first matching response in window ``scope`` whose request started after the last action."""
-        loop = self._loop
-        if self.unavailable is not None or loop is None:
-            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+        loop = self._require_loop()
         self._run(self.capture.open_scope, scope)
         return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
+
+    def calls(self, scope: str) -> list[dict[str, Any]]:
+        """What window ``scope`` requested since the last action, in the order the responses came."""
+        async def read() -> list[dict[str, Any]]:  # NOSONAR run_coroutine_threadsafe takes a coroutine
+            return self.capture.calls(scope)
+
+        loop = self._require_loop()
+        self._handle_sent_events()
+        return asyncio.run_coroutine_threadsafe(read(), loop).result()
+
+    def _require_loop(self) -> asyncio.AbstractEventLoop:
+        if self.unavailable is not None or self._loop is None:
+            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+        return self._loop
 
     def _read_clock(self, driver: Any) -> None:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
