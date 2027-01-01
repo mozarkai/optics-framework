@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from difflib import get_close_matches
 import inspect
+import re
 import textwrap
 import time
 from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
@@ -668,6 +669,7 @@ _SAME_TEXT_INSIDE = 0.9
 _TEXT_IN_ENTRY = 0.6
 # How alike an OCR word and a page word must be to be one word, as OCR misreads a letter.
 _SAME_WORD_SIMILARITY = 0.65
+_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
 _ASSERT_POLL_INTERVAL_S = 0.5
 _VISION_INTERVAL_S = 2.0
 _SAME_SCREEN_TOLERANCE = 8
@@ -794,10 +796,13 @@ def _listed_by_page(row: dict, page_entries: List[dict]) -> bool:
         if smaller and _shared(box, entry["bounds"]) >= _TEXT_IN_ENTRY * smaller:
             texts.append(str(entry["text"]).lower())
     page_text = " ".join(texts)
-    row_words = row["text"].lower().split()
-    if "".join(row_words) in "".join(page_text.split()):
+    page_words, row_words = page_text.split(), row["text"].lower().split()
+    # One digit read differently is another amount, not the same word.
+    if not set(_NUMBER.findall(row["text"])) <= set(_NUMBER.findall(page_text)):
+        return False
+    if "".join(row_words) in "".join(page_words):
         return True
-    return all(get_close_matches(word, page_text.split(), n=1, cutoff=_SAME_WORD_SIMILARITY) for word in row_words)
+    return all(get_close_matches(word, page_words, n=1, cutoff=_SAME_WORD_SIMILARITY) for word in row_words)
 
 
 class PagesourceStrategy:

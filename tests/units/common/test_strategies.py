@@ -78,6 +78,11 @@ class TestPictureTextRows:
         rows = phone_screen(Phone([Node("Pay now", (50, 50), ocr=True)]), ocr=True).picture_text_rows([entry])
         assert [row["text"] for row in rows] == (["Pay now"] if listed else [])
 
+    @pytest.mark.parametrize(("on_page", "listed"), [("Pay ₹500", []), ("Pay ₹ 500.", []), ("Pay ₹1500", ["Pay ₹500"]), ("Pay ₹501", ["Pay ₹500"])])
+    def test_another_amount_on_the_page_does_not_hide_the_one_in_the_picture(self, on_page, listed):
+        screen = phone_screen(Phone([Node("Pay ₹500", (50, 50), ocr=True)]), ocr=True)
+        assert [row["text"] for row in screen.picture_text_rows([_entry(on_page, 44, 44, 56, 56)])] == listed
+
 
 class _StaleAfterFind:
     """A handle the driver gives out but can no longer resolve, as xa11y does inside an AppKit table."""
