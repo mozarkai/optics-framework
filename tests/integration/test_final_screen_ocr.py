@@ -132,6 +132,7 @@ def test_remote_ocr_logs_in_with_its_headers_and_keeps_them_out_of_the_output(tm
     assert requests["/login/detect-text"] == logins
     written = [result.stdout, result.stderr, *(path.read_text(encoding="utf-8", errors="replace") for path in output.rglob("*") if path.is_file())]
     assert [text for text in written if token.strip() in text] == []
+    assert any("over plain http" in text for text in written)
 
 
 def test_mixed_final_screens_attribute_the_error_to_the_camera_device(tmp_path, cli, chromium, screen_server):

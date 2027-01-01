@@ -320,7 +320,7 @@ text_detection:
 ```
 
 ### remote_ocr
-- What it does: Sends the screen to a remote Optical Character Recognition (OCR) service, at `<url>/detect-text`. `headers` go with every request, for a service that asks for a login; redirects are then not followed.
+- What it does: Sends the screen to a remote Optical Character Recognition (OCR) service, at `<url>/detect-text`. `headers` go with every request, for a service that asks for a login; redirects are then not followed. Use `https` for a login, unless the service is on a private network.
 ```bash
 text_detection:
   - remote_ocr:
