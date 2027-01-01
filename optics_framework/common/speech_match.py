@@ -12,6 +12,7 @@ _TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split()
 _SCALES = {"hundred": 100, "thousand": 1000}
 _CURRENCY = {"$": "dollar", "€": "euro", "£": "pound", "₹": "rupee", "rs": "rupee"}
 _ONE_OF = {"dollars": "dollar", "euros": "euro", "pounds": "pound", "rupees": "rupee", "cents": "cent"}
+_MONEY = frozenset(_ONE_OF.values())
 
 
 def _place(word: str) -> str:
@@ -129,13 +130,16 @@ def _near(heard: str, wanted: str) -> bool:
 def _joined(words: list[str]) -> list[str]:
     """A code or phone number read out in parts as one number: "7", "3", "0", "2" is "7302", and "98765", "43210" is one.
 
-    Parts longer than one digit join only from seven digits on, because one 500 rupee note is not 1500 rupees.
+    Parts before a currency stay apart, because one $100,000 bond is not $1,100,000, and so do parts longer than one
+    digit that make fewer than seven, because one 500 point bonus is not 1500 points.
     """
     out: list[str] = []
+    at = 0
     for numeric, run in groupby(words, str.isdigit):
         parts = list(run)
+        at += len(parts)
         number = "".join(parts)
-        read_out = len(number) == len(parts) > 2 or len(number) >= 7
+        read_out = (len(number) == len(parts) > 2 or len(number) >= 7) and not _MONEY.intersection(words[at:at + 1])
         out.extend([number] if numeric and read_out else parts)
     return out
 
