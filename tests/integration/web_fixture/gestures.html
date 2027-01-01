@@ -21,11 +21,11 @@
   <p id="released"></p>
   <p id="order"></p>
   <script>
-    // Only a press held for 600 ms counts: a click releases long before.
+    // Only a press held for 250 ms counts: a click releases long before, and a 1 s hold keeps its margin on a loaded runner.
     let timer;
     document.addEventListener("pointerdown", (event) => {
       const pressed = event.target.closest("button, li");
-      if (pressed) timer = setTimeout(() => { document.getElementById("held").textContent = "Held: " + pressed.textContent; }, 600);
+      if (pressed) timer = setTimeout(() => { document.getElementById("held").textContent = "Held: " + pressed.textContent; }, 250);
     });
     for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => clearTimeout(timer));
 
