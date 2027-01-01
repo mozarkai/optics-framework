@@ -452,14 +452,18 @@ def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.
 
 
 def post_remote_endpoint(
-    remote_caller: bool, name: str, url: str, *, payload: dict[str, Any], timeout: int | float
+    remote_caller: bool, name: str, url: str, *, payload: dict[str, Any], timeout: int | float,
+    headers: dict[str, str] | None = None,
 ) -> requests.Response:
-    """POST JSON to a remote service endpoint, enforcing target policy, IP pinning and no redirects for remote callers."""
+    """POST JSON to a remote service endpoint, enforcing target policy, IP pinning and no redirects for remote callers.
+
+    A request with ``headers`` follows no redirect for any caller, so a credential in them reaches only ``url``.
+    """
     if not remote_caller:
-        return requests.post(url, json=payload, timeout=timeout)
+        return requests.post(url, json=payload, timeout=timeout, headers=headers, allow_redirects=not headers)
     addresses = refuse_remote_endpoint(name, url)
     with open_api_session(_REMOTE_CONFIG, addresses, requests.cookies.RequestsCookieJar()) as session:
-        return session.post(url, json=payload, timeout=timeout, allow_redirects=False)
+        return session.post(url, json=payload, timeout=timeout, headers=headers, allow_redirects=False)
 
 
 def refuse_private_websocket(config: Any, name: str, url: str) -> tuple[str, ...]:

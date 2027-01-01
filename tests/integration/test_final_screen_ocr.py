@@ -13,6 +13,7 @@ pytestmark = pytest.mark.black_box
 
 DRIVERS = [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}]
 RULES = "error_code,match_string,description,severity\nERR_SESSION,Session expired,Sign in again,critical\n"
+OCR_TOKEN = "ocr-login-7f3a91"
 
 
 @pytest.fixture
@@ -41,6 +42,14 @@ def screen_server():
             self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/failed/detect-text":
                 self.send_error(503)
+                return
+            if self.path == "/login/detect-text" and self.headers["Authorization"] != f"Bearer {OCR_TOKEN}":
+                self.send_error(401)
+                return
+            if self.path == "/moved/detect-text":
+                self.send_response(307)
+                self.send_header("Location", "/login/detect-text")
+                self.end_headers()
                 return
             results = [] if self.path == "/blank/detect-text" else [word, expired]
             self.send_payload(json.dumps({"results": results}).encode(), "application/json")
@@ -101,6 +110,30 @@ def test_final_screen_ocr_verdict_and_acquisitions(tmp_path, cli, chromium, scre
     assert diagnostics == ([(tag, code)] if tag else [])
     assert (requests[frame], requests[ocr + "/detect-text"]) == (frames, reads)
     assert len(list(output.glob("*-end_of_run.jpg"))) == int(save and frame != "/bad.jpg")
+
+
+@pytest.mark.parametrize(
+    ("ocr", "token", "code", "logins"),
+    [("/login", OCR_TOKEN, "ERR_SESSION", 1), ("/login", "expired-5510ce", "X0401", 1),
+     ("/moved", OCR_TOKEN, "X0401", 0), ("/login", f"{OCR_TOKEN}\n", "X0401", 0)],
+    ids=["accepted", "refused", "redirected", "unsendable"],
+)
+def test_remote_ocr_logs_in_with_its_headers_and_keeps_them_out_of_the_output(tmp_path, cli, chromium, screen_server, monkeypatch,
+                                                                             ocr, token, code, logins):
+    origin, requests = screen_server
+    monkeypatch.setenv("SCREEN_READER", f"Bearer {token}")
+    (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1\nOpen,Launch App,{origin}/\n", encoding="utf-8")
+    config = {**_camera(origin, "/screen.jpg", ocr), "log_level": "DEBUG", "file_log": True}
+    config["text_detection"][0]["remote_ocr"]["capabilities"] = {"headers": {"Authorization": "$SCREEN_READER"}}
+
+    result, report, output = _execute(cli, tmp_path, config, "test_case,test_step\nCheckout,Open\n")
+
+    assert [row.get("code") for row in report.findall(".//testcase/*") if row.tag in ("error", "failure")] == [code]
+    assert requests["/login/detect-text"] == logins
+    written = [result.stdout, result.stderr, *(path.read_text(encoding="utf-8", errors="replace") for path in output.rglob("*") if path.is_file())]
+    assert [text for text in written if token.strip() in text] == []
+    assert any("over plain http" in text for text in written)
+    assert any("the redirect is not followed" in text for text in written) == (ocr == "/moved")
 
 
 def test_mixed_final_screens_attribute_the_error_to_the_camera_device(tmp_path, cli, chromium, screen_server):
