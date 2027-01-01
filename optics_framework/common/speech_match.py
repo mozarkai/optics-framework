@@ -144,13 +144,24 @@ def _joined(words: list[str]) -> list[str]:
     return out
 
 
-def _in_sequence(heard: list[str], wanted: list[str], exact: bool) -> bool:
+def _cuts_number(words: list[str], at: int) -> bool:
+    """Whether ``at`` is between two parts of one run of digits."""
+    return 0 < at < len(words) and words[at - 1].isdigit() and words[at].isdigit()
+
+
+def _in_sequence(heard: list[str], wanted: list[str], exact: bool, whole_numbers: bool = False) -> bool:
     same = eq if exact else _near
-    return any(all(same(h, w) for h, w in zip(heard[at:], wanted)) for at in range(len(heard) - len(wanted) + 1))
+    return any(
+        all(same(h, w) for h, w in zip(heard[at:], wanted))
+        and not (whole_numbers and (_cuts_number(heard, at) or _cuts_number(heard, at + len(wanted))))
+        for at in range(len(heard) - len(wanted) + 1)
+    )
 
 
 def holds(transcript: str, phrase: str, exact: bool = False) -> bool:
     """True when the words of ``phrase`` are in ``transcript``, in sequence."""
     heard, wanted = words(transcript), words(phrase)
     # As heard first, so that "three" is still found in "three, two, one".
-    return bool(wanted) and (_in_sequence(heard, wanted, exact) or _in_sequence(_joined(heard), _joined(wanted), exact))
+    return bool(wanted) and (
+        _in_sequence(heard, wanted, exact) or _in_sequence(_joined(heard), _joined(wanted), exact, whole_numbers=True)
+    )
