@@ -3,6 +3,7 @@ import ast
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from difflib import get_close_matches
 import inspect
 import textwrap
 import time
@@ -664,6 +665,9 @@ class ImageDetectionStrategy(_VisionLocatorStrategy):
 
 _SAME_ELEMENT_OVERLAP = 0.6
 _SAME_TEXT_INSIDE = 0.9
+_TEXT_IN_ENTRY = 0.6
+# How alike an OCR word and a page word must be to be one word, as OCR misreads a letter.
+_SAME_WORD_SIMILARITY = 0.65
 _ASSERT_POLL_INTERVAL_S = 0.5
 _VISION_INTERVAL_S = 2.0
 _SAME_SCREEN_TOLERANCE = 8
@@ -776,6 +780,24 @@ def merge_screen_elements(base: List[dict], added: List[dict]) -> List[dict]:
         return any(mirrors(entry, web) for web in shown)
 
     return [entry for entry in base if not mirrored(entry)] + list(added)
+
+
+def _listed_by_page(row: dict, page_entries: List[dict]) -> bool:
+    """Whether the page entries where OCR read ``row`` already give its words. One that covers the screen, as a web
+    view does, says nothing about the text at one place in it."""
+    box = row["bounds"]
+    texts = []
+    for entry in page_entries:
+        if not isinstance(entry.get("bounds"), dict) or not entry.get("text") or _native_container(entry):
+            continue
+        smaller = min(_area(box), _area(entry["bounds"]))
+        if smaller and _shared(box, entry["bounds"]) >= _TEXT_IN_ENTRY * smaller:
+            texts.append(str(entry["text"]).lower())
+    page_text = " ".join(texts)
+    row_words = row["text"].lower().split()
+    if "".join(row_words) in "".join(page_text.split()):
+        return True
+    return all(get_close_matches(word, page_text.split(), n=1, cutoff=_SAME_WORD_SIMILARITY) for word in row_words)
 
 
 class PagesourceStrategy:
@@ -1520,6 +1542,14 @@ class StrategyManager:
         if read or last_error is None:
             return []
         raise last_error
+
+    def picture_text_rows(self, page_entries: List[dict]) -> List[dict]:
+        """The OCR rows whose text ``page_entries``, the screen's listed elements, does not give."""
+        rows = self._read_text_rows() if self.has_ocr else None
+        if rows is None:
+            raise OpticsError(Code.E0501, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        listed = [entry for entry in page_entries if isinstance(entry, dict)]
+        return [row for row in rows if not _listed_by_page(row, listed)]
 
     def _text_rows_or_error(self) -> Tuple[Optional[List[dict]], Optional[Exception]]:
         """The OCR rows, or the error that stopped them; a camera that cannot see the screen raises as is."""

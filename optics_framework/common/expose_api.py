@@ -1471,12 +1471,16 @@ async def get_pagesource(session_id: str):
     "/v1/sessions/{session_id}/screen_elements",
     responses=_KEYWORD_RESPONSES,
 )
-async def screen_elements(session_id: str):
+async def screen_elements(
+    session_id: str,
+    include_ocr: bool = Query(False, description="Also read the screenshot with OCR and add the text the page does not list, as elements with ocr: true. Each call is one OCR read"),
+):
     """
     Capture and get screen elements from the current session.
     Returns the screen elements result.
     """
-    return await run_keyword_endpoint(session_id, "get_screen_elements")
+    params: Dict[str, str | List[str]] = {"include_ocr": "true"} if include_ocr else {}
+    return await run_keyword_endpoint(session_id, "get_screen_elements", params or None)
 
 @app.get(
     "/v1/sessions/{session_id}/logs",

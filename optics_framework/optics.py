@@ -1468,8 +1468,12 @@ class Optics:
 
     @keyword("Get Screen Elements")
     @_forwards("verifier")
-    def get_screen_elements(self) -> dict:
-        """Capture a screenshot and retrieve interactive elements for API response."""
+    def get_screen_elements(self, include_ocr: bool = False) -> dict:
+        """
+        Capture a screenshot and retrieve interactive elements for API response.
+
+        :param include_ocr: When True, also add the text only OCR can read, as elements with ``ocr: True``.
+        """
 
     @keyword("Invoke API")
     @renamed_params(api="api_identifier")

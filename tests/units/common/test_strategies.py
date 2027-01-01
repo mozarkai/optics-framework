@@ -59,6 +59,26 @@ class TestGetInteractiveElements:
         assert [(row["text"], row["ocr_index"]) for row in screen.get_interactive_elements()] == [("Not Paid", 0)]
 
 
+def _entry(text, x1, y1, x2, y2, kind="android.widget.TextView"):
+    return {"text": text, "bounds": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "extra": {"class": kind}}
+
+
+class TestPictureTextRows:
+    """OCR reads "Pay now" at (45, 45)-(55, 55)."""
+
+    @pytest.mark.parametrize(("entry", "listed"), [
+        pytest.param(_entry("Pay now", 44, 44, 56, 56), False, id="the page has it there"),
+        pytest.param(_entry("PAY  NOW", 20, 40, 80, 60), False, id="a wider button has it, in capitals"),
+        pytest.param(_entry("Pay naw", 44, 44, 56, 56), False, id="one letter read differently"),
+        pytest.param(_entry("android.widget.ImageView", 20, 40, 80, 60), True, id="only the picture's class there"),
+        pytest.param(_entry("Pay now", 45, 5, 55, 15), True, id="the page has it elsewhere"),
+        pytest.param(_entry("Pay now or later", 0, 0, 100, 100, "android.webkit.WebView"), True, id="only the web view's title has it"),
+    ])
+    def test_only_text_the_page_does_not_give_there_is_listed(self, entry, listed):
+        rows = phone_screen(Phone([Node("Pay now", (50, 50), ocr=True)]), ocr=True).picture_text_rows([entry])
+        assert [row["text"] for row in rows] == (["Pay now"] if listed else [])
+
+
 class _StaleAfterFind:
     """A handle the driver gives out but can no longer resolve, as xa11y does inside an AppKit table."""
 

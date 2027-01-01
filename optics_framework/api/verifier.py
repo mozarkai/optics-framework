@@ -2,14 +2,14 @@ import time
 from collections.abc import Sequence
 from typing import Callable, Optional, Any, List, Tuple
 
-from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
+from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found, plain
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, keyword_outcome, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import renamed_params, resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
+from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule, one_capture_per_source
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -528,6 +528,10 @@ class Verifier:
         a single capture. Does not persist anything — callers decide whether to save.
         """
         elements = self.strategy_manager.get_interactive_elements(filter_config, compact=compact)
+        return self._aligned_to_screenshot(elements, screenshot_np)
+
+    def _aligned_to_screenshot(self, elements: list, screenshot_np: Optional[Any]) -> list:
+        """``elements`` with one-line text and locators, and bounds in the screenshot's pixels."""
         for el in elements:
             if isinstance(el, dict):
                 if "xpath" in el and el["xpath"] is not None:
@@ -571,7 +575,18 @@ class Verifier:
         utils.save_interactable_elements(elements, output_dir=self.capture_output_dir)
         return elements
 
-    def get_screen_elements(self) -> dict:
+    def _picture_text(self, page_entries: list) -> Tuple[list, Optional[str]]:
+        """The text only OCR can read, and why it could not be read; a failed read must not cost the page's elements."""
+        if any(isinstance(entry, dict) and entry.get("ocr") for entry in page_entries):
+            return [], None
+        try:
+            return self.strategy_manager.picture_text_rows(page_entries), None
+        except Exception as e:
+            raise_if_session_dead(e)
+            internal_logger.warning("OCR read no text for the screen elements: %s", e)
+            return [], plain(e)
+
+    def get_screen_elements(self, include_ocr: bool = False) -> dict:
         """
         Captures a screenshot and retrieves interactive elements for API response.
 
@@ -579,10 +594,20 @@ class Verifier:
         capture shared between the image and the bounds, so callers can overlay the
         bounds on the screenshot without any scaling of their own.
 
-        :return: Dict with base64-encoded screenshot and list of elements.
+        :param include_ocr: When True, also read the screenshot with OCR and add the text the page does not list,
+            such as the words on a banner, as elements with ``ocr: True``. Each call is one OCR read.
+        :return: Dict with base64-encoded screenshot and list of elements. With ``include_ocr`` it also has
+            ``ocr_error``: None, or why the text could not be read.
         """
-        screenshot_np = self._safe_capture_screenshot_np()
-        elements = self._collect_interactive_elements(None, screenshot_np)
+        include_ocr = utils.to_bool(include_ocr)
+        ocr_outcome: dict = {}
+        with one_capture_per_source():
+            screenshot_np = self._safe_capture_screenshot_np()
+            elements = self.strategy_manager.get_interactive_elements(None)
+            if include_ocr:
+                picture_text, ocr_outcome["ocr_error"] = self._picture_text(elements)
+                elements = [*elements, *picture_text]
+        elements = self._aligned_to_screenshot(elements, screenshot_np)
         utils.save_interactable_elements(elements, output_dir=self.capture_output_dir)
         if screenshot_np is not None and self.capture_output_dir is not None:
             utils.save_screenshot(screenshot_np, "capture_screenshot", output_dir=self.capture_output_dir)
@@ -591,5 +616,6 @@ class Verifier:
         )
         return {
             "screenshot": base64_screenshot,
-            "elements": elements
+            "elements": elements,
+            **ocr_outcome,
         }
