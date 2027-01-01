@@ -23,7 +23,6 @@ class RemoteOCR(TextInterface):
                 f"No configuration found for {self.DEPENDENCY_TYPE}: {self.NAME}")
             raise ValueError("Remote OCR is not enabled in config")
         internal_logger.debug(f"Using configuration for {self.DEPENDENCY_TYPE}: {self.NAME}")
-        internal_logger.debug(f"Remote OCR config: {config}")
         self.ocr_url = config.get("url", None)
         self._remote_caller: bool = bool(config.get("remote_caller", False))
         caps = config.get("capabilities", {}) or {}
@@ -31,6 +30,7 @@ class RemoteOCR(TextInterface):
         self.timeout: int = int(self.capabilities.get("timeout", 30))
         self.method: str = str(self.capabilities.get("method", "easyocr"))
         self.language: str = str(self.capabilities.get("language", "en"))
+        self._headers: Dict[str, str] = {name: str(value) for name, value in (self.capabilities.get("headers") or {}).items()}
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
         """Detect text via REST API; ``input_data`` is a base64-encoded image string (not a file path) or a NumPy image array."""
@@ -47,6 +47,7 @@ class RemoteOCR(TextInterface):
                 f"{self.ocr_url}/detect-text",
                 payload=payload,
                 timeout=self.timeout,
+                headers=self._headers,
             )
             response.raise_for_status()
             result = response.json()
@@ -54,6 +55,9 @@ class RemoteOCR(TextInterface):
             return detected_text, formatted_results
         except OpticsError:
             raise
+        except requests.exceptions.InvalidHeader:
+            # The original error repeats the header's value.
+            raise RuntimeError("remote_ocr has a header that cannot be sent: check its headers setting") from None
         except requests.exceptions.RequestException as e:
             internal_logger.error(f"Failed to detect text via API: {str(e)}")
             raise RuntimeError(

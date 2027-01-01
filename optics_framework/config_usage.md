@@ -320,13 +320,15 @@ text_detection:
 ```
 
 ### remote_ocr
-- What it does: Connects to a remote Optical Image Recognition (OIR) service for advanced visual element detection.
+- What it does: Sends the screen to a remote Optical Character Recognition (OCR) service, at `<url>/detect-text`. `headers` go with every request, for a service that asks for a login; redirects are then not followed.
 ```bash
 text_detection:
-  - remote_oir:
+  - remote_ocr:
       enabled: false
-      url: "https://your-oir-service.com/api/recognize"
-      capabilities:{}
+      url: "https://your-ocr-service.com"
+      capabilities:
+        headers:
+          Authorization: "Bearer $OCR_TOKEN"
 ```
 
 ## Image Detection
@@ -344,12 +346,12 @@ image_detection:
 ```
 
 ### remote_oir
-- What it does: Connects to a remote Optical Character Recognition (OCR) service for text extraction.
+- What it does: Sends the screen and a template to a remote Optical Image Recognition (OIR) service, at `<url>/detect-image`.
 ```bash
-text_detection:
-  - remote_ocr:
+image_detection:
+  - remote_oir:
       enabled: false
-      url: "https://your-ocr-service.com/api/extract"
+      url: "https://your-oir-service.com"
       capabilities: {}
 ```
 
