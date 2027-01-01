@@ -31,7 +31,7 @@ class RemoteOCR(TextInterface):
         self.method: str = str(self.capabilities.get("method", "easyocr"))
         self.language: str = str(self.capabilities.get("language", "en"))
         self._headers: Dict[str, str] = {name: str(value) for name, value in (self.capabilities.get("headers") or {}).items()}
-        if self._headers and str(self.ocr_url).lower().startswith("http://"):
+        if self._headers and str(self.ocr_url).lstrip().lower().startswith("http://"):
             internal_logger.warning("remote_ocr sends its headers over plain http: use https unless the network is private")
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
@@ -51,6 +51,8 @@ class RemoteOCR(TextInterface):
                 timeout=self.timeout,
                 headers=self._headers,
             )
+            if response.is_redirect:
+                raise requests.exceptions.TooManyRedirects("the redirect is not followed: set url to the service's own address")
             response.raise_for_status()
             result = response.json()
             detected_text, formatted_results = self._parse_ocr_results(result)
