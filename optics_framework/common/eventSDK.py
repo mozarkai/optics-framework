@@ -40,7 +40,7 @@ class EventSDK:
         try:
             with open(self.event_attributes_json_path, 'r') as f:
                 data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:
             execution_logger.error(f"Failed to load event attributes JSON from {self.event_attributes_json_path}: {e}")
             return {}
         if not isinstance(data, dict):
