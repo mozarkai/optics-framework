@@ -1,8 +1,11 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+from types import SimpleNamespace
+
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
@@ -47,6 +50,13 @@ class TestGetInteractiveElements:
         assert phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements() == [
             {"text": "Submit", "bounds": {"x1": 45, "y1": 45, "x2": 55, "y2": 55}, "act": ["tap"],
              "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}]
+
+    def test_a_strict_screen_lists_labels_that_ocr_read_word_by_word_whole(self):
+        phone = Phone([Node("Not", (50, 50)), Node("Paid", (62, 50))])
+        source = TreeLess(phone, PhoneDriver(phone))
+        source.driver.event_sdk = SimpleNamespace(config_handler=ConfigHandler(Config(strict_element_match=True)))
+        screen = phone_screen(phone, ocr=True, sources=[source])
+        assert [(row["text"], row["ocr_index"]) for row in screen.get_interactive_elements()] == [("Not Paid", 0)]
 
 
 class _StaleAfterFind:

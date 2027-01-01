@@ -41,20 +41,20 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((60, 10), (0, 0), (120, 20))], id="extra spaces inside one detection"),
     pytest.param([detection("Sign", 0, 0, 80, 20), detection("in", 90, 0, 130, 20)], "Sign in", True,
                  [match((65, 10), (0, 0), (130, 20))], id="words from two detections on one row"),
-    pytest.param([detection("Fix: plates!", 0, 0, 240, 20)], "plates", True,
+    pytest.param([detection("Fix: plates!", 0, 0, 240, 20)], "plates", False,
                  [match((160, 10), (100, 0), (220, 20))], id="a word with punctuation around it"),
     pytest.param([detection("Ｓｉｇｎ", 0, 0, 80, 20)], "Sign", True,
                  [match((40, 10), (0, 0), (80, 20))], id="full-width letters"),
-    pytest.param([detection("can't stop", 0, 0, 200, 20)], "can't", True,
+    pytest.param([detection("can't stop", 0, 0, 200, 20)], "can't", False,
                  [match((50, 10), (0, 0), (100, 20))], id="a word with an apostrophe"),
     pytest.param([detection("can't stop", 0, 0, 200, 20)], "can", True, [], id="strict, the part before an apostrophe"),
-    pytest.param([detection("東京駅", 0, 0, 60, 20)], "東京", True,
+    pytest.param([detection("東京駅", 0, 0, 60, 20)], "東京", False,
                  [match((20, 10), (0, 0), (40, 20))], id="characters of a script without spaces"),
     pytest.param([detection("Payment", 0, 0, 140, 20)], "Pay", True, [], id="strict, a part of a word"),
     pytest.param([detection("Payment", 10, 10, 200, 40), detection("Pay", 10, 100, 90, 130)], "Pay", False,
                  [match((50, 115), (10, 100), (90, 130)), match((105, 25), (10, 10), (200, 40))],
                  id="loose, a whole word before a part of a word above it"),
-    pytest.param([detection("no no", 0, 0, 100, 20)], "no", True,
+    pytest.param([detection("no no", 0, 0, 100, 20)], "no", False,
                  [match((20, 10), (0, 0), (40, 20)), match((80, 10), (60, 0), (100, 20))],
                  id="a word twice in one detection"),
     pytest.param([detection("Home", 0, 100, 80, 120), detection("Home", 200, 0, 280, 20), detection("Home", 0, 0, 80, 20)],
@@ -63,15 +63,34 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  id="matches in reading order"),
     pytest.param([detection("Continue with", 0, 0, 260, 20), detection("Google", 0, 30, 120, 50)], "Continue with Google", True,
                  [match((130, 10), (0, 0), (260, 50))], id="text wrapped onto the next line"),
-    pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "12", True,
+    pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "12", False,
                  [match((80, 10), (60, 0), (100, 20))], id="the first number in right-to-left text"),
-    pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "34", True,
+    pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "34", False,
                  [match((20, 10), (0, 0), (40, 20))], id="the last number in right-to-left text"),
-    pytest.param([detection("abc שלום 12", 0, 0, 220, 20)], "12", True,
+    pytest.param([detection("abc שלום 12", 0, 0, 220, 20)], "12", False,
                  [match((100, 10), (80, 0), (120, 20))], id="a number after right-to-left text in a left-to-right line"),
 ])
 def test_find_text(detections, text, strict, found):
     assert find_text(detections, text, strict) == found
+
+
+@pytest.mark.parametrize(("detections", "text", "on_screen"), [
+    pytest.param([detection("Not Paid", 0, 0, 160, 20)], "Paid", False, id="the end of a longer label"),
+    pytest.param([detection("Not", 0, 0, 60, 20), detection("Paid", 70, 0, 150, 20)], "Paid", False,
+                 id="the end of a label read word by word"),
+    pytest.param([detection("Payment not successful", 0, 0, 440, 20)], "successful", False, id="the last word of a sentence"),
+    pytest.param([detection("Total 1500.00 due", 0, 0, 340, 20)], "1500", False, id="a part of an amount"),
+    pytest.param([detection("-500", 0, 0, 80, 20)], "500", False, id="an amount with a sign"),
+    pytest.param([detection("Login to continue", 0, 0, 340, 20)], "Login", False, id="the start of a sentence"),
+    pytest.param([detection("Status", 0, 0, 120, 20), detection("Paid", 300, 0, 380, 20)], "Paid", True,
+                 id="a value in its own column"),
+    pytest.param([detection("Paid.", 0, 0, 100, 20)], "Paid", True, id="a label with closing punctuation"),
+    pytest.param([detection("Paid", 0, 0, 80, 20), detection("on 1 January", 0, 30, 240, 50)], "Paid", True,
+                 id="a label with another line under it"),
+])
+def test_strict_finds_only_a_whole_label(detections, text, on_screen):
+    assert bool(find_text(detections, text, strict=True)) is on_screen
+    assert find_text(detections, text)
 
 
 @pytest.mark.parametrize("text", [
@@ -102,7 +121,7 @@ def word_box(left, top, text):
                   detection("9:41", 300, -4, 340, 16)], "Hello, world", id="a comma box below its line's middle"),
 ])
 def test_find_text_keeps_a_line_whole_beside_another_column(detections, text):
-    assert find_text(detections, text, strict=True)
+    assert find_text(detections, text)
 
 
 def test_find_text_finds_every_phrase_of_jittered_lines_beside_another_column():
@@ -128,4 +147,4 @@ def test_find_text_finds_every_phrase_of_jittered_lines_beside_another_column():
         boxes += column(520, 20 + rng.uniform(-10, 10))[1]
         rng.shuffle(boxes)
         phrases = [" ".join(words[a:b]) for a in range(len(words)) for b in range(a + 1, len(words) + 1)]
-        assert [p for p in phrases if not find_text(boxes, p, strict=True)] == [], boxes
+        assert [p for p in phrases if not find_text(boxes, p)] == [], boxes

@@ -65,6 +65,7 @@ _LOOK_ALIKES = str.maketrans(
     dict.fromkeys("‘’‛′", "'") | dict.fromkeys("“”„″", '"')
     | dict.fromkeys("‐‑‒–—−", "-")
 )
+_CLOSING_PUNCTUATION = ".,:;!?…"
 _JOINING_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
 
 
@@ -76,7 +77,7 @@ def _label_key(text: str) -> str:
     """A label as a person reads it: no invisible characters; case, spacing, quotes, ``&`` and a hyphen inside a word
     folded; no closing punctuation."""
     folded = _JOINING_HYPHEN.sub("", _visible(text).casefold().replace("&", " and "))
-    return " ".join(folded.split()).rstrip(".,:;!?…").rstrip()
+    return " ".join(folded.split()).rstrip(_CLOSING_PUNCTUATION).rstrip()
 
 
 def same_label(have: str, wanted: str) -> bool:
@@ -104,7 +105,7 @@ def holds_phrase(have: str, wanted: str, ignore_case: bool = True) -> bool:
 
 def _label_words(text: str, ignore_case: bool) -> list[str]:
     """Its words and signs, so ``A+`` and ``A-`` or ``₹500`` and ``$500`` stay apart, without closing punctuation."""
-    visible = (_visible(text).casefold() if ignore_case else _visible(text)).rstrip(".,:;!?… ")
+    visible = (_visible(text).casefold() if ignore_case else _visible(text)).rstrip(_CLOSING_PUNCTUATION + " ")
     return [visible[start:end] for start, end in token_spans(visible)]
 
 
@@ -315,13 +316,13 @@ def _within_reach(above: list[_Token], top: float) -> bool:
     return top - a_bottom <= a_bottom - a_top
 
 
-def _blocks(rows: list[list[_Token]]) -> list[list[_Token]]:
-    """Join each line's runs with the runs they wrap onto, so wrapped text reads as one sequence.
+def _blocks(rows: list[list[_Token]]) -> list[list[list[_Token]]]:
+    """Join each line's runs with the runs they wrap onto, so wrapped text reads as one sequence of runs.
 
     A line stays open past rows in other columns, until no later row starts near enough below it.
     """
-    blocks: list[list[_Token]] = []
-    open_runs: list[tuple[list[_Token], list[_Token]]] = []
+    blocks: list[list[list[_Token]]] = []
+    open_runs: list[tuple[list[_Token], list[list[_Token]]]] = []
     later_tops = list(accumulate(reversed([min(t.top for t in row) for row in rows]), min))[::-1]
     for row, later_top in zip(rows, later_tops):
         open_runs = [(above, b) for above, b in open_runs if _within_reach(above, later_top)]
@@ -335,14 +336,27 @@ def _blocks(rows: list[list[_Token]]) -> list[list[_Token]]:
             else:
                 block = above[1]
                 open_runs = [(a, b) for a, b in open_runs if b is not block]
-            block.extend(run)
+            block.append(run)
             added.append((run, block))
         open_runs += added
     return blocks
 
 
-def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch]]:
-    """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
+def _label_edges(block: list[list[_Token]]) -> tuple[set[int], set[int]]:
+    """Where a label can start and end in the block's joined text: at the ends of a run, closing punctuation aside."""
+    starts, ends, offset = set(), set(), 0
+    for run in block:
+        starts.add(offset)
+        text = "".join(t.text for t in run)
+        offset += len(text)
+        ends |= {offset, offset - len(text) + len(text.rstrip(_CLOSING_PUNCTUATION))}
+    return starts, ends
+
+
+def _matches_in(block: list[list[_Token]], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch]]:
+    """Each place ``wanted`` appears, with whether it is whole words; only a whole label counts when ``strict``."""
+    tokens = [token for run in block for token in run]
+    label_starts, label_ends = _label_edges(block)
     joined = "".join(t.text for t in tokens)
     starts, offset = {}, 0
     for i, token in enumerate(tokens):
@@ -355,7 +369,8 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
         end = at + len(wanted)
         whole = at in starts and end in ends
         words = [tokens[i] for o, i in starts.items() if o < end and o + len(tokens[i].text) > at]
-        if (whole or not strict) and (id(words[0]), id(words[-1])) not in seen:
+        whole_label = whole and at in label_starts and end in label_ends
+        if (whole_label or not strict) and (id(words[0]), id(words[-1])) not in seen:
             seen.add((id(words[0]), id(words[-1])))
             left, top = min(w.left for w in words), min(w.top for w in words)
             right, bottom = max(w.right for w in words), max(w.bottom for w in words)
@@ -384,8 +399,9 @@ def _tap(line: list[_Token]) -> tuple[float, float]:
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
     """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order.
 
-    Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
-    only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
+    Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``, only a whole
+    label counts, so ``Paid`` does not find ``Not Paid``; otherwise a part of a label or of a word counts too. A label
+    is the text of one line up to a gap wider than the text is tall, or of several lines it wraps onto.
     """
     wanted = "".join(_normalized(text).split()).casefold()
     if not wanted:
@@ -395,3 +411,20 @@ def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> l
     row_of = {id(token): number for number, row in enumerate(rows) for token in row}
     found = [found for block in _blocks(rows) for found in _matches_in(block, wanted, strict)]
     return [match for _, _, match in sorted(found, key=lambda f: (not f[0], row_of[id(f[1])], f[1].left))]
+
+
+def whole_labels(detections: Iterable[tuple]) -> list[tuple]:
+    """The detections of each label joined into one, since some engines read every word on its own."""
+    detections = list(detections)
+    tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
+    labels = []
+    for run in (run for row in _rows(tokens) for run in _runs(row)):
+        parts = [detections[number] for number in dict.fromkeys(token.detection for token in run)]
+        if len(parts) == 1:
+            labels.append(parts[0])
+            continue
+        left, top, right, bottom = _extent(run)
+        read = [confidence for _, _, confidence in parts if confidence is not None]
+        box = [(left, top), (right, top), (right, bottom), (left, bottom)]
+        labels.append((box, " ".join(text.strip() for _, text, _ in parts), min(read, default=None)))
+    return labels

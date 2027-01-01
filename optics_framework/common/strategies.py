@@ -20,7 +20,7 @@ from optics_framework.engines.vision_models.base_methods import match_and_annota
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.error_detection import extract_visible_text
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common.text_match import TextMatch, find_text, same_label
+from optics_framework.common.text_match import TextMatch, find_text, same_label, whole_labels
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -480,7 +480,7 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
         results = results or []
         strict = self._strict()
         rows = []
-        for box, text, confidence in results:
+        for box, text, confidence in whole_labels(results) if strict else results:
             # Google Vision reports no confidence.
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
