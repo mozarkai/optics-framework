@@ -121,6 +121,51 @@ def test_the_calls_a_press_made_are_listed_before_a_wait_reads_them(broker):
     assert response["body"] == {"n": 2}
 
 
+def test_slow_bodies_neither_shorten_nor_delay_the_list_of_calls_and_a_wait_still_reads_them(broker, monkeypatch):
+    from optics_framework.engines.drivers import chrome_network
+
+    now = [1000.0]
+    monkeypatch.setattr(chrome_network, "monotonic", lambda: now[0])
+    network = FakeNetwork()
+    network.on_press.append(lambda: [network.send(7, f"r{n}", f"https://shop.test/api/item/{n}") for n in range(3)])
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.body":
+            now[0] += 3  # two of these take longer than one read of the tab may
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        listed, listed_at = [call["url"] for call in driver.network_calls()], now[0]
+        body = driver.wait_for_response("/api/item/0", None, None, 0)["body"]
+        driver.terminate()
+
+    assert listed == [f"https://shop.test/api/item/{n}" for n in range(3)]
+    assert listed_at == 1000.0, "the list waited for a body"
+    assert body == {"n": 2}
+
+
+def test_a_list_of_calls_that_chrome_does_not_hand_over_in_time_is_an_error_not_a_shorter_list(broker):
+    network = FakeNetwork()
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            raise FakeError("timeout", "network.take did not finish within limit")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        with pytest.raises(OpticsError, match="did not hand over this tab's requests in time") as late:
+            driver.network_calls()
+        driver.terminate()
+
+    assert late.value.code == Code.E0401
+
+
 def test_a_request_that_began_before_the_press_is_not_claimed_though_its_events_come_after(broker):
     network = FakeNetwork()
     network.on_press.append(lambda: network.send(7, "early", began=network.cutoff[7] - 0.5))

@@ -1,12 +1,16 @@
 """The fetch and XHR responses that a Chrome target's CDP Network events describe, for a ``NetworkCapture``.
 
 A source reads the events its own way (Appium from ChromeDriver's performance log, the chrome driver from its
-extension) and hands each one to ``CdpResponses.event``.
+extension) and hands each one to ``CdpResponses.event``. That lists the call; ``CdpResponses.read_bodies`` then reads
+the bodies, which a list of the calls does not need.
 """
 
 from base64 import b64decode
+from collections import deque
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from functools import partial
 from math import isfinite
 from typing import Any
 
@@ -16,6 +20,10 @@ CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
 
 ReadBody = Callable[[str], bytes | None]
+
+
+class OutOfTime(Exception):
+    """The time for reading bodies is up: the responses that are left wait for the next read."""
 
 
 def is_number(value: Any) -> bool:
@@ -70,31 +78,41 @@ def _completed_request(pending: _Pending, method: str, params: dict[str, Any]) -
 
 
 class CdpResponses:
-    """Records in ``capture`` each fetch or XHR whose request began after ``cutoff``, a CDP monotonic timestamp."""
+    """Lists in ``capture`` each fetch or XHR whose request began after ``cutoff``, a CDP monotonic timestamp, and
+    records it there once its body was read."""
 
     def __init__(self, capture: NetworkCapture) -> None:
         self._capture = capture
         self._pending: dict[str, _Pending] = {}
+        # Listed responses whose bodies no read has yet had time for, oldest first.
+        self._unread: deque[tuple[RequestStart, str, RawResponse]] = deque()
         self.cutoff = 0.0
 
     def clear(self) -> None:
         self._pending.clear()
+        self._unread.clear()
 
-    def event(self, scope: Hashable, method: str, params: dict[str, Any], read_body: ReadBody) -> None:
+    def read_bodies(self, read_body: ReadBody) -> None:
+        """Record the listed responses in order, each with its body, until ``read_body`` raises ``OutOfTime``."""
+        with suppress(OutOfTime):
+            while self._unread:
+                start, request_id, raw = self._unread[0]
+                self._capture.record_response(start, replace(raw, read_body=partial(read_body, request_id)))
+                self._unread.popleft()
+
+    def event(self, scope: Hashable, method: str, params: dict[str, Any]) -> None:
         request_id = params.get("requestId")
         if not isinstance(request_id, str):
             return
         pending = self._pending.get(request_id)
         if method == "Network.requestWillBeSent":
-            self._request(scope, request_id, params, pending, read_body)
+            self._request(scope, request_id, params, pending)
         elif pending is not None:
-            self._update(request_id, pending, method, params, read_body)
+            self._update(request_id, pending, method, params)
 
-    def _request(
-        self, scope: Hashable, request_id: str, params: dict[str, Any], pending: _Pending | None, read_body: ReadBody,
-    ) -> None:
+    def _request(self, scope: Hashable, request_id: str, params: dict[str, Any], pending: _Pending | None) -> None:
         if pending is not None and isinstance(redirect := params.get("redirectResponse"), dict):
-            self._store(request_id, pending, redirect, read_body, redirected=True)
+            self._completed(request_id, pending, redirect, redirected=True)
         self._pending.pop(request_id, None)
         req_method = _accepted_request_method(params, self.cutoff)
         if req_method is None:
@@ -103,21 +121,18 @@ class CdpResponses:
             self._pending.pop(next(iter(self._pending)))
         self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
 
-    def _update(
-        self, request_id: str, pending: _Pending, method: str, params: dict[str, Any], read_body: ReadBody,
-    ) -> None:
+    def _update(self, request_id: str, pending: _Pending, method: str, params: dict[str, Any]) -> None:
         if method == "Network.responseReceived" and isinstance(response := params.get("response"), dict):
             pending.response = response
         elif method == "Network.dataReceived":
             pending.decoded_bytes += _positive_int(params.get("dataLength"))
         elif method in ("Network.loadingFinished", "Network.loadingFailed"):
             if pending.response is not None and _completed_request(pending, method, params):
-                self._store(request_id, pending, pending.response, read_body)
+                self._completed(request_id, pending, pending.response)
             self._pending.pop(request_id, None)
 
-    def _store(
-        self, request_id: str, pending: _Pending, response: dict[str, Any], read_body: ReadBody,
-        *, redirected: bool = False,
+    def _completed(
+        self, request_id: str, pending: _Pending, response: dict[str, Any], *, redirected: bool = False,
     ) -> None:
         url, status = response.get("url"), response.get("status")
         if not isinstance(url, str) or not is_number(status):
@@ -125,8 +140,6 @@ class CdpResponses:
         raw_headers = response.get("headers")
         headers = {str(name).lower(): str(value) for name, value in raw_headers.items()} if isinstance(raw_headers, dict) else {}
         body_size = 0 if pending.empty_body else pending.decoded_bytes or None
-        raw = RawResponse(
-            url, pending.method, int(status), headers,
-            lambda: read_body(request_id), redirected, body_size,
-        )
-        self._capture.record_response(pending.start, raw)
+        raw = RawResponse(url, pending.method, int(status), headers, lambda: None, redirected, body_size)
+        self._capture.list_call(pending.start, raw)
+        self._unread.append((pending.start, request_id, raw))

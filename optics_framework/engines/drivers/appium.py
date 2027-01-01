@@ -2227,7 +2227,7 @@ class Appium(DriverInterface):
 
     def network_calls(self) -> list[dict[str, Any]]:
         deadline = time.monotonic() + _CAPTURE_RESTORE_S
-        return self._read_responses(deadline, lambda network, driver: network.calls(driver, deadline))
+        return self._read_responses(deadline, lambda network, driver: network.calls(driver))
 
     def _read_responses(self, deadline: float, read: Callable[[AppiumNetwork, WebDriver], Any]) -> Any:
         """What ``read`` returns in the foreground app's front web page."""

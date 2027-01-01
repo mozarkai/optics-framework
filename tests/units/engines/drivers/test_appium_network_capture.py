@@ -339,6 +339,21 @@ def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch
     assert recovered["body"] == {"recovered": True}
 
 
+def test_the_list_of_calls_reads_no_body_and_leaves_them_to_a_wait(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    optics.press_by_coordinates("50", "50")
+    fake.bodies["first"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.bodies["second"] = {"body": '{"n": 2}', "base64Encoded": False}
+    fake.push_events(
+        *_fetch_events("first", "http://127.0.0.1/api/first"), *_fetch_events("second", "http://127.0.0.1/api/second"),
+    )
+
+    assert [call["url"] for call in optics.get_network_calls()] == ["http://127.0.0.1/api/first", "http://127.0.0.1/api/second"]
+    fake.bodies["first"] = {"body": '{"n": 1}', "base64Encoded": False}
+    assert [optics.wait_for_response(f"/api/{name}", timeout="0")["body"] for name in ("first", "second")] == [{"n": 1}, {"n": 2}]
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
