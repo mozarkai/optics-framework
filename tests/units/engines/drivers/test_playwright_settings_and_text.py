@@ -102,3 +102,21 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
+
+
+def test_zoomed_webkit_reports_moving_when_initial_scroll_times_out_on_stability():
+    driver = Playwright({"capabilities": {"browser": "webkit"}})
+    driver._touch = True
+    driver.page = Page()
+    driver.page.evaluate = AsyncMock(return_value=0.5)
+
+    class Locator:
+        async def scroll_into_view_if_needed(self, *, timeout):
+            raise pw_driver.PlaywrightTimeoutError("Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded.\nelement is not stable")
+
+    locator = Locator()
+    with pytest.raises(NotActed) as error:
+        driver.press_element(locator)
+    assert error.value.summary.endswith(
+        "Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded. (Last observed state: The element is still moving.)")
+    assert str(error.value.__cause__).splitlines()[1] == "element is not stable"
