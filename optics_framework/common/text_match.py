@@ -3,7 +3,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
-from itertools import accumulate
+from itertools import accumulate, takewhile
 from operator import itemgetter
 from typing import NamedTuple
 
@@ -66,6 +66,14 @@ _LOOK_ALIKES = str.maketrans(
     | dict.fromkeys("‐‑‒–—−", "-")
 )
 _CLOSING_PUNCTUATION = ".,:;!?…"
+_BULLETS = "•·∙‣*"
+_CHEVRONS = ">›»→"
+# Signs that say something about the number beside them, such as a temperature or a price going down.
+_NUMBER_SYMBOLS = "°▲△▴▼▽▾"
+# Signs that belong to the word before them, as in ``A+``, ``C#`` or ``Terms &``.
+_TRAILING_SIGNS = "+-#%&/="
+# A word without tall letters, such as "no", has a box about two thirds as tall as its neighbour's.
+_SHORT_WORD_ALLOWANCE = 1.5
 _JOINING_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
 
 
@@ -269,6 +277,14 @@ def _rows(tokens: Iterable[_Token]) -> list[list[_Token]]:
     return rows
 
 
+def _widest_space(a: _Token, b: _Token) -> float:
+    """The widest gap inside one label: about the height of the smaller text, so a small badge stays apart from the
+    large text beside it, or the height of the taller box beside a tight sign box."""
+    smaller, taller = sorted((a.bottom - a.top, b.bottom - b.top))
+    words = _in_word(a.text[0]) and _in_word(b.text[0])
+    return min(taller, smaller * _SHORT_WORD_ALLOWANCE) if words else taller
+
+
 def _runs(row: list[_Token]) -> list[list[_Token]]:
     """Cut a row between detections further apart than the text is tall: those belong to separate controls."""
     first: dict[int, float] = {}
@@ -277,7 +293,7 @@ def _runs(row: list[_Token]) -> list[list[_Token]]:
     runs: list[list[_Token]] = []
     for token in sorted(row, key=lambda t: (first[t.detection], t.detection, t.left)):
         last = runs[-1][-1] if runs else None
-        near = last and token.left - last.right <= max(token.bottom - token.top, last.bottom - last.top)
+        near = last and token.left - last.right <= _widest_space(last, token)
         if last and (near or token.detection == last.detection):
             runs[-1].append(token)
         else:
@@ -342,14 +358,43 @@ def _blocks(rows: list[list[_Token]]) -> list[list[list[_Token]]]:
     return blocks
 
 
+def _leads_as_decoration(token: _Token, has_number: bool) -> bool:
+    """A tick, bullet or icon before a label. Beside a number a sign such as ``-`` or ``₹`` is part of the label."""
+    sign = token.text[0]
+    return not _in_word(sign) and (not has_number or _is_ornament(sign))
+
+
+def _trails_as_decoration(token: _Token, has_number: bool) -> bool:
+    """Closing punctuation, an arrow or a star after a label, but not a sign that belongs to it, as in ``50%``."""
+    sign = token.text[0].translate(_LOOK_ALIKES)
+    if _in_word(sign):
+        return False
+    if sign in _CLOSING_PUNCTUATION or sign in _CHEVRONS or _is_ornament(sign):
+        return True
+    return not has_number and sign not in _TRAILING_SIGNS and unicodedata.category(sign) != "Sc"
+
+
+def _is_ornament(sign: str) -> bool:
+    return sign in _BULLETS or (unicodedata.category(sign) in ("So", "Cf") and sign not in _NUMBER_SYMBOLS)
+
+
+def _decoration(run: list[_Token]) -> tuple[list[_Token], list[_Token]]:
+    """The signs to leave off the start and, last one first, off the end of a run."""
+    has_number = any(char.isdigit() for token in run for char in token.text)
+    leading = list(takewhile(lambda token: _leads_as_decoration(token, has_number), run))
+    if len(leading) == len(run):
+        return [], list(takewhile(lambda token: token.text in _CLOSING_PUNCTUATION, reversed(run)))
+    return leading, list(takewhile(lambda token: _trails_as_decoration(token, has_number), reversed(run)))
+
+
 def _label_edges(block: list[list[_Token]]) -> tuple[set[int], set[int]]:
-    """Where a label can start and end in the block's joined text: at the ends of a run, closing punctuation aside."""
+    """Where a label can start and end in the block's joined text: at the ends of a run, decoration aside."""
     starts, ends, offset = set(), set(), 0
     for run in block:
-        starts.add(offset)
-        text = "".join(t.text for t in run)
-        offset += len(text)
-        ends |= {offset, offset - len(text) + len(text.rstrip(_CLOSING_PUNCTUATION))}
+        leading, trailing = _decoration(run)
+        starts |= set(accumulate((len(token.text) for token in leading), initial=offset))
+        offset += sum(len(token.text) for token in run)
+        ends |= set(accumulate((-len(token.text) for token in trailing), initial=offset))
     return starts, ends
 
 
@@ -401,7 +446,8 @@ def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> l
 
     Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``, only a whole
     label counts, so ``Paid`` does not find ``Not Paid``; otherwise a part of a label or of a word counts too. A label
-    is the text of one line up to a gap wider than the text is tall, or of several lines it wraps onto.
+    is the text of one line up to a gap wider than the text is tall, or of several lines it wraps onto. A tick, bullet,
+    arrow or star at its ends does not count, so ``Paid`` finds ``✓ Paid``; a sign on a number, as in ``-500``, does.
     """
     wanted = "".join(_normalized(text).split()).casefold()
     if not wanted:

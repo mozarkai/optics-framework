@@ -1,5 +1,6 @@
 """find_text: where a text locator appears among OCR detections, the same for every engine."""
 import random
+import re
 import string
 
 import pytest
@@ -91,6 +92,69 @@ def test_find_text(detections, text, strict, found):
 def test_strict_finds_only_a_whole_label(detections, text, on_screen):
     assert bool(find_text(detections, text, strict=True)) is on_screen
     assert find_text(detections, text)
+
+
+def read_word_by_word(label):
+    """The label's words as boxes of their own, each letter 10 wide, as Google Vision returns them."""
+    words = re.finditer(r"\S+", label)
+    return [detection(word.group(), word.start() * 10, 0, word.end() * 10, 20) for word in words]
+
+
+@pytest.mark.parametrize("split", [lambda label: [detection(label, 0, 0, len(label) * 10, 20)], read_word_by_word],
+                         ids=["one box", "a box for each word"])
+@pytest.mark.parametrize(("label", "text", "on_screen"), [
+    ("✓ Paid", "Paid", True),
+    ("✔️ Paid", "Paid", True),
+    ("• UPI", "UPI", True),
+    ("Accounts >", "Accounts", True),
+    ("Email *", "Email", True),
+    ("+ Add", "Add", True),
+    ("+ Add", "+ Add", True),
+    ("★ Paid ›", "Paid", True),
+    ("✓ ₹500 >", "₹500", True),
+    ("Savings 1234 >", "Savings 1234", True),
+    ("भुगतान सफल।", "भुगतान सफल", True),
+    ("✓ Not Paid", "Paid", False),
+    ("• Login to continue >", "Login", False),
+    ("Pay ₹500 >", "Pay", False),
+    ("✓ -500", "500", False),
+    ("- 500", "500", False),
+    ("−500", "500", False),
+    ("-₹500", "₹500", False),
+    ("-Rs 500", "Rs 500", False),
+    ("₹500", "500", False),
+    ("(500)", "500", False),
+    ("▼ 5%", "5%", False),
+    ("50%", "50", False),
+    ("25°", "25", False),
+    ("18+", "18", False),
+    ("A+", "A", False),
+    ("A−", "A", False),
+    ("***", "*", False),
+    ("• .", "•", True),
+])
+def test_strict_ignores_decoration_around_a_label(split, label, text, on_screen):
+    assert bool(find_text(split(label), text, strict=True)) is on_screen
+
+
+def test_strict_taps_the_label_and_not_its_decoration():
+    assert find_text([detection("✓ Paid", 0, 0, 120, 20)], "Paid", strict=True) == [match((80, 10), (40, 0), (120, 20))]
+
+
+def test_strict_keeps_a_small_badge_apart_from_the_large_text_beside_it():
+    screen = [detection("₹500", 0, 0, 160, 40), detection("Paid", 185, 12, 245, 28)]
+    assert find_text(screen, "Paid", strict=True) == [match((215, 20), (185, 12), (245, 28))]
+    assert find_text(screen, "₹500", strict=True)
+
+
+def test_strict_keeps_a_word_without_tall_letters_in_its_label():
+    screen = [detection("no", 0, 10, 110, 55), detection("Payment", 170, 0, 590, 70)]
+    assert not find_text(screen, "Payment", strict=True)
+
+
+def test_strict_keeps_a_label_whole_across_a_tight_sign_box():
+    screen = [detection("Not", 0, 0, 60, 20), detection("-", 70, 9, 78, 11), detection("Paid", 88, 0, 168, 20)]
+    assert not find_text(screen, "Paid", strict=True)
 
 
 @pytest.mark.parametrize("text", [
