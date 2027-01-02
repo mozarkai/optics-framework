@@ -7,6 +7,9 @@ from optics_framework.common.session_logs import LogRecord, log_record
 
 # The log types each platform's Appium driver captures from the session's start, read in this order.
 LOG_TYPES = {"android": ("logcat",), "ios": ("syslog", "crashlog")}
+# Those a reader that must not see another app's lines gets. Not the iOS system log: Appium hands out each line of a
+# message as an entry of its own, so an app can write one that looks like any other process's, RunningBoard's too.
+OWN_LOG_TYPES = {"android": ("logcat",), "ios": ("crashlog",)}
 # The capability that turns each platform's capture off, named when no log type can be read.
 SKIP_CAPTURE = {"android": "appium:skipLogcatCapture", "ios": "appium:skipLogCapture"}
 # Why a session that names no app reads every app's lines, which a remote caller is refused.
@@ -186,7 +189,7 @@ class AppSyslog:
     says so, or that names another process with it. Later lines may still quote the ended process, so the id counts
     again only once RunningBoard tracks a new process of the app under it.
 
-    An ``own_only`` reader gets only lines the app's process ids wrote, from the line that gave the id on.
+    An ``own_only`` reader gets nothing: an app can forge a launcher's line (see OWN_LOG_TYPES).
     """
 
     def __init__(self, bundle_id: str):
@@ -205,7 +208,7 @@ class AppSyslog:
         """The app's lines of one read, in order; a process id learned anywhere in it counts from the start of the
         read, since the app may write before RunningBoard's line about it arrives."""
         if own_only:
-            return self._own_lines(records)
+            return []
         for record in records:
             if _syslog_writer(record["message"])[0] in _SYSLOG_LAUNCHERS:
                 self._pids |= set(self._launched.findall(record["message"])) - self._ended
@@ -216,14 +219,6 @@ class AppSyslog:
         for record in records:
             self._follow(record["message"])
             if self._is_the_apps(record["message"]):
-                kept.append(record)
-        return kept
-
-    def _own_lines(self, records: list[LogRecord]) -> list[LogRecord]:
-        kept = []
-        for record in records:
-            self._follow(record["message"])
-            if _syslog_writer(record["message"])[1] in self._pids:
                 kept.append(record)
         return kept
 
@@ -239,7 +234,6 @@ class AppSyslog:
         if exited := self._exited.search(line):
             self._ended.add(exited.group(1) or exited.group(2))
         self._pids = (self._pids | launched) - self._ended
-        self._seen = self._seen or bool(launched)
 
     def _is_the_apps(self, line: str) -> bool:
         process, pid = _syslog_writer(line)

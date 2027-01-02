@@ -82,7 +82,7 @@ from optics_framework.engines.drivers.appium_platforms import (
 from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
-from optics_framework.engines.drivers.appium_logs import APP_SCOPES, LOG_TYPES, SKIP_CAPTURE, WHOLE_DEVICE, AppScope, appium_record
+from optics_framework.engines.drivers.appium_logs import APP_SCOPES, LOG_TYPES, OWN_LOG_TYPES, SKIP_CAPTURE, WHOLE_DEVICE, AppScope, appium_record
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -2569,10 +2569,13 @@ class Appium(DriverInterface):
         return self._logs.read(since_last_call)
 
     def _device_logs(self, driver: WebDriver, platform: str, own_only: bool) -> list[LogRecord]:
-        """Every log type the platform has that the server can read; E0105 when it can read none of them."""
+        """Every log type the platform has that the server can read; E0105 when it can read none of them.
+
+        An ``own_only`` read leaves the others unread, so their lines stay on the server."""
+        kinds = (OWN_LOG_TYPES if own_only else LOG_TYPES)[platform]
         records: list[LogRecord] = []
         refused: list[str] = []
-        for kind in LOG_TYPES[platform]:
+        for kind in kinds:
             try:
                 entries = driver.execute(Command.GET_LOG, {"type": kind})[self.RESPONSE_VALUE]
             except WebDriverException as e:
@@ -2580,7 +2583,7 @@ class Appium(DriverInterface):
                 refused.append(f"{kind}: {e.msg}")
                 continue
             records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()], own_only))
-        if len(refused) == len(LOG_TYPES[platform]):
+        if len(refused) == len(kinds):
             raise OpticsError(Code.E0105, message=(
                 f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
                 f"Remove {SKIP_CAPTURE[platform]} from the capabilities if it is set."

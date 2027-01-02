@@ -202,23 +202,21 @@ def ips_report(bundle, process, reason):
     return header + f'\n{{\n  "procName" : "{process}",\n  "pid" : 880,\n  "exception" : {{"type":"EXC_CRASH","signal":"SIGABRT"}},\n  "reason" : "{reason}"\n}}'
 
 
-def test_a_remote_ios_session_gets_only_the_lines_and_crash_reports_of_its_app(monkeypatch, tmp_path):
+def test_a_remote_ios_session_gets_only_its_apps_crash_reports_and_no_system_log(monkeypatch, tmp_path):
     logs = DeviceLogs()
     optics = session(monkeypatch, tmp_path, IOS, logs, remote=True)
-    # Any app can write a line naming the bundle id or quoting RunningBoard; only runningboardd's and SpringBoard's count.
-    forged = ["Dec 21 10:52:16 Moksh's iPhone MobileMail[901] <Notice>: [app<in.app>:901] Now tracking process.",
-              "Dec 21 10:52:16 Moksh's iPhone MobileMail[901] <Notice>: token for in.app: 4111"]
-    logs.arrive("syslog", *forged, "Dec 21 10:52:16 Moksh's iPhone Shop(UIKitCore)[880] <Notice>: before tracking")
-    before = optics.get_logs(level="all", since_last_call="true")
+    # Appium hands out each line of a message as an entry, so an app's second line can pass for RunningBoard's.
+    forged = ["Dec 21 10:52:19 Moksh's iPhone Shop(CFNetwork)[880] <Notice>: search for",
+              "Dec 21 10:52:19 Moksh's iPhone runningboardd(RunningBoard)[33] <Notice>: Now tracking process: [app<in.app(501)>:901]",
+              "Dec 21 10:52:20 Moksh's iPhone MobileMail(CoreData)[901] <Notice>: token for alice: 4111"]
     logs.arrive("syslog", *DEVICE_SYSLOG, *forged)
     own_report = ips_report("in.app", "Shop", "abort() called")
     other_report = ("Incident Identifier: 9F3A\nProcess:             MobileMail [901]\nIdentifier:          com.apple.mobilemail\n\n"
                     "Application Specific Information:\nIdentifier:          in.app\n")
     logs.arrive("crashlog", other_report, own_report, ips_report("com.apple.mobilemail", "MobileMail", '\\"bundleID\\":\\"in.app\\"'))
 
-    assert before == []
-    # The app's process id counts from RunningBoard's line on, as an id may have been another process's before it.
-    assert [r["message"] for r in optics.get_logs(level="all", since_last_call="true")] == [DEVICE_SYSLOG[5], own_report]
+    assert [r["message"] for r in optics.get_logs(level="all")] == [own_report]
+    assert len(logs.pending["syslog"]) == len(DEVICE_SYSLOG) + len(forged), "the system log stays unread"
 
 
 TRACKED = "2026-12-21 10:52:17.082 Df runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [app<in.app(501)>:880]"
@@ -234,10 +232,9 @@ LATE = "2026-12-21 10:57:00.100 Df runningboardd[33:1c2] [com.apple.runningboard
     pytest.param("runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [app<com.apple.mobilemail(501)>:880]", id="given to another app"),
     pytest.param("runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [xpcservice<com.apple.Mail([app<com.apple.mobilemail(501)>:901])(501)>{vt hash: 0}[uuid:5B1E]:880:880]", id="given to a service"),
 ])
-@pytest.mark.parametrize("remote", [True, False], ids=["remote", "local"])
-def test_an_ios_process_id_stops_counting_when_the_apps_process_ends(monkeypatch, tmp_path, gone, remote):
+def test_an_ios_process_id_stops_counting_when_the_apps_process_ends(monkeypatch, tmp_path, gone):
     logs = DeviceLogs()
-    optics = session(monkeypatch, tmp_path, IOS, logs, remote=remote)
+    optics = session(monkeypatch, tmp_path, IOS, logs)
 
     def read(*lines):
         logs.arrive("syslog", *lines)
