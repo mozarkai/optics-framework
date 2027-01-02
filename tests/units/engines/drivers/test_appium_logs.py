@@ -221,6 +221,47 @@ def test_a_remote_ios_session_gets_only_the_lines_and_crash_reports_of_its_app(m
     assert [r["message"] for r in optics.get_logs(level="all", since_last_call="true")] == [DEVICE_SYSLOG[5], own_report]
 
 
+TRACKED = "2026-12-21 10:52:17.082 Df runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [app<in.app(501)>:880]"
+OWN = "2026-12-21 10:52:18.100 E  Shop[880:1a2b] own line"
+REUSED = "2026-12-21 10:58:03.000 Df MobileMail[880:77aa] (CoreData) token for alice: 4111"
+LATE = "2026-12-21 10:57:00.100 Df runningboardd[33:1c2] [com.apple.runningboard:ttl] Invalidating assertion 33-33-9 (target:[app<in.app(501)>:880]) from originator [osservice<com.apple.SpringBoard>:57]"
+
+
+@pytest.mark.parametrize("gone", [
+    pytest.param("runningboardd[33:1c2] [com.apple.runningboard:ttl] [app<in.app(501)>:880] termination reported by launchd (0, 0, 0)", id="terminated"),
+    pytest.param("runningboardd[33:1c2] [com.apple.runningboard:process] Removing process: [app<in.app(501)>:880]", id="removed"),
+    pytest.param("SpringBoard[57:1c2] [com.apple.FrontBoard:Process] [app<in.app(501)>:880] Process exited: <RBSProcessExitContext| voluntary>.", id="exited"),
+    pytest.param("runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [app<com.apple.mobilemail(501)>:880]", id="given to another app"),
+    pytest.param("runningboardd[33:1c2] [com.apple.runningboard:ttl] Now tracking process: [xpcservice<com.apple.Mail([app<com.apple.mobilemail(501)>:901])(501)>{vt hash: 0}[uuid:5B1E]:880:880]", id="given to a service"),
+])
+@pytest.mark.parametrize("remote", [True, False], ids=["remote", "local"])
+def test_an_ios_process_id_stops_counting_when_the_apps_process_ends(monkeypatch, tmp_path, gone, remote):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, IOS, logs, remote=remote)
+
+    def read(*lines):
+        logs.arrive("syslog", *lines)
+        return [r["message"] for r in optics.get_logs(level="all", since_last_call="true") if "runningboardd" not in r["message"]]
+
+    # Another process's end leaves the app's id alone, also when that process is a service the app hosts.
+    helper = "2026-12-21 10:53:00.000 Df runningboardd[33:1c2] [com.apple.runningboard:ttl] [xpcservice<com.apple.WebKit.WebContent([app<in.app(501)>:880])(501)>{vt hash: 0}[uuid:77A0]:902:902] termination reported by launchd (0, 0, 0)"
+    assert read(TRACKED, OWN, helper, OWN) == [OWN, OWN]
+    # RunningBoard still quotes the ended process after its end, which must not bring the id back.
+    assert REUSED not in read(f"2026-12-21 10:57:00.000 Df {gone}", LATE, REUSED)
+    assert read(LATE, REUSED) == []
+    # The app's next process may get the same id.
+    assert read(TRACKED, OWN) == [OWN]
+
+
+def test_a_local_ios_session_learns_a_process_id_only_from_a_launcher(monkeypatch, tmp_path):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, IOS, logs)
+    forged = "2026-12-21 10:52:16.900 Df MobileMail[901:2b3c] [app<in.app(X)>:901] Now tracking process."
+    logs.arrive("syslog", forged, OWN)
+    # No launcher has named the app's process yet, so every line is kept, the app's own among them.
+    assert [r["message"] for r in optics.get_logs(level="all")] == [forged, OWN]
+
+
 def test_a_new_session_starts_a_new_log(monkeypatch, tmp_path):
     logs = DeviceLogs()
     optics = session(monkeypatch, tmp_path, ANDROID, logs)

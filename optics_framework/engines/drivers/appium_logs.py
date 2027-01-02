@@ -40,6 +40,9 @@ _SYSLOG_WRITER = re.compile(
 )
 # The system processes that launch and track apps, naming each by bundle id with its process id.
 _SYSLOG_LAUNCHERS = frozenset({"runningboardd", "SpringBoard"})
+# The process id that ends each process a launcher's line names: "[app<com.shop.ios(501)>:880]", "[anon<sh>(501):901]",
+# "[xpcservice<...>{...}[uuid:...]:902:902]".
+_TRACKED_PID = re.compile(r"[>)}\]]:(?:\d+:)?(\d+)\]")
 # The process that runs WebDriverAgent, whose lines quote the app it drives.
 _SYSLOG_DRIVER = "WebDriverAgentRunner"
 # The level a server that parses its lines itself gives, in Selenium's names.
@@ -176,18 +179,26 @@ class AppSyslog:
     The session names the app by bundle id, but syslog names a process by its executable (CFBundleExecutable), which
     the bundle id does not give ("com.shop.ios" may run as "Shop"). RunningBoard and FrontBoard write the bundle id with
     the process id when they launch or track the app ("[app<com.shop.ios(...)>:880]"), so the id comes from those lines.
-    Until one is seen, all lines are kept.
+    An id counts only from a line runningboardd or SpringBoard wrote, as any app can quote one. Until one is seen, all
+    lines are kept.
 
-    An ``own_only`` reader gets only lines the app's process ids wrote, and an id counts only from a line runningboardd
-    or SpringBoard wrote, from that line on: any app can write a line naming the bundle id or quoting such a line.
+    iOS may give a process id to another app once the app's process has ended, so an id stops counting at the line that
+    says so, or that names another process with it. Later lines may still quote the ended process, so the id counts
+    again only once RunningBoard tracks a new process of the app under it.
+
+    An ``own_only`` reader gets only lines the app's process ids wrote, from the line that gave the id on.
     """
 
     def __init__(self, bundle_id: str):
         name = re.escape(bundle_id)
         # RunningBoard writes "app<com.shop.ios(UUID)>", "app<application.com.shop.ios.1234.5678(501)>" or "app<...((null))>".
-        self._launched = re.compile(rf"\bapp<(?:application\.)?{name}(?:\.\d+\.\d+)?(?:\([^<>]*\))?>:(\d+)\]")
+        process = rf"\[app<(?:application\.)?{name}(?:\.\d+\.\d+)?(?:\([^<>]*\))?>:(\d+)\]"
+        self._launched = re.compile(process)
+        self._tracked = re.compile(rf"Now tracking process: {process}|{process} Now tracking process")
+        self._exited = re.compile(rf"Removing process: {process}|{process} (?:termination reported by|Process exited)")
         self._named = re.compile(rf"(?<![\w.]){name}(?!\w|\.\w)")
         self._pids: set[str] = set()
+        self._ended: set[str] = set()
         self._seen = False
 
     def lines(self, records: list[LogRecord], own_only: bool = False) -> list[LogRecord]:
@@ -195,22 +206,40 @@ class AppSyslog:
         read, since the app may write before RunningBoard's line about it arrives."""
         if own_only:
             return self._own_lines(records)
-        self._pids |= {found.group(1) for record in records if (found := self._launched.search(record["message"]))}
+        for record in records:
+            if _syslog_writer(record["message"])[0] in _SYSLOG_LAUNCHERS:
+                self._pids |= set(self._launched.findall(record["message"])) - self._ended
         self._seen = self._seen or bool(self._pids)
         if not self._seen:
             return records
-        return [record for record in records if self._is_the_apps(record["message"])]
+        kept = []
+        for record in records:
+            self._follow(record["message"])
+            if self._is_the_apps(record["message"]):
+                kept.append(record)
+        return kept
 
     def _own_lines(self, records: list[LogRecord]) -> list[LogRecord]:
         kept = []
         for record in records:
-            process, pid = _syslog_writer(record["message"])
-            if process in _SYSLOG_LAUNCHERS and (found := self._launched.search(record["message"])):
-                self._pids.add(found.group(1))
-            if pid in self._pids:
+            self._follow(record["message"])
+            if _syslog_writer(record["message"])[1] in self._pids:
                 kept.append(record)
-        self._seen = self._seen or bool(self._pids)
         return kept
+
+    def _follow(self, line: str) -> None:
+        """Start or stop counting the process ids a launcher's line gives to the app, to another process or to none."""
+        if _syslog_writer(line)[0] not in _SYSLOG_LAUNCHERS:
+            return
+        if tracked := self._tracked.search(line):
+            self._ended.discard(tracked.group(1) or tracked.group(2))
+        launched = set(self._launched.findall(line))
+        # An id of the app's that this line gives another process: the app's own ended, though no line said so.
+        self._ended |= self._pids & set(_TRACKED_PID.findall(line)) - launched
+        if exited := self._exited.search(line):
+            self._ended.add(exited.group(1) or exited.group(2))
+        self._pids = (self._pids | launched) - self._ended
+        self._seen = self._seen or bool(launched)
 
     def _is_the_apps(self, line: str) -> bool:
         process, pid = _syslog_writer(line)
