@@ -4,7 +4,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import islice, product
@@ -66,6 +66,20 @@ def later_values(element: Any) -> tuple[Any, ...]:
     except OpticsError:  # an undefined ${name} in a later value fails on that value's own try
         return ()
     return tuple(values[values.index(element) + 1:]) if element in values else ()
+
+
+def one_look(element: Any) -> AbstractContextManager[None]:
+    """Inside, the lookup of the running try's own ``element`` looks once when an earlier try of the step watched it
+    through a whole wait and never saw it. Only the try's first such lookup does: a later one (after a popup was
+    dismissed, or a dropdown's option with the same value) waits as before."""
+    ladder = _active_ladder.get()
+    if ladder is None:
+        return nullcontext()
+    attempt = ladder.attempt
+    if attempt.whole or attempt.looked_once or not attempt.owns(element) or element not in ladder._unseen:
+        return nullcontext()
+    attempt.looked_once = True
+    return poll_wait.looking_once()
 
 
 def input_sent() -> None:
@@ -163,7 +177,8 @@ class _Ladder:
     """The combinations to try, in order and at most ``MAX_ATTEMPTS``, and the failure once they run out. When a try
     whose wait ended because a later value was on the screen failed, and every try after it did too, the ladder tries
     them all again with their whole waits, as it did before: a value that only appears late still gets its wait. A try
-    whose act sent input is not tried again, so no input is repeated."""
+    whose act sent input is not tried again, so no input is repeated. A later value watched for a whole wait without
+    showing gets one look on its own try."""
 
     def __init__(self, candidates: Sequence[Sequence[Any]], subject: str) -> None:
         if any(not values for values in candidates):
@@ -175,6 +190,7 @@ class _Ladder:
         self.stopped = False
         self.candidates = candidates
         self.attempt = poll_wait.Try()
+        self._unseen: list[Any] = []
         self._again: list[Combo] = []
         self._left = 0
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
@@ -205,6 +221,8 @@ class _Ladder:
         if self.stopped or not advances(exc):
             raise exc
         self._note_miss(combo, exc)
+        if not self.attempt.cut and not self.attempt.whole:
+            self._unseen.extend(self.attempt.unseen)
         if (self.attempt.cut or self._again) and not self.attempt.sent:
             internal_logger.debug("Keyword fallback: %s failed after a wait was cut short; it is tried again at the end", combo)
             self._again.append(combo)
