@@ -339,6 +339,11 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
                  id="label is another key's short name"),
     pytest.param("F1=Exit   F3=EXIT", [("PF1", "Exit"), ("PF3", "EXIT")],
                  ["//key[@aid='PF1'][@row='5']", "//key[@aid='PF3'][@row='5']"], id="labels differ only in case"),
+    pytest.param("PF3=MENU ENTER=CONFIRMAR PF12=SALIR", [("PF3", "MENU"), ("ENTER", "CONFIRMAR"), ("PF12", "SALIR")],
+                 ["key=MENU", "key=CONFIRMAR", "key=SALIR"], id="ENTER beside a PF key"),
+    pytest.param("ENTER=Valider | PF3=Quitter | CLEAR=Annuler", [("ENTER", "Valider"), ("PF3", "Quitter"), ("CLEAR", "Annuler")],
+                 ["key=Valider", "key=Quitter", "key=Annuler"], id="entries between bars"),
+    pytest.param("PLEASE ENTER: NAME   PF3=Exit", [("PF3", "Exit")], ["key=Exit"], id="ENTER in a prompt"),
 ])
 def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(legend: str, keys: list, locs: list) -> None:
     rows, cols = 6, 60

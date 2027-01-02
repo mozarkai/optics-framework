@@ -43,7 +43,8 @@ _COLOR_BGR: dict[int, tuple[int, int, int]] = {
 }
 _HIGHLIGHT_NAMES: dict[int, str] = {0x00: "none", 0xF1: "blink", 0xF2: "reverse", 0xF4: "underscore"}
 _POS_RE = re.compile(r"^\s*pos\s*=\s*(\d+)\s*,\s*(\d+)\s*$", re.IGNORECASE)
-_PF_TOKEN_RE = re.compile(r"\b(P?F(?:1\d|2[0-4]|[1-9]))[=:]", re.IGNORECASE)
+# ENTER and CLEAR take only "=", because "PLEASE ENTER: NAME" is a prompt.
+_KEY_TOKEN_RE = re.compile(r"\b(?:(P?F(?:1\d|2[0-4]|[1-9]))[=:]|(ENTER|CLEAR|PA[1-3])=)", re.IGNORECASE)
 _FIELD_PREFIXES = ("field=", "label=")
 
 
@@ -121,7 +122,7 @@ class Field3270:
 
 @dataclass(frozen=True)
 class PFKey:
-    """One parsed PF-key legend entry (e.g. ``F3=Exit`` -> ``PF3``)."""
+    """One parsed key legend entry (e.g. ``F3=Exit`` -> ``PF3``, ``ENTER=Confirm`` -> ``ENTER``)."""
 
     key: str
     label: str
@@ -139,15 +140,14 @@ Element3270 = Field3270 | PFKey
 def _parse_pf_keys(lines: tuple[str, ...]) -> tuple[PFKey, ...]:
     keys: list[PFKey] = []
     for row_idx, line in enumerate(lines, start=1):
-        matches = list(_PF_TOKEN_RE.finditer(line))
+        matches = list(_KEY_TOKEN_RE.finditer(line))
         for idx, match in enumerate(matches):
             next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
             chunk = line[match.end() : next_start]
-            label = chunk.split("  ", 1)[0].strip().rstrip(" .,:;")
+            label = chunk.split("  ", 1)[0].strip().rstrip(" .,:;|")
             if not label:
                 continue
-            raw_aid = match.group(1).upper()
-            aid = raw_aid if raw_aid.startswith("PF") else f"P{raw_aid}"
+            aid = _normalize_aid(match[1] or match[2])
             offset = chunk.find(label)
             end_col = match.end() + (offset if offset >= 0 else 0) + len(label)
             keys.append(PFKey(key=aid, label=label, row=row_idx, col=match.start() + 1, end_col=end_col))
