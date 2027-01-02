@@ -7,6 +7,7 @@ import pathlib
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
+import yaml
 
 pytest.importorskip("selenium")
 
@@ -340,15 +341,24 @@ OFFLINE_AND_BACK = [
 ]
 
 
-def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, server_url, fixture_site):
-    project = _project(tmp_path, server_url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK])
+def _offline_project(tmp_path, browser_server, fixture_site, steps):
+    """A project that opens the offline page with CONFIG's sources in the browser of ``browser_server``."""
+    url, capabilities = browser_server
+    if capabilities["browserName"] == "firefox":
+        pytest.skip("geckodriver has no network conditions, so Firefox refuses Set Network")
+    config = yaml.safe_load(CONFIG.format(url="'{url}'"))
+    config["driver_sources"][0]["selenium"]["capabilities"] = capabilities
+    return _project(tmp_path, url, [f"Launch Other App,{fixture_site}/network_state.html", *steps], config=_config(config))
+
+
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, browser_server, fixture_site):
+    project = _offline_project(tmp_path, browser_server, fixture_site, OFFLINE_AND_BACK)
 
     assert run_project(project, use_printer=False) is True
 
 
-def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_away(tmp_path, server_url, fixture_site):
-    project = _project(tmp_path, server_url, [
-        f"Launch Other App,{fixture_site}/network_state.html",
+def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_away(tmp_path, browser_server, fixture_site):
+    project = _offline_project(tmp_path, browser_server, fixture_site, [
         "Press Element,Open in a new tab",
         "Assert Text,css=#tabs,Second tab open",
         "Set Network,offline",
@@ -431,10 +441,14 @@ def _sources(capabilities):
     }
 
 
+def _config(config):
+    # JSON is YAML, and the doubled braces survive _project's format().
+    return json.dumps(config).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+
+
 def _network_project(tmp_path, browser_server, shop, steps):
     url, capabilities = browser_server
-    # JSON is YAML, and the doubled braces survive _project's format().
-    config = json.dumps(_sources({**capabilities, "capture_responses": True})).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+    config = _config(_sources({**capabilities, "capture_responses": True}))
     return _project(tmp_path, url, steps, config=config, launch_url=f"{shop}/network.html")
 
 
