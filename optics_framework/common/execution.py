@@ -20,7 +20,7 @@ from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
-from optics_framework.common.utils import _is_list_type
+from optics_framework.common.utils import _is_list_type, parse_json
 from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
 
@@ -143,11 +143,11 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_list_value(value: Any) -> Any:
+def _deserialize_list_value(value: Any, name: str) -> Any:
     if not isinstance(value, str):
         return value
     try:
-        parsed = json.loads(value)
+        parsed = parse_json(value, f"the JSON list of '{name}'", code=Code.E0403, show_key=False)
         return parsed if isinstance(parsed, list) else value
     except (json.JSONDecodeError, TypeError):
         return value
@@ -157,7 +157,7 @@ def _param_candidates(param: inspect.Parameter, raw: Any) -> list[Any]:
     values = fallback.normalize_values(param.name, raw)
     if not _is_list_type(param.annotation):
         return values
-    return [values] if isinstance(raw, list) else [_deserialize_list_value(v) for v in values]
+    return [values] if isinstance(raw, list) else [_deserialize_list_value(v, param.name) for v in values]
 
 
 def _named_candidates(
@@ -187,7 +187,7 @@ def _positional_candidates(
     for i, raw in enumerate(params):
         values = fallback.normalize_values(f"param_{i}", raw)
         if i < len(sig_params) and _is_list_type(sig_params[i].annotation):
-            values = [_deserialize_list_value(v) for v in values]
+            values = [_deserialize_list_value(v, sig_params[i].name) for v in values]
         candidates.append(values)
     first = candidates[0] if candidates else ()
     element_pool = tuple(first) if sig_params and sig_params[0].name == "element" and len(first) > 1 else ()

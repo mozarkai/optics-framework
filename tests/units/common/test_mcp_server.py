@@ -142,6 +142,16 @@ def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allow
         assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
 
 
+def test_the_http_transport_refuses_a_request_that_writes_a_field_twice(monkeypatch):
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    written_twice = json.dumps(_INITIALIZE).replace('"name": "t"', '"name": "t", "name": "u"')
+    with _served_http_app(monkeypatch) as client:
+        assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT).status_code == 200
+        refused = client.post("/mcp", content=written_twice, headers=_MCP_ACCEPT | {"Content-Type": "application/json"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (400, str(Code.E0403))
+    assert "'name' is written twice" in refused.json()["detail"]["message"]
+
+
 def _served_http_app(monkeypatch, host="127.0.0.1"):
     served = []
 

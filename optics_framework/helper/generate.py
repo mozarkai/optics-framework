@@ -770,10 +770,15 @@ class RobotGenerator(TestFrameworkGenerator):
         lines = [
             "*** Keywords ***",
             "Setup Optics",
-            "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
+            # TEST_SESSION_ENV_VARIABLES often holds CI credentials. Robot logs the value it assigns and, at TRACE, the
+            # arguments of each keyword, so the merged config is built and handed to Setup with logging off.
+            "    ${level}=    BuiltIn.Set Log Level    NONE",
+            "    ${config}=    BuiltIn.Evaluate    optics_framework.common.utils.load_config(optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON)))    modules=json,optics_framework.common.config_handler,optics_framework.common.utils",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
+            "    BuiltIn.Set Log Level    ${level}",
             *(self._session_setup() if session else []),
+            "    [Teardown]    BuiltIn.Set Log Level    ${level}",
             "",
             "Quit Optics",
             "    Quit",
