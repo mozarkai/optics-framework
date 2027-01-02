@@ -82,7 +82,7 @@ from optics_framework.engines.drivers.appium_platforms import (
 from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
-from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
+from optics_framework.engines.drivers.appium_logs import APP_SCOPES, LOG_TYPES, OWN_LOG_TYPES, SKIP_CAPTURE, WHOLE_DEVICE, AppScope, appium_record
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -483,7 +483,7 @@ class Appium(DriverInterface):
         self._attached_tabs: list[str] = []
         self._page_unlisted = False
         self._logs = SessionLog()
-        self._app_logcat: dict[str, AppLogcat] = {}
+        self._app_scopes: dict[tuple[str, str], AppScope] = {}
         self._session_server_url: str = self.appium_server_url
         # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by _network_owner; terminate restores.
         self._network_before: dict[tuple[str, str, str], dict[str, bool]] = {}
@@ -728,7 +728,7 @@ class Appium(DriverInterface):
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
-        self._app_logcat = {}
+        self._app_scopes = {}
         all_caps = self.capabilities.copy() if self.capabilities else {}
         all_caps.pop("capture_responses", None)
         if self._capture_responses and self._is_android(all_caps) and can_keep_chromedriver(all_caps):
@@ -2591,10 +2591,13 @@ class Appium(DriverInterface):
         return self._logs.read(since_last_call)
 
     def _device_logs(self, driver: WebDriver, platform: str, own_only: bool) -> list[LogRecord]:
-        """Every log type the platform has that the server can read; E0105 when it can read none of them."""
+        """Every log type the platform has that the server can read; E0105 when it can read none of them.
+
+        An ``own_only`` read leaves the others unread, so their lines stay on the server."""
+        kinds = (OWN_LOG_TYPES if own_only else LOG_TYPES)[platform]
         records: list[LogRecord] = []
         refused: list[str] = []
-        for kind in LOG_TYPES[platform]:
+        for kind in kinds:
             try:
                 entries = driver.execute(Command.GET_LOG, {"type": kind})[self.RESPONSE_VALUE]
             except WebDriverException as e:
@@ -2602,7 +2605,7 @@ class Appium(DriverInterface):
                 refused.append(f"{kind}: {e.msg}")
                 continue
             records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()], own_only))
-        if len(refused) == len(LOG_TYPES[platform]):
+        if len(refused) == len(kinds):
             raise OpticsError(Code.E0105, message=(
                 f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
                 f"Remove {SKIP_CAPTURE[platform]} from the capabilities if it is set."
@@ -2612,19 +2615,16 @@ class Appium(DriverInterface):
         return records
 
     def _app_lines(self, kind: str, records: list[LogRecord], own_only: bool) -> list[LogRecord]:
-        """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
-        app = self._own_app() if kind == "logcat" else None
-        if not app:
+        """A log type cut to the lines of the app the session names; the whole device's when it names none."""
+        scope = APP_SCOPES.get(kind)
+        app = self._own_app() if scope else None
+        if not scope or not app:
             return records
-        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, own_only)
+        return self._app_scopes.setdefault((kind, app), scope(app)).lines(records, own_only)
 
     def unscoped_logs(self) -> Optional[str]:
         platform = self._active_platform()
-        if platform == self.PLATFORM_IOS:
-            return "the iOS system and crash logs hold every app on the device"
-        if platform == self.PLATFORM_ANDROID and not self._own_app():
-            return "the session names no app (appium:appPackage), so logcat holds every app on the device"
-        return None
+        return WHOLE_DEVICE.get(platform) if not self._own_app() else None
 
     def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
         if not self._record_on_failure or self._active_platform() != ANDROID:
