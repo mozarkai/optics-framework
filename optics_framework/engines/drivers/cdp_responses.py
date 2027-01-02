@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, has_no_body
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
@@ -57,9 +57,7 @@ class _Pending:
 
     @property
     def empty_body(self) -> bool:
-        return self.method == "HEAD" or (
-            self.response is not None and self.response.get("status") in (204, 205, 304)
-        )
+        return has_no_body(self.method, None if self.response is None else self.response.get("status"))
 
 
 def _completed_request(pending: _Pending, method: str, params: dict[str, Any]) -> bool:

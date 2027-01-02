@@ -16,6 +16,7 @@ TICKET = "s3cret-ticket-4f1d"
 SECRET_KEY = 'escaped-"key'
 SECRET_VALUE = 'pässword-\\quoted'
 SECRET_NUMBER = 763917452
+ITEM = b'{"id": 1}'
 
 
 class _Shop(BaseHTTPRequestHandler):
@@ -61,7 +62,27 @@ class _Shop(BaseHTTPRequestHandler):
             threading.Event().wait(0.5)
             self._send_json(200, {"n": 0, "items": []})
         else:
+            self._send_item()
+
+    def do_DELETE(self):
+        self._send_item()
+
+    do_HEAD = do_POST = do_DELETE
+
+    def _send_item(self):
+        # /api/item answers with no body: DELETE gets 204, POST 205, a GET that sends If-None-Match 304,
+        # HEAD a GET's headers. Any other path is missing.
+        if urlsplit(self.path).path != "/api/item":
             self._send(404, "text/plain", b"")
+            return
+        status = {"DELETE": 204, "POST": 205}.get(self.command, 304 if self.headers.get("If-None-Match") else 200)
+        self.send_response(status)
+        if status == 200:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(ITEM)))
+        self.end_headers()
+        if status == 200 and self.command != "HEAD":
+            self.wfile.write(ITEM)
 
     def _send_limited(self, route):
         if route == "/api/large":
