@@ -103,8 +103,9 @@ def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url
     assert run_project(project, use_printer=False) is True
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
     press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
-    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start.
-    assert float(press.get("elapsed")) < 5.0
+    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start. Time the lookups, not the
+    # step: its screenshots, saves and press depend on the runner's speed, not on how long the stale id waited.
+    assert float(press.find("lookup[@strategy='Text']").get("time")) < 5.0
 
 
 def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, server_url):
