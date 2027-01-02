@@ -3,9 +3,10 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from selenium.common import WebDriverException
+from selenium.common import InvalidSessionIdException
 from selenium.webdriver.common.bidi.browsing_context import BrowsingContext
 from selenium.webdriver.common.bidi.script import Script
+from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.websocket_connection import WebSocketConnection
 
 from optics_framework.common.caller_policy import refuse_unscoped_logs
@@ -183,10 +184,10 @@ class _SocketBrowser:
     """A browser behind Selenium's own BiDi connection, of which only the socket is replaced: it answers each command,
     and sends the entries it logged before its reply, as a browser does."""
 
-    def __init__(self, monkeypatch, name="firefox", browser_log=None):
+    def __init__(self, monkeypatch, name="firefox", browser_log=()):
         monkeypatch.setattr(WebSocketConnection, "_start_ws", lambda connection: setattr(connection, "_started", True))
         self.capabilities = {"browserName": name, "webSocketUrl": "ws://127.0.0.1:9222/session/1"}
-        self.unsent, self.browser_log, self.closed = [], browser_log, False
+        self.unsent, self.browser_log, self.closed, self.ended = [], browser_log, False, False
         self.connection = WebSocketConnection("ws://127.0.0.1:9222/session/1", 1, 0.001)
         self.connection._ws = self
         self.script, self.browsing_context = Script(self.connection, self), BrowsingContext(self.connection)
@@ -202,8 +203,10 @@ class _SocketBrowser:
         self.connection._process_message(json.dumps({"id": command["id"], "result": {"contexts": [], "subscription": "1"}}))
 
     def execute(self, command, params):
-        if self.browser_log is None:
-            raise WebDriverException("HTTP method not allowed")
+        if self.ended:
+            raise InvalidSessionIdException("invalid session id")
+        if command != Command.GET_LOG:
+            return {"value": None}
         lines, self.browser_log = self.browser_log, []
         return {"value": lines}
 
@@ -251,14 +254,16 @@ def test_an_entry_of_an_ended_session_stays_out_of_the_next_sessions_log(monkeyp
     ended, following = _SocketBrowser(monkeypatch), _SocketBrowser(monkeypatch)
     driver = _bidi_session(monkeypatch, ended, following)
     running, resume = threading.Event(), threading.Event()
-    record = selenium_logs._record
+    field = selenium_logs._field
 
-    def held(source, entry):
-        running.set()
-        assert resume.wait(5)
-        return record(source, entry)
+    # Held at its first step, before it has reached the buffer it stores the entry in.
+    def held(entry, *names):
+        if entry.text == "ended":
+            running.set()
+            assert resume.wait(5)
+        return field(entry, *names)
 
-    monkeypatch.setattr(selenium_logs, "_record", held)
+    monkeypatch.setattr(selenium_logs, "_field", held)
     late = threading.Thread(target=next(iter(ended.connection.callbacks["log.entryAdded"])), args=(_bidi_entry("ended", 1),))
     late.start()
     assert running.wait(5)
@@ -271,24 +276,28 @@ def test_an_entry_of_an_ended_session_stays_out_of_the_next_sessions_log(monkeyp
     assert _new_lines(driver) == ["following"]
 
 
-def test_chrome_reads_its_browser_log_once_the_bidi_connection_fails(monkeypatch):
-    def line(text, at):
-        return {"level": "WARNING", "source": "console-api", "message": f'http://app.test/app.js 12:5 "{text}"',
-                "timestamp": 1_796_000_000_000 + at}
+def _browser_log_line(text, at):
+    return {"level": "WARNING", "source": "console-api", "message": f'http://app.test/app.js 12:5 "{text}"',
+            "timestamp": 1_796_000_000_000 + at}
 
-    browser = _SocketBrowser(monkeypatch, "chrome", [line("before", 1), line("after", 2)])
+
+def test_chrome_reads_its_browser_log_once_the_bidi_connection_fails(monkeypatch):
+    browser = _SocketBrowser(monkeypatch, "chrome", [
+        _browser_log_line("first", 1), _browser_log_line("last read", 2), _browser_log_line("same millisecond", 2)])
     driver = _bidi_session(monkeypatch, browser)
-    browser.unsent = [_bidi_entry("before", 1)]
+    browser.unsent = [_bidi_entry("first", 1), _bidi_entry("last read", 2)]
     before = _new_lines(driver)
     browser.closed = True
     after = _new_lines(driver)
-    browser.browser_log = [line("later", 3)]
+    browser.browser_log = [_browser_log_line("later", 3)]
 
-    assert (before, after, _new_lines(driver)) == (["before"], ["after"], ["later"])
+    # A line of the last read comes back rather than one of its millisecond being lost.
+    assert (before, after, _new_lines(driver)) == (["first", "last read"], ["last read", "same millisecond"], ["later"])
 
 
-def test_firefox_refuses_get_logs_once_the_bidi_connection_fails(monkeypatch):
-    browser = _SocketBrowser(monkeypatch)
+@pytest.mark.parametrize("name", ["firefox", "MicrosoftEdge"])
+def test_another_browser_refuses_get_logs_once_the_bidi_connection_fails(monkeypatch, name):
+    browser = _SocketBrowser(monkeypatch, name, [_browser_log_line("from the server's log endpoint", 1)])
     driver = _bidi_session(monkeypatch, browser)
     browser.closed = True
 
@@ -298,3 +307,14 @@ def test_firefox_refuses_get_logs_once_the_bidi_connection_fails(monkeypatch):
     assert caught.value.code == Code.E0105
     assert "Connection is already closed" in str(caught.value)
     assert driver.supports("read_logs") is False
+
+
+def test_a_session_that_ended_with_its_bidi_connection_is_reported_as_ended(monkeypatch):
+    browser = _SocketBrowser(monkeypatch)
+    driver = _bidi_session(monkeypatch, browser)
+    browser.closed = browser.ended = True
+
+    with pytest.raises(OpticsError) as caught:
+        driver.read_logs()
+
+    assert caught.value.code == Code.E0106

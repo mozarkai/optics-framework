@@ -402,9 +402,7 @@ class SeleniumDriver(DriverInterface):
 
     def supports(self, capability: str) -> bool:
         if capability == "read_logs":
-            # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
-            capabilities = self.capabilities if self.driver is None else self.driver.capabilities
-            if str(capabilities.get("browserName", "")).lower() == "chrome":
+            if self._runs_chrome():
                 return True
             # Before a session starts, any browser may open a BiDi connection.
             return self.bidi_logs and (self.driver is None or self._bidi_log.unavailable is None)
@@ -418,6 +416,11 @@ class SeleniumDriver(DriverInterface):
                 self.driver is None or self._network_source.unavailable is None)
         return super().supports(capability)
 
+    def _runs_chrome(self) -> bool:
+        # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
+        capabilities = self.capabilities if self.driver is None else self.driver.capabilities
+        return str(capabilities.get("browserName", "")).lower() == "chrome"
+
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         # Every line is the session's own unless it attached to a running Chrome, which unscoped_logs reports instead.
         driver = self.require_webdriver()
@@ -425,15 +428,18 @@ class SeleniumDriver(DriverInterface):
             try:
                 self._logs.drain(self._bidi_log.take)
                 return self._logs.read(since_last_call)
-            except Exception as e:  # the connection does not come back, so this session reads the browser log from here on
+            except Exception as e:  # the connection does not come back, so Chrome reads its browser log from here on
                 failure = e
                 self._logs.drain(lambda: self._bidi_log.give_up(failure))
         try:
+            if self.bidi_logs and not self._runs_chrome():
+                driver.execute(Command.GET_CURRENT_URL, {})  # fails with E0106 when the whole session has ended
+                raise WebDriverException(self._bidi_log.unavailable)
             # Chrome's log starts with the session, so after BiDi failed it holds the lines BiDi gave too. ChromeDriver
             # stamps a line when it receives it, so none that came later is dropped, but a few can come back twice.
             self._logs.drain(lambda: [
                 record for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]
-                if (record := _browser_record(e))["timestamp"] > self._bidi_log.taken_to
+                if (record := _browser_record(e))["timestamp"] >= self._bidi_log.taken_to
             ])
         except WebDriverException as e:
             raise_if_session_dead(e)
