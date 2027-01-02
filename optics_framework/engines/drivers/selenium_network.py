@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from typing import Any, Optional
 
 import selenium
@@ -114,6 +115,9 @@ class BidiNetworkSource:
         self._closed: set[str] = set()
         # Each request's start; one made before the latest action has a start that no wait can claim.
         self._started: dict[tuple[Any, int], RequestStart] = {}
+        # Completions whose request's start has not come yet. Selenium hands each event to a thread of its own, so
+        # a start and its completion meet here whichever comes first. Two completions that come together can still
+        # reach the capture in either order, and a wait that both match claims the one that reached it first.
         self._parked: dict[tuple[Any, int], Any] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
         self._clock_offset_ms: Optional[float] = None
@@ -132,6 +136,7 @@ class BidiNetworkSource:
             )
             return
         self._start_loop()
+        handlers: list[tuple[Any, str, Any]] = []
         try:
             client_config = getattr(getattr(driver, "command_executor", None), "client_config", None)
             if client_config is not None:
@@ -140,24 +145,38 @@ class BidiNetworkSource:
             network = driver.network
             created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
             self._network, self._collector = network, created["collector"]
-            for event, handler in (
-                ("before_request_sent", self._request_sent),
-                ("response_completed", self._response_completed),
-                ("fetch_error", self._request_failed),
-            ):
-                network.add_event_handler(event, self._handing_to_loop(handler))
             contexts = driver.browsing_context
-            contexts.add_event_handler("context_created", self._handing_to_loop(self._context_created))
-            contexts.add_event_handler("context_destroyed", self._handing_to_loop(self._context_destroyed))
+            for module, event, handler in (
+                (network, "before_request_sent", self._request_sent),
+                (network, "response_completed", self._response_completed),
+                (network, "fetch_error", self._request_failed),
+                (contexts, "context_created", self._context_created),
+                (contexts, "context_destroyed", self._context_destroyed),
+            ):
+                handlers.append((module, event, module.add_event_handler(event, self._handing_to_loop(handler))))
             self._contexts = contexts
             self._read_clock(driver)
             self._run(self.capture.open_scope, driver.current_window_handle)
         except Exception as e:  # capture is optional, so it never stops a session from starting
             internal_logger.debug("[Selenium] Network responses are not captured: %s", e)
+            self._take_back(handlers)
             self.detach()
             self.unavailable = f"The WebDriver server did not open a WebDriver BiDi connection, which Wait For Response needs: {e}"
             return
         self.unavailable = None
+
+    def _take_back(self, handlers: list[tuple[Any, str, Any]]) -> None:
+        """Remove from the browser the collector and the handlers of an attach that failed, as the session goes on.
+
+        The collector goes first, since it keeps response bodies in the browser. Each request waits for Selenium's
+        BiDi timeout when the browser no longer answers, so the first one that fails ends the cleanup."""
+        try:
+            if self._network is not None and self._collector is not None:
+                self._network.remove_data_collector(collector=self._collector)
+            for module, event, callback_id in reversed(handlers):
+                module.remove_event_handler(event, callback_id)
+        except Exception as e:  # the connection is gone with whatever it set up, or the browser stopped answering
+            internal_logger.debug("[Selenium] The failed capture was not removed from the browser: %s", e)
 
     def detach(self) -> None:
         """Stop capturing and drop every response kept for the session."""
@@ -209,14 +228,22 @@ class BidiNetworkSource:
                 browser_ms = float(driver.execute_script("return Date.now()"))
                 readings.append((_wall_ms() - before, before, browser_ms))
         except Exception as e:
+            if not readings:  # without the clock, only the order events arrive in decides
+                internal_logger.warning(
+                    "[Selenium] The browser's clock was not read, so only the order its events arrive in decides "
+                    "whether a request was made before an action: %s", e,
+                )
+                return
             internal_logger.debug("[Selenium] The browser's clock was read %d times, then: %s", len(readings), e)
-        if not readings:  # only the order events arrive in decides
-            return
         # A reading can be off by half its round trip, and on a busy machine one of them can be slow.
         took, before, browser_ms = min(readings)
         self._clock_offset_ms = browser_ms - (before + took / 2)
         # A reading lags by up to its clock's resolution, so the offset can be too large by that much.
         self._clock_error_ms = took / 2 + 1 + _wall_resolution_ms()
+        internal_logger.debug(
+            "[Selenium] The browser's clock is %+.1f ms from this machine's, give or take %.1f ms",
+            self._clock_offset_ms, self._clock_error_ms,
+        )
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
@@ -329,6 +356,11 @@ class BidiNetworkSource:
             self._drop_response(event)
 
     def _complete(self, start: RequestStart, event: Any) -> None:
+        # A frame's first request can come before the frame's context_created, and so start in the frame's own
+        # scope; by its response the frame may be known, and its window takes the response. A start already in
+        # a window stays there, even when its frame has gone since.
+        if (window := self._top(start.scope)) is not None and window != start.scope:
+            start = replace(start, scope=window)
         request, response = _field(event, "request") or {}, _field(event, "response") or {}
         redirected = response.get("status") in _REDIRECT_STATUSES
         # Tasks made in completion order take NetworkCapture's completion lock in that order.
