@@ -17,6 +17,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -505,7 +506,7 @@ class LiveController:
                 parts.append(f"[{name}]")
         return " ".join(parts)
 
-    def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
+    def _iter_project_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
@@ -533,7 +534,7 @@ class LiveController:
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
         reads: List[Dict[str, List[str]]] = []
-        for path, lname in self._iter_element_files():
+        for path, lname in self._iter_project_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
@@ -966,6 +967,7 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
+        self._refuse_test_case_defined_elsewhere(tc, test_cases_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -1011,6 +1013,23 @@ class LiveController:
         value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
         self._use_session_secrets()
         self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
+
+    def _refuse_test_case_defined_elsewhere(self, tc: str, test_cases_path: str) -> None:
+        """E0503 when another project file defines ``tc``: saving it would make the next run refuse the project.
+
+        A file the run refuses raises its OpticsError, which /save shows while the session goes on.
+        """
+        for path, lname in self._iter_project_files():
+            if os.path.abspath(path) == os.path.abspath(test_cases_path) or "test_cases" not in identify_file_content(path):
+                continue
+            reader = CSVDataReader() if lname.endswith(".csv") else YAMLDataReader()
+            if tc in reader.read_test_cases(path):
+                where = Path(os.path.relpath(path, self.folder_path)).as_posix()
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"Test case '{tc}' is defined in {where}; saving it to test_cases/test_cases.csv would define it twice.",
+                    hint="Save under another test case name.",
+                )
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:
