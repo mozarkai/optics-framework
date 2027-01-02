@@ -118,7 +118,7 @@ def load_elements(element_files: List[str]) -> ElementData:
             if merged:
                 merged.extend(value for value in values if value not in merged)
             else:
-                elements_data.elements[name] = list(values)
+                elements_data.elements[name] = list(dict.fromkeys(values))
     return elements_data
 
 

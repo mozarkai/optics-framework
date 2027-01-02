@@ -25,7 +25,7 @@ from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import device_problems, load_elements, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -923,13 +923,20 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
 
 
 def _read_project_file(file_path: str, data_type: str) -> dict:
-    """One file's test cases, modules or elements as the runner reads them; an element with one locator is a string."""
+    """One file's test cases or modules as the runner reads them."""
     reader = CSVDataReader() if file_path.lower().endswith(".csv") else YAMLDataReader()
     if data_type == "test_cases":
         return reader.read_test_cases(file_path)  # NOSONAR
-    if data_type == "modules":
-        return reader.read_modules(file_path)
-    return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
+    return reader.read_modules(file_path)
+
+
+def _read_elements(files: list[str]) -> dict:
+    """The elements as the runner reads them, one name's locators from several files merged; one locator is a string."""
+    try:
+        elements = load_elements(files).elements
+    except OpticsError as error:
+        raise ValueError(f"Cannot generate: {error.message}") from error
+    return {name: ids if len(ids) > 1 else ids[0] for name, ids in elements.items()}
 
 
 def read_mixed_data(files: list[str], data_type: str) -> dict:
@@ -1325,7 +1332,7 @@ def generate_test_file(
 
     test_cases = read_mixed_data(all_files["test_cases"], "test_cases")
     modules = read_mixed_data(all_files["modules"], "modules")
-    elements = read_mixed_data(all_files["elements"], "elements")
+    elements = _read_elements(all_files["elements"])
 
     config = load_project_yaml(all_files["config"][0]) or {}
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
