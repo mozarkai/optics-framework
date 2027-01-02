@@ -1,6 +1,12 @@
+import json
+import threading
 from types import SimpleNamespace
 
 import pytest
+from selenium.common import WebDriverException
+from selenium.webdriver.common.bidi.browsing_context import BrowsingContext
+from selenium.webdriver.common.bidi.script import Script
+from selenium.webdriver.remote.websocket_connection import WebSocketConnection
 
 from optics_framework.common.caller_policy import refuse_unscoped_logs
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -8,6 +14,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import use_secrets
 from optics_framework.common.session_logs import select_logs
+from optics_framework.engines.drivers import selenium_logs
 from optics_framework.engines.drivers.selenium import SeleniumDriver
 
 
@@ -166,3 +173,128 @@ def test_bidi_logs_reads_the_console_in_the_browsers_order_and_unsubscribes_with
     ]
     assert again == []
     assert browser.handlers == {}
+
+
+def _bidi_entry(text, at):
+    return {"type": "console", "level": "info", "text": text, "timestamp": 1_796_000_000_000 + at, "source": {"realm": "r"}}
+
+
+class _SocketBrowser:
+    """A browser behind Selenium's own BiDi connection, of which only the socket is replaced: it answers each command,
+    and sends the entries it logged before its reply, as a browser does."""
+
+    def __init__(self, monkeypatch, name="firefox", browser_log=None):
+        monkeypatch.setattr(WebSocketConnection, "_start_ws", lambda connection: setattr(connection, "_started", True))
+        self.capabilities = {"browserName": name, "webSocketUrl": "ws://127.0.0.1:9222/session/1"}
+        self.unsent, self.browser_log, self.closed = [], browser_log, False
+        self.connection = WebSocketConnection("ws://127.0.0.1:9222/session/1", 1, 0.001)
+        self.connection._ws = self
+        self.script, self.browsing_context = Script(self.connection, self), BrowsingContext(self.connection)
+
+    def send(self, data):
+        if self.closed:
+            raise ConnectionError("Connection is already closed.")
+        command = json.loads(data)
+        if command["method"] == "browsingContext.getTree":
+            entries, self.unsent = self.unsent, []
+            for entry in entries:
+                self.connection._process_message(json.dumps({"method": "log.entryAdded", "params": entry}))
+        self.connection._process_message(json.dumps({"id": command["id"], "result": {"contexts": [], "subscription": "1"}}))
+
+    def execute(self, command, params):
+        if self.browser_log is None:
+            raise WebDriverException("HTTP method not allowed")
+        lines, self.browser_log = self.browser_log, []
+        return {"value": lines}
+
+    def quit(self):
+        pass
+
+
+def _bidi_session(monkeypatch, *browsers):
+    sessions = iter(browsers)
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: next(sessions))
+    driver = SeleniumDriver({"capabilities": {"browserName": browsers[0].capabilities["browserName"], "bidi_logs": True}},
+                            event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.start_session()
+    return driver
+
+
+def _new_lines(driver):
+    return [r["message"] for r in driver.read_logs(since_last_call=True)]
+
+
+def test_a_bidi_read_waits_for_an_entry_whose_callback_is_still_running(monkeypatch):
+    browser = _SocketBrowser(monkeypatch)
+    driver = _bidi_session(monkeypatch, browser)
+    resume, read = threading.Event(), []
+    field = selenium_logs._field
+
+    def first_held(entry, *names):
+        if entry.text == "first":
+            assert resume.wait(5)
+        return field(entry, *names)
+
+    monkeypatch.setattr(selenium_logs, "_field", first_held)
+    browser.unsent = [_bidi_entry("first", 1), _bidi_entry("second", 2)]
+    reader = threading.Thread(target=lambda: read.extend(_new_lines(driver)))
+    reader.start()
+    reader.join(0.3)
+    returned_early = not reader.is_alive()
+    resume.set()
+    reader.join(5)
+
+    assert (returned_early, read) == (False, ["first", "second"])
+
+
+def test_an_entry_of_an_ended_session_stays_out_of_the_next_sessions_log(monkeypatch):
+    ended, following = _SocketBrowser(monkeypatch), _SocketBrowser(monkeypatch)
+    driver = _bidi_session(monkeypatch, ended, following)
+    running, resume = threading.Event(), threading.Event()
+    record = selenium_logs._record
+
+    def held(source, entry):
+        running.set()
+        assert resume.wait(5)
+        return record(source, entry)
+
+    monkeypatch.setattr(selenium_logs, "_record", held)
+    late = threading.Thread(target=next(iter(ended.connection.callbacks["log.entryAdded"])), args=(_bidi_entry("ended", 1),))
+    late.start()
+    assert running.wait(5)
+    driver.terminate()
+    driver.start_session()
+    resume.set()
+    late.join(5)
+    following.unsent = [_bidi_entry("following", 2)]
+
+    assert _new_lines(driver) == ["following"]
+
+
+def test_chrome_reads_its_browser_log_once_the_bidi_connection_fails(monkeypatch):
+    def line(text, at):
+        return {"level": "WARNING", "source": "console-api", "message": f'http://app.test/app.js 12:5 "{text}"',
+                "timestamp": 1_796_000_000_000 + at}
+
+    browser = _SocketBrowser(monkeypatch, "chrome", [line("before", 1), line("after", 2)])
+    driver = _bidi_session(monkeypatch, browser)
+    browser.unsent = [_bidi_entry("before", 1)]
+    before = _new_lines(driver)
+    browser.closed = True
+    after = _new_lines(driver)
+    browser.browser_log = [line("later", 3)]
+
+    assert (before, after, _new_lines(driver)) == (["before"], ["after"], ["later"])
+
+
+def test_firefox_refuses_get_logs_once_the_bidi_connection_fails(monkeypatch):
+    browser = _SocketBrowser(monkeypatch)
+    driver = _bidi_session(monkeypatch, browser)
+    browser.closed = True
+
+    with pytest.raises(OpticsError) as caught:
+        driver.read_logs()
+
+    assert caught.value.code == Code.E0105
+    assert "Connection is already closed" in str(caught.value)
+    assert driver.supports("read_logs") is False
