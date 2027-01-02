@@ -606,13 +606,25 @@ def elements_from_rows(rows: list) -> dict:
     return {name: ids for name, ids in named_locators(rows).items() if ids}
 
 
+def csv_encoding_error(file_path: str, error: UnicodeDecodeError) -> OpticsError:
+    """Build the actionable error shown when a CSV is not encoded as UTF-8."""
+    return OpticsError(
+        Code.E0503,
+        message=f"CSV file {file_path!r} is not valid UTF-8. Save it as UTF-8 and try again.",
+        cause=error,
+    )
+
+
 class CSVDataReader(DataReader):
     """Concrete implementation of DataReader for CSV files."""
 
     def read_file(self, file_path: str) -> list:
         """Read a CSV file and return its contents as a list of dictionaries."""
-        with open(file_path, "r", encoding="utf-8-sig") as f:
-            return csv_rows(f)
+        try:
+            with open(file_path, "r", encoding="utf-8-sig") as f:
+                return csv_rows(f)
+        except UnicodeDecodeError as e:
+            raise csv_encoding_error(file_path, e) from e
 
     def read_test_cases(self, file_path: str) -> dict:
         """Read a CSV file containing test cases and return a dictionary mapping
