@@ -193,6 +193,15 @@ def is_devices_block(value: Any) -> bool:
     ))
 
 
+def is_config_file(data: Any) -> bool:
+    """True for a YAML file that a run reads as its config: a devices block, or ``driver_sources`` with ``elements_sources``."""
+    if not isinstance(data, dict):
+        return False
+    if is_devices_block(data.get("devices")):
+        return True
+    return "driver_sources" in data and ("element_sources" in data or "elements_sources" in data)
+
+
 def _resolve_fields(resolver: "_Resolver", data: dict) -> dict:
     if "element_sources" in data:
         data = dict(data)
@@ -747,6 +756,9 @@ def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: s
 
 def config_from(data: Mapping[str, Any]) -> Config:
     """``Config(**data)``; a value that is not valid raises E0501 naming its field and the value."""
+    if keys := [str(key) for key in data if not isinstance(key, str)]:
+        # YAML reads an unquoted 123 or true as a number or bool, which Config(**data) cannot take as a field name.
+        raise OpticsError(Code.E0501, message="; ".join(f"{key}: put the key in quotes" for key in keys))
     try:
         return Config(**data)
     except ValidationError as e:
