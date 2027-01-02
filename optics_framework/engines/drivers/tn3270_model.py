@@ -43,8 +43,8 @@ _COLOR_BGR: dict[int, tuple[int, int, int]] = {
 }
 _HIGHLIGHT_NAMES: dict[int, str] = {0x00: "none", 0xF1: "blink", 0xF2: "reverse", 0xF4: "underscore"}
 _POS_RE = re.compile(r"^\s*pos\s*=\s*(\d+)\s*,\s*(\d+)\s*$", re.IGNORECASE)
-# ENTER and CLEAR take only "=", because "PLEASE ENTER: NAME" is a prompt.
-_KEY_TOKEN_RE = re.compile(r"\b(?:(P?F(?:1\d|2[0-4]|[1-9]))[=:]|(ENTER|CLEAR|PA[1-3])=)", re.IGNORECASE)
+# ENTER and CLEAR take only "=", because "PLEASE ENTER: NAME" is a prompt, and never end a word such as "RE-ENTER".
+_KEY_TOKEN_RE = re.compile(r"\b(?:(P?F(?:1\d|2[0-4]|[1-9]))[=:]|(?<!\w-)(ENTER|CLEAR|PA[1-3])=)", re.IGNORECASE)
 _FIELD_PREFIXES = ("field=", "label=")
 
 

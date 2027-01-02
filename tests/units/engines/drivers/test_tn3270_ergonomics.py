@@ -344,6 +344,7 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     pytest.param("ENTER=Valider | PF3=Quitter | CLEAR=Annuler", [("ENTER", "Valider"), ("PF3", "Quitter"), ("CLEAR", "Annuler")],
                  ["key=Valider", "key=Quitter", "key=Annuler"], id="entries between bars"),
     pytest.param("PLEASE ENTER: NAME   PF3=Exit", [("PF3", "Exit")], ["key=Exit"], id="ENTER in a prompt"),
+    pytest.param("PLEASE RE-ENTER=PASSWORD   PF3=Exit", [("PF3", "Exit")], ["key=Exit"], id="ENTER inside a hyphenated word"),
 ])
 def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(legend: str, keys: list, locs: list) -> None:
     rows, cols = 6, 60
