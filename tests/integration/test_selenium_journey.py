@@ -409,6 +409,33 @@ def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):
     assert again == []
 
 
+def test_get_logs_reads_the_console_and_page_errors_over_webdriver_bidi(tmp_path, browser_server):
+    url, capabilities = browser_server
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": url, "capabilities": {**capabilities, "bidi_logs": True}}}],
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app((FIXTURE / "console.html").as_uri())
+        optics.assert_presence("Console ready")
+        loaded = optics.get_logs(level="all", since_last_call="true")
+        optics.press_element("Sign in")
+        pressed = optics.get_logs(level="all", since_last_call="true")
+        errors = optics.get_logs(level="error")
+    finally:
+        optics.quit()
+
+    console = [(r["level"], r["message"]) for r in loaded if r["source"] == "console"]
+    assert console[:3] == [("info", "page ready"), ("warning", "cart is almost full"), ("error", "checkout failed")]
+    assert ("error", "frame says hi") in console
+    assert any(r["level"] == "error" and "late failure" in r["message"] for r in loaded if r["source"] == "pageerror")
+    assert [(r["level"], r["source"], r["message"]) for r in pressed] == [("info", "console", "signing in with ")]
+    assert {r["level"] for r in errors} == {"error"}
+    assert "page ready" not in {r["message"] for r in errors}
+
+
 def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'icons.html').as_uri()}",

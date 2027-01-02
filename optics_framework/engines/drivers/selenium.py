@@ -50,6 +50,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers import mac_front
+from optics_framework.engines.drivers.selenium_logs import BidiLogSource
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
 # The pause at the end of a drag lets the target take the hover before the drop.
@@ -153,7 +154,7 @@ class SeleniumDriver(DriverInterface):
     NAME = "selenium"
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
-    _OPTICS_CAPABILITIES = frozenset({"background", "browserURL", "capture_responses", "element_timeout_ms"})
+    _OPTICS_CAPABILITIES = frozenset({"background", "bidi_logs", "browserURL", "capture_responses", "element_timeout_ms"})
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
@@ -197,6 +198,10 @@ class SeleniumDriver(DriverInterface):
         self.capture_responses = self.capabilities.get("capture_responses", False)
         if not isinstance(self.capture_responses, bool):
             raise OpticsError(Code.E0501, message="Selenium capability capture_responses must be a boolean")
+        # Off by default: Chrome keeps its browser log, which also holds the network errors BiDi's log leaves out.
+        self.bidi_logs = self.capabilities.get("bidi_logs", False)
+        if not isinstance(self.bidi_logs, bool):
+            raise OpticsError(Code.E0501, message="Selenium capability bidi_logs must be a boolean")
         self.background = self.capabilities.get("background", False)
         if not isinstance(self.background, bool):
             raise OpticsError(Code.E0501, message="Selenium capability background must be a boolean")
@@ -211,6 +216,7 @@ class SeleniumDriver(DriverInterface):
         self._logs = SessionLog()
         self._isolating_cases = False
         self._network_source = BidiNetworkSource()
+        self._bidi_log = BidiLogSource()
 
     @property
     def _network(self) -> BidiNetworkSource:
@@ -294,6 +300,8 @@ class SeleniumDriver(DriverInterface):
         # Not at the first wait: the response that a press causes comes before the wait that claims it.
         if self.capture_responses:
             self._network_source.attach(self.driver, lambda url: refuse_private_websocket(config, self.NAME, url))
+        if self.bidi_logs:
+            self._bidi_log.attach(self.driver, lambda url: refuse_private_websocket(config, self.NAME, url))
         self._started_behind(front)
         return self.driver
 
@@ -369,8 +377,8 @@ class SeleniumDriver(DriverInterface):
             options = FirefoxOptions()
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
-        # Wait For Response reads the session's responses over WebDriver BiDi.
-        if self.capture_responses and has_bidi_network():
+        # Wait For Response, and Get Logs with bidi_logs, read the session over WebDriver BiDi.
+        if (self.capture_responses and has_bidi_network()) or self.bidi_logs:
             options.enable_bidi = True
         return options
 
@@ -394,9 +402,10 @@ class SeleniumDriver(DriverInterface):
 
     def supports(self, capability: str) -> bool:
         if capability == "read_logs":
-            # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
-            capabilities = self.capabilities if self.driver is None else self.driver.capabilities
-            return str(capabilities.get("browserName", "")).lower() == "chrome"
+            if self._runs_chrome():
+                return True
+            # Before a session starts, any browser may open a BiDi connection.
+            return self.bidi_logs and (self.driver is None or self._bidi_log.unavailable is None)
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
         if capability == "set_network" and self._browser_name() != "chrome":
@@ -407,14 +416,37 @@ class SeleniumDriver(DriverInterface):
                 self.driver is None or self._network_source.unavailable is None)
         return super().supports(capability)
 
+    def _runs_chrome(self) -> bool:
+        # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
+        capabilities = self.capabilities if self.driver is None else self.driver.capabilities
+        return str(capabilities.get("browserName", "")).lower() == "chrome"
+
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         # Every line is the session's own unless it attached to a running Chrome, which unscoped_logs reports instead.
         driver = self.require_webdriver()
+        if self._bidi_log.unavailable is None:
+            try:
+                self._logs.drain(self._bidi_log.take)
+                return self._logs.read(since_last_call)
+            except Exception as e:  # the connection does not come back, so Chrome reads its browser log from here on
+                failure = e
+                self._logs.drain(lambda: self._bidi_log.give_up(failure))
         try:
-            self._logs.drain(lambda: [_browser_record(e) for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]])
+            if self.bidi_logs and not self._runs_chrome():
+                driver.execute(Command.GET_CURRENT_URL, {})  # fails with E0106 when the whole session has ended
+                raise WebDriverException(self._bidi_log.unavailable)
+            # Chrome's log starts with the session, so after BiDi failed it holds the lines BiDi gave too. ChromeDriver
+            # stamps a line when it receives it, so none that came later is dropped, but a few can come back twice.
+            self._logs.drain(lambda: [
+                record for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]
+                if (record := _browser_record(e))["timestamp"] >= self._bidi_log.taken_to
+            ])
         except WebDriverException as e:
             raise_if_session_dead(e)
-            raise OpticsError(Code.E0105, "Browser logs need Chrome through chromedriver; this WebDriver server has no log endpoint", cause=e) from e
+            message = "Browser logs need Chrome through chromedriver; this WebDriver server has no log endpoint"
+            if self.bidi_logs:
+                message = f"Browser logs need WebDriver BiDi, and {self._bidi_log.unavailable}"
+            raise OpticsError(Code.E0105, message, cause=e) from e
         return self._logs.read(since_last_call)
 
     def require_webdriver(self) -> webdriver.Remote:
@@ -470,6 +502,7 @@ class SeleniumDriver(DriverInterface):
     def _quit_session(self) -> None:
         # Capture stops before quit() closes the BiDi connection that its body reads use.
         self._network_source.detach()
+        self._bidi_log.detach()
         self._restore_network(self.driver)
         if not self._clear_clipboard():
             internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
@@ -477,6 +510,7 @@ class SeleniumDriver(DriverInterface):
 
     def _clear_session_handles(self) -> None:
         self._network_source.detach()
+        self._bidi_log.detach()
         mac_front.stop_giving_back(self)
         self.driver = None
         self._clipboard_origins.clear()
